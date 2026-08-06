@@ -262,5 +262,69 @@ class TemplateTree(unittest.TestCase):
                                 "탐지 정규식이 깨졌거나 사본 표기가 바뀌었다")
 
 
+class DocumentedNumbers(unittest.TestCase):
+    """문서에 손으로 적은 수 == 기계가 센 수.
+
+    실측 이력: `README.md` 와 `CHANGELOG.md` 가 러너 서브커맨드를 **14개**라고 적은 동안
+    실제 `COMMANDS` 는 17개였고, 커맨드 본문 합계를 **1,331줄**이라 적은 동안 실제는
+    1,495줄이었다. 사람이 적은 수만 틀렸고 기계가 잰 수는 맞았다 — 그러니 기계에 맡긴다.
+    수를 바꾸는 변경(커맨드 추가/삭제)을 하면 이 테스트가 먼저 실패해 문서를 끌고 온다.
+    """
+
+    def actual_subcommands(self) -> list[str]:
+        """`sdd` 러너의 `COMMANDS` 키. 확장자가 없어 import 할 수 없으므로 소스를 읽는다."""
+        src = (TPL / ".claude/hooks/sdd/sdd").read_text(encoding="utf-8")
+        m = re.search(r"^COMMANDS = \{(.*?)^\}", src, re.S | re.M)
+        self.assertIsNotNone(m, "`sdd` 에서 COMMANDS 딕셔너리를 찾지 못했다")
+        names = re.findall(r'"([a-z][a-z-]*)":\s*\(', m.group(1))
+        self.assertTrue(names, "COMMANDS 에서 서브커맨드 이름을 하나도 파싱하지 못했다")
+        return names
+
+    def assert_documented(self, path: Path, pattern: str, expected: int) -> None:
+        found = re.findall(pattern, path.read_text(encoding="utf-8"))
+        self.assertTrue(found, f"{path.name} 에서 `{pattern}` 을 찾지 못했다 — "
+                               f"문구가 바뀌었으면 이 테스트의 정규식도 함께 고쳐라")
+        for raw in found:
+            self.assertEqual(expected, int(raw.replace(",", "")),
+                             f"{path.name}: 문서가 {raw}, 실측은 {expected:,} 이다")
+
+    def test_runner_subcommand_count_matches_docs(self) -> None:
+        n = len(self.actual_subcommands())
+        self.assertEqual(n, len(set(self.actual_subcommands())), "COMMANDS 에 중복 키가 있다")
+        self.assert_documented(REPO / "README.md", r"러너 서브커맨드 ([\d,]+)개", n)
+        self.assert_documented(REPO / "CHANGELOG.md", r"서브커맨드 ([\d,]+)개", n)
+
+    def test_command_body_line_total_matches_docs(self) -> None:
+        files = collect(".claude/commands/sdd", "*.md")
+        self.assertTrue(files, "커맨드 파일이 하나도 없다")
+        total = sum(len(p.read_text(encoding="utf-8").splitlines()) for p in files)
+        self.assert_documented(REPO / "README.md", r"커맨드 본문\(합계 ([\d,]+)줄\)", total)
+
+    def test_adoption_cost_numbers_match_docs(self) -> None:
+        """D-47 채택 비용은 `test_adoption_cost` 가 **상한만** 본다.
+
+        상한 안에 있으면 실제 값이 얼마든 통과하므로, README 가 인용한 내역
+        (`91줄 (Quickstart 79 + …)`)은 조용히 낡는다. 실측했더니 실제로 낡아 있었다.
+        """
+        quick, depth = 0, None
+        for ln in (REPO / "README.md").read_text(encoding="utf-8").splitlines():
+            m = re.match(r"^(#+)\s", ln)
+            if m and depth is not None and len(m.group(1)) <= depth:
+                break
+            if depth is not None:
+                quick += 1
+            elif m and re.search(r"quickstart|빠른\s*시작", ln, re.I):
+                depth = len(m.group(1))
+        self.assertIsNotNone(depth, "README.md 에 Quickstart 절이 없다")
+        n_cmd = len(collect(".claude/commands/sdd", "*.md"))
+        readme = REPO / "README.md"
+        self.assert_documented(readme, r"Quickstart ([\d,]+) \+ 필독 docs", quick)
+        self.assert_documented(readme, r"\*\*([\d,]+)줄\*\* \(Quickstart [\d,]+ \+ 필독 docs",
+                               quick + n_cmd)
+        self.assert_documented(readme, r"Quickstart ([\d,]+)줄 \+ 커맨드 표", quick)
+        # 설치된 타깃 레포에서는 README·docs 를 벤더링하지 않으므로 커맨드 파일 수만 남는다.
+        self.assert_documented(readme, r"\*\*([\d,]+)줄\*\* \(Quickstart 0 \+ docs 0", n_cmd)
+
+
 if __name__ == "__main__":
     unittest.main()

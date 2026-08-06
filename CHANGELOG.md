@@ -37,30 +37,40 @@ python3 하네스**다. 마이그레이션 절차는 [`docs/migration-from-v1.md
 
 이동·재작성된 나머지 v1 파일의 대응표는 [`docs/migration-from-v1.md`](docs/migration-from-v1.md) §2 에 있다.
 
-> **현재 레포 상태**: `claude-config/` 트리는 이 커밋 시점에 아직 레포에 남아 있다. v2 코드·테스트·문서 중
-> 어느 것도 그것을 읽지 않는다(README 재작성으로 마지막 참조가 사라졌다). 실제 파일 삭제는 별도 커밋이다.
+> **현재 레포 상태**: `claude-config/` 트리는 커밋 `7df6c91`("chore: v1 Plan Mode 워크플로우 제거")에서
+> 이미 삭제됐다 — 이 CHANGELOG 를 추가한 커밋(`819ab94`)보다 3커밋 앞이다.
+> HEAD 트리에 `claude-config/` 경로는 **0건**이다(`git ls-tree -r HEAD --name-only | grep -c '^claude-config/'`).
 
 ### 추가
 
-- **러너** `.claude/hooks/sdd/sdd` — 서브커맨드 14개. 출력은 항상 JSON 1개(예외: 문서화된 `status --line`).
+- **러너** `.claude/hooks/sdd/sdd` — 서브커맨드 17개. 출력은 항상 JSON 1개(예외: 문서화된 `status --line`).
   exit 0 성공 / 1 실패 / 2 사용법 / 3 PROJECT 미해석, `watch` 만 0=진행중 / 10=완료 / 20=실패.
 - **훅 9개** — write-guard, bash-guard, plan-gate(PreToolUse) / plan-record(PostToolUse) / stop / stop-failure /
   session-start / session-end / pre-compact. 계약은 [`docs/hooks.md`](docs/hooks.md).
 - **`.sdd/`** — 실행 상태 전부. **git 비추적**이고 `.gitignore` 는 `.sdd/` 한 줄이면 된다(D-05).
+- **하네스 자가수정 금지 범위를 `.claude/**` 전체 + `.mcp.json` 으로 넓혔다.** `.claude/settings.json` 만
+  막는 것은 구멍이었다 — `settings.local.json` 이 우선순위에서 이기므로 거기 `env.SDD_PROJECT_DIR` 한 줄이면
+  가드가 통째로 무장해제된다. 대가: **모델이 `.claude/**/local/**` 에도 쓸 수 없다.** 사용자 커맨드·에이전트
+  추가는 사람이 직접 한다. 그리고 bash-guard 가 도구 allowlist 를 버리고 세그먼트의 모든 비플래그 토큰을
+  검사하므로 **`cat .sdd/…` 같은 읽기 전용 명령도 거부된다**(대체: `sdd status --json`).
+  프로세스 치환 `<(…)` 과 인터프리터 인라인 스크립트(`python3 -c`)는 판정 불가라 전면 거부다.
 - **`/sdd:fix`** — 계획 사이클 없는 유일한 변경 경로. v1 에는 일상 수정 경로가 0개였고, 그러면 사용자는
   하네스 밖에서 고치고 규율은 산문으로만 남는다.
 - **`/sdd:build --skip TID --reason` / `--adopt TID --evidence`** — 막힌 태스크의 합법적 처분과 이미 구현된
   작업의 인수. v1 에는 둘 다 없어 태스크 1개가 최종 실패하면 feature 가 영구 교착이었다(D-16/D-17).
-- **`docs/runtime-facts.md`** — 이 설계의 절반이 걸려 있는 실측 사실 F-01~F-22 를 재현 명령과 함께 보존한다.
+- **`docs/runtime-facts.md`** — 이 설계의 절반이 걸려 있는 실측 사실 F-01~F-23 을 재현 명령과 함께 보존한다.
+  F-23 은 **설계 가정을 뒤집은 항목**이다(`--json-schema` 는 CLI 레벨 강제가 아니다).
 
 ### 알려진 한계 (2.0.0 시점)
 
-- `sdd build` 의 **성공 경로 전체**(자식 성공 → 머지 → 통합 검증 → 랜딩)와 저지 패널 실기동은 실증되지 않았다.
-  단위 테스트로만 덮여 있다. 상세는 README 의 "검증된 것과 아직 아닌 것".
-- ⚠ **미수정 결함**: `writes:` 가 빈 태스크(읽기 전용 L0 등)는 통합에서 항상 `lease-violation` 으로 실패한다.
-  `lib/plan.py` 는 경고로만 통과시키는데 `lib/schedule.py:_declared()` 가 빈 선언을 하드 실패로 접는다.
-  `examples/specs/001-token-refresh` 를 그대로 돌리면 T001 이 죽고 나머지 5건이 교착하는 것을 실측했다.
-  fail-closed 게이트의 의미를 바꾸는 수정이라 사용자 판단 전까지 손대지 않았다.
+- `sdd close` 의 **게이트 통과와 랜딩**(PR 생성·push)은 한 번도 완주한 적이 없다. `sdd build` 성공 완주와
+  저지 패널 실기동은 한 번 관측했으나 그 뒤 강제 평면·스케줄러를 크게 고쳐 **현재 코드로 재확인하지 않았다.**
+  상세와 구분은 README 의 "검증된 것과 아직 아닌 것".
+- ~~`writes:` 가 빈 태스크가 통합에서 항상 `lease-violation` 으로 실패한다~~ → **고쳤다.**
+  `lib/schedule.py:_declared()` 는 빈 write-set 을 오류가 아니라 "읽기 전용 태스크" 로 본다.
+  `subset(observed, [])` 는 관측 write-set 이 비었을 때만 True 이므로 fail-closed 는 유지된다
+  (양방향 회귀 테스트: `test_readonly_task_with_empty_writes_can_integrate` /
+  `test_readonly_task_that_wrote_anything_still_fails_closed`).
 - `counters.runs` 는 writer 가 없다(항상 0). 표시하려면 누가 올리는지부터 정해야 한다.
 - 태스크의 `started_at`/`finished_at` 은 보존 대상 키에는 있지만 세터가 없다.
 - `snapshot.purge()` 는 아무도 호출하지 않는다 — `.sdd/verify/<tree_key>/` 는 트리가 바뀔 때마다 쌓인다.

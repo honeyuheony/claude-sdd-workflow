@@ -1,4 +1,6 @@
 {
+  "_synthetic": true,
+  "_note": "합성 예시다. session_id·at·rounds·annotations_open 은 지어낸 값이고 backend:\"plannotator\" 도 합성이다(참 경로는 미실증 — 이 머신에서는 backend:\"native\" 가 나온다). **단 content_sha256 와 plan_sha256 은 실제 계산값이다** — lib/plan.sha256_normalized() 로 재계산해 일치를 확인했다. 고치지 마라. 재계산 방법은 examples/README.md.",
   "schema": 2,
   "part": 1,
   "feature": "001-token-refresh",

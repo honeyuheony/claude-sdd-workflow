@@ -44,6 +44,7 @@ argument-hint: "[--repair] [--update --from <하네스 레포>]"
 | `python` | 3.9 이상 |
 | `bin:git` `bin:claude` | **fail**. `claude` 없이는 자식 프로세스 전송이 불가능해 build/verify 의 저지가 성립하지 않는다 |
 | `bin:gh` `bin:docker` | **warn**. 각각 PR 생성, docker 스위트 격리가 강등된다 |
+| `bin:uv` | **warn** 이지만 강등이 아니라 **검증 전면 실패**다. 기본 `config.verify.*` 가 전부 `uv run …` 이라 배치·AC·최종 독립 패스가 exit 127 이 된다. uv 를 설치하거나 `.sdd/config.json` 의 verify 명령을 이 프로젝트 것으로 바꾼다 |
 | `ceiling` | `nproc` → 실효 동시성 상한. `clamped:true` 면 요청값이 깎였다. `detail.binding` 에 구속 사유가 있다 |
 
 ### 예산 (D-46 / D-47)
@@ -134,6 +135,6 @@ FAIL 이 있는데 "정상" 이라고 말하지 않는다. 특히 `self-test` FA
 
 ## 하지 않는 것
 
-- `.claude/settings.json`, `.claude/hooks/**` 를 직접 편집하지 않는다. 고치려면 하네스 레포에서
+- `.claude/**` 아래 어떤 파일도 직접 편집하지 않는다(무조건 deny). 고치려면 하네스 레포에서
   고치고 `--update` 로 배포한다.
 - 실패 항목을 "무시해도 된다" 고 넘기지 않는다.

@@ -35,9 +35,11 @@ deny 메시지에는 항상 **무엇이·왜·복구 명령**이 들어 있다. 
 | `선언되지 않은 경로 쓰기` | 대상이 리스 `writes` glob 밖 | 범위 밖 작업이면 `blockers[]` 로 보고. 선언이 틀렸으면 plan.md Part 3 `writes:` 수정 → **Part 3 재승인** |
 | `이 태스크는 자기 워크트리 밖을 쓸 수 없다` | 대상이 `lease.root` 밖 (절대경로/`../` 사용) | 소유 루트 상대 경로로 다시 쓴다. 프롬프트에 절대경로가 있으면 그것이 원인 |
 | `무장 중에는 태스크만 쓴다` | 빌드 중인데 `SDD_LEASE` 없이 편집 시도 | 빌드가 끝나길 기다린다. 비정상 잔재면 `sdd build --abort` |
-| `lease 파일을 읽을 수 없음 / 만료됨` | 리스 TTL 경과 또는 파일 손상 | `sdd status <TID> --why` 로 확인 → `sdd build --resume` |
+| `리스 해석 실패 — 리스 파일이 사라졌다` | 빌드가 중단됐거나 잔재가 정리됐다 | `sdd status --json` 으로 런 상태 확인 → 무장 잔재면 `sdd build --abort` |
+| `리스 해석 실패 — 리스 TTL 이 지났다` | 리스 만료 | `sdd build --abort` 로 정리한 뒤 빌드를 다시 실행한다 |
+| `리스 해석 실패 — 이 태스크에 선언된 write-set 이 없다` | `writes:` 가 비었다 | plan.md Part 3 의 해당 태스크에 `writes:` 를 채우거나 태스크를 지운다 → **Part 3 재승인** |
 | `budget 초과 (tool_calls / edits_per_file)` | 예산 소진 | **한 번 더 고치면 되는 상황이 아니다.** `blockers[]` 로 보고하고 접근을 바꾼다 |
-| `하네스 자가수정 금지` | `.claude/hooks/**`, `.claude/agents/sdd/**`, `.claude/skills/sdd/**`, `.claude/commands/sdd/**`, `.claude/scripts/**`, `.claude/settings.json`, `.sdd/**` 쓰기 시도 | 손대야 한다면 하네스 레포에서 고치고 `sdd doctor --update` 로 배포한다 |
+| `하네스 자가수정 금지` | `.claude/**` **전체**, `.mcp.json`/`.mcp/**`, `.sdd/**` 쓰기 시도. `local/**` 도 포함이다 | 하네스는 하네스 레포에서 고치고 `sdd doctor --update` 로 배포한다. **사용자 커맨드·에이전트 추가는 사람이 직접 한다** — 모델에게 시킬 수 없다 |
 | `승인 레코드는 모델이 쓸 수 없다 (D-12)` | `specs/*/review/**`, `specs/*/verify/**`, `specs/*/state-snapshot.json` 쓰기 시도 | 승인은 ExitPlanMode 를 거쳐야 한다. `/sdd:review <N>` |
 | `enforce.json 을 읽을 수 없음 — 무장 여부를 판정할 수 없다` | `.sdd/run/enforce.json` 손상 | "읽을 수 없음"은 "무장 안 됨"이 아니다. `sdd build --abort` 로 정리한다 |
 | `리스 writes glob 문법 오류 — 검사 불가 = 거부` | `writes:` 에 `[]` 문자클래스 등 미지원 문법 | plan.md Part 3 의 glob 을 `src/auth/**` 형태로 고친다 → **Part 3 재승인** |
@@ -55,17 +57,36 @@ deny 메시지에는 항상 **무엇이·왜·복구 명령**이 들어 있다. 
 | `force push 금지` | `-f` / `--force` / `--force-with-lease` / `+refspec` | 되돌림은 `git revert` 로 한다 |
 | `git reset --hard 금지` | 메인 체크아웃에서 시도 | `git revert -m 1 <merge_sha>` 를 쓴다 |
 | `ref 직접 조작 금지` | `update-ref` / `symbolic-ref` / `filter-branch` / `filter-repo` | 필요하면 사람이 하네스 밖에서 한다 |
-| `PR 자동 머지 금지` | `gh pr merge` | 머지는 사람이 한다. 하네스는 PR 생성까지만 |
-| `토큰화 실패` | 따옴표 불균형 | 명령을 다시 쓴다. 검사 불가 = 거부다 |
-| `검사 불가한 래퍼` | `eval` / `exec` / `base64` / `source` / `xargs` / `sh -c` / `bash -c` 로 감쌈, 또는 `curl \| sh` | 명령을 그대로 쓴다. 감싸면 무조건 거부다 |
-| `파괴적 명령 금지` | `rm` 대상이 `/` `~` `*` 등, `rm -r` 대상이 PROJECT 루트, `git clean -x`, 전역 패키지 설치(`npm -g`, `pip --user` …), 시스템 패키지 조작(`apt install` …), `DROP DATABASE`/`DROP SCHEMA` | 되돌릴 수 없는 명령은 하네스가 대신 하지 않는다. 정말 필요하면 사람이 하네스 밖에서 한다 |
+| `PR 자동 머지 금지` | `gh pr merge`, `gh api … /merge` | 머지는 사람이 한다. 하네스는 PR 생성까지만 |
+| `토큰화 실패` | 따옴표 불균형, **프로세스 치환 `<(…)`/`>(…)`**, 토큰 **내부**의 명령 치환(`HEAD:$(…)`·백틱) | 명령을 다시 쓴다. 검사 불가 = 거부다. 프로세스 치환은 임시 파일로 나눈다 |
+| `검사 불가한 refspec` | refspec 에 `{}` `$` 백틱 역슬래시 개행이 남았다 (`HEAD:{m,x}ain`) | 브랜치 이름을 그대로 적는다 |
+| `git alias 주입 금지` | `git -c alias.x=… x` — 서브커맨드 판정을 우회한다 | 실행하려는 git 명령을 그대로 쓴다 |
+| `검사 불가한 git 스코프` | `--git-dir` / `--work-tree` 가 판정 대상 레포를 바꾼다 | 해당 레포에서 직접 실행한다. `-C <경로>` 는 허용되고 그 경로 기준으로 판정된다 |
+| `기본 브랜치 보호: 현재 브랜치를 확인할 수 없다` | 브랜치를 못 읽는 곳에서의 push/commit/merge | 검사 불가 = 거부다. refspec 을 명시하거나 정상 레포에서 실행한다 |
+| `SDD_PROJECT_DIR 이 cwd 에서 도달하는 PROJECT 와 다르다` | `.claude/settings.local.json` 의 `env` 등으로 주입된 값 | 그 항목을 지운다. 불일치는 검사 불가 = 거부다 |
+| `검사 불가한 래퍼` | `eval` / `exec` / `base64` / `source` / `xargs` / `sh -c` / `bash -c` 로 감쌈, 또는 `curl \| sh`·`curl \| python3` | 명령을 그대로 쓴다. 감싸면 무조건 거부다 |
+| `파괴적 명령 금지` | `rm` 대상이 **해석 후** `/`·홈·PROJECT 또는 그 조상(`rm -rf $HOME/` 포함), `git clean -x`, 전역 패키지 설치(`npm -g`, `pip --user` …), 시스템 패키지 조작(`apt install` …), `DROP DATABASE`/`DROP SCHEMA` | 되돌릴 수 없는 명령은 하네스가 대신 하지 않는다. 정말 필요하면 사람이 하네스 밖에서 한다 |
 | `알 수 없는 SDD_AUTONOMY 등급` | `SDD_AUTONOMY` 가 `assist`/`auto` 가 아닌 값 | `.claude/settings.json` 의 `env.SDD_AUTONOMY` 를 `assist` 또는 `auto` 로 고친다 |
-| `쓰기형 셸 구문 금지` | `>` `>>` `tee` `sed -i` `cp` `mv` `install` `dd` `truncate` `python -c` (`perl`/`ruby`/`node`/`php` 의 `-c`/`-e` 포함) | **파일 쓰기는 Write/Edit 도구로만.** 예외는 `$SDD_EVIDENCE_DIR` 하위 리다이렉션 |
+| `쓰기형 셸 구문 금지` | `>` `>>` `tee` `sed -i` `cp` `mv` `install` `dd` `truncate`, 그리고 인터프리터 인라인 스크립트 `python3 -c` / `perl -e` / `node -e` (`-uc` 처럼 뭉친 플래그도 풀어서 본다) | **파일 쓰기는 Write/Edit 도구로만.** 인라인 스크립트는 **무장 여부와 무관하게** 거부된다. 예외는 `$SDD_EVIDENCE_DIR` 하위 리다이렉션 |
 | `forbidden_bash` | plan.md 실행 경로 AC 가 금지한 명령 | 정말 필요하면 Part 1 의 `forbidden_bash:` 를 고쳐야 하고 재승인 대상이다 |
-| `시크릿 경로 접근` | `.env*`, `id_rsa*`, `id_ed25519*`, `*.pem`, `*.p12`, `*.key`, `.ssh/`, `.aws/`, `.kube/`, `.gnupg/` 읽기/출력 | 값이 필요하면 사용자에게 요청한다 |
+| `시크릿 경로 접근` | `.env*`, `id_rsa*`, `id_ed25519*`, `*.pem`, `*.p12`, `*.key`, `.ssh/`, `.aws/`, `.kube/`, `.gnupg/` 를 **어떤 도구로든** 건드림(도구가 아니라 경로로 판정한다) | 값이 필요하면 사용자에게 요청한다 |
 | `tool_calls 예산 초과` | 리스 예산 소진 | `blockers[]` 로 보고한다 |
 
-**`SDD_AUTONOMY=auto` 여도 위 항목은 전부 거부된다.** 안전 바닥은 등급과 무관하다.
+**`SDD_AUTONOMY=auto` 여도 위 항목은 전부 거부된다.** 안전 바닥은 등급과 무관하고, **무장 여부와도 무관하다.**
+
+### 3.1 버그로 오해하기 쉬운 거부 3가지
+
+가드가 도구 allowlist 를 버리고 **세그먼트의 모든 비플래그 토큰**을 검사하도록 바뀌었다.
+도구를 열거하는 방향으로는 이길 수 없었기 때문이다(`python3 -c`·`awk`·`rsync`·`tar -C`·`find -exec cp`
+가 전부 목록 밖으로 빠져나갔다). 그 결과 아래 셋은 **의도된 거부**다. 우회를 찾지 마라.
+
+| 거부되는 것 | 예 | 대신 이렇게 |
+|---|---|---|
+| 하네스 경로를 **읽기만** 하는 명령 | `cat .sdd/features/f/state.json`, `grep -r x .claude/hooks`, `ls .sdd` | `sdd status --json` · `sdd status <TID> --why`. 러너가 같은 내용을 계약된 JSON 으로 준다 |
+| 프로세스 치환·인라인 스크립트 | `bash <(cat x.sh)`, `diff <(a) <(b)`, `python3 -c "…"` | 임시 파일로 나눠 쓰고 그 파일을 실행한다. 파일 쓰기는 Write/Edit 도구로 한다 |
+| `.claude/**` 아래 아무 쓰기 | `.claude/commands/local/mine.md`, `.claude/settings.local.json`, `.mcp.json` | **사람이 직접 편집한다.** `settings.local.json` 이 `settings.json` 을 우선순위에서 이기므로 여기가 열리면 가드가 통째로 무장해제된다 |
+
+읽기 전용 오탐은 **허용되는 방향**이다 — 거부 사유가 인쇄되므로 다른 방법을 고르면 된다.
 
 ---
 
@@ -129,7 +150,7 @@ sdd build --abort           # ★ 무장 해제 + 리스 해제 + 풀 정리
 |---|---|---|
 | `SchedulerDeadlock` | 남은 태스크가 전부 서로를 기다린다 (`needs` 사이클은 컴파일에서 걸리므로 보통 write-set 중첩) | 메시지의 blocking set 을 보고 `writes` 를 좁힌다 |
 | `브랜치 <b> 가 이미 <path> 에 매여 있다. 슬롯 고정이 깨졌다` | 태스크 브랜치가 다른 워크트리에 이미 매여 있다 (`pool.BranchBusy`, D-29) | `git worktree list` 로 확인 → `sdd build --abort` (내부에서 `git worktree prune`) 후 재개 |
-| `빈 슬롯이 없다 (슬롯 N개 전부 점유)` | 동시성 상한 계산과 실제 슬롯 점유가 어긋났다 (`pool.PoolExhausted`) | `sdd doctor` 로 고아 슬롯을 확인하고 `sdd build --abort` 후 `--resume` |
+| `빈 슬롯이 없다 (슬롯 N개 전부 점유)` | 동시성 상한 계산과 실제 슬롯 점유가 어긋났다 (`pool.PoolExhausted`) | `sdd doctor` 로 고아 슬롯을 확인하고 `sdd build --abort` 후 **같은 build 명령을 다시 실행**한다 |
 | 태스크 3회 실패 후 `failed` | L3 승격 후에도 실패 | `sdd status <TID> --why` → 고치거나 `--skip <TID> --reason "…"` |
 | 전 태스크 done 인데 최종 verify FAIL | 교차 파손 (A 가 시그니처를 바꾸고 B 가 그것을 import) | 러너가 `git bisect run` 으로 귀속한다. 무결정이면 residue `final-verify-unattributed` 로 후보를 전부 나열한다 |
 | `unknown-exit` 로 표시됨 | 런타임 캡에 걸려 강제 종료돼 residue 가 없다 | `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP` 과 `goal.max_turns` 를 맞춘다. `/sdd:doctor` 가 불일치를 보고한다 |
@@ -144,7 +165,7 @@ sdd build --abort           # ★ 무장 해제 + 리스 해제 + 풀 정리
 | 고아 워크트리 | `sdd doctor`, `git worktree list` | `sdd build --abort` (내부에서 `git worktree prune`) |
 | 고아 `sdd_*` compose 스택 | `sdd doctor`, `docker compose ls` | `docker compose -p sdd_<feature> down -v --remove-orphans` |
 | stale test-lease | `sdd doctor` | `sdd testlease release` (teardown 도 함께 실행된다) |
-| 미소비 residue | `sdd status` | `/sdd:build --resume` 이 소비한다 |
+| 미소비 residue | `sdd status` | 다음 `/sdd:build` 가 소비한다(`--resume` 은 같은 뜻의 별칭일 뿐이다) |
 
 ---
 
@@ -155,7 +176,9 @@ sdd build --abort           # ★ 무장 해제 + 리스 해제 + 풀 정리
 | 훅이 아무것도 안 막는다 | 훅 미등록 또는 실행 권한 없음 | `sdd doctor` — 훅 9개 등록과 각 command 의 `-x` 를 단언한다. `sdd doctor --update` |
 | 모든 편집이 deny 된다 | 인터프리터 부재 → 디스패처가 하드코딩 deny 로 fail-closed | `python3` 설치 확인. `sdd doctor` 첫 항목 |
 | `sdd` 를 못 찾는다 | `SDD_PROJECT_DIR` 미해석 또는 `.sdd/.root` 부재 | 프로젝트 루트에서 실행한다. 없으면 재설치 |
-| `rg` / `gh` / `docker` 가 없다 | 선택 도구 부재 | crash 하지 않는다. `sdd doctor` 가 강등으로 보고하고 `degradations.json` 에 남는다 |
+| `gh` / `docker` 가 없다 | 선택 도구 부재 | crash 하지 않는다. `sdd doctor` 의 `bin:gh`·`bin:docker` 가 WARN 으로 보고한다 |
+| `uv` 가 없다 | **검증 전면 실패**다. 기본 `config.verify.*` 가 전부 `uv run …` 이라 배치·AC·최종 독립 패스가 exit 127 로 죽는다 | `sdd doctor` 의 `bin:uv` WARN 을 보고 uv 를 설치하거나 `.sdd/config.json` 의 verify 명령을 자기 프로젝트 것으로 바꾼다 |
+| 자식 stderr 에 `Ignoring N permissions.allow entries from .claude/settings.json: this workspace has not been trusted` | 이 레포에서 신뢰 대화를 아직 수락하지 않았다 | 그 레포에서 Claude Code 를 한 번 대화형으로 열어 신뢰 대화를 수락한다(또는 `~/.claude.json` 의 `projects["<repo>"].hasTrustDialogAccepted: true`). 자식은 `bypassPermissions` 로 뜨므로 강제력에는 영향이 없다 — **무시해도 되지만 원인은 이것이다** |
 | plannotator 가 없다 | 플러그인 미설치 | native 백엔드로 자동 강등. 승인 레코드에 `backend:"native"` 가 박히고 PR 에 고지된다 |
 | `.gitignore` 에 `.sdd/` 가 없다 | 설치 시 병합 실패 | `sdd doctor --repair` 가 마커 블록을 삽입한다 |
 

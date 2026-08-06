@@ -1,4 +1,4 @@
-# 런타임 실측 사실 (F-01 ~ F-22)
+# 런타임 실측 사실 (F-01 ~ F-23)
 
 SDD v2 설계의 **기반 사실**을 재현 명령과 함께 보존한다. `docs/architecture.md` 의 D-nn 결정 중 절반 이상이
 여기 적힌 관측값 위에 서 있다. **근거 없이 되돌리지 말 것** — 되돌리려면 아래 명령을 다시 실행해
@@ -410,36 +410,6 @@ ExitPlanMode approved but tool_result has no "## Approved Plan:" marker — remo
 마지막 줄이 중요하다 — **런타임 자신도 이 마커의 존재 여부로 승인을 판정한다.**
 → PostToolUse 훅이 `tool_response` 에서 기계적으로 판정할 수 있다. **D-12**, **D-22**
 
-### F-23 `--json-schema` 는 봉투에 `structured_output` 을 넣어주지 않는다 ★ 실증으로 뒤집힌 가정
-
-설계는 A3/A4 에서 "스키마가 강제한다"(누락 필드는 호출 자체가 실패한다)를 전제했다. **실측은 다르다.**
-
-실증(`sdd build`, 실제 자식 3개)에서 `--output-format json` 봉투를 통째로 덤프한 결과:
-
-```console
-$ python3 -c "import json;d=json.load(open('.sdd/run/<run>/spawn/T001.out.json'));print(sorted(d))"
-['api_error_status','duration_api_ms','duration_ms','fast_mode_disabled_reason','fast_mode_state',
- 'is_error','modelUsage','num_turns','permission_denials','result','session_id','stop_reason',
- 'subtype','terminal_reason','time_to_request_ms','total_cost_usd','ttft_ms','ttft_stream_ms',
- 'type','usage','uuid']
-
-$ python3 -c "import json;d=json.load(open('…/T001.out.json'));print('structured_output' in d, 'structuredOutput' in d)"
-False False
-```
-
-`--json-schema` 를 넘겼는데도 두 키 모두 **없다.** 구조화 결과는 `result` **문자열** 안에
-``TASK_RESULT:\n\n```json\n{…}```` 형태로 온다. `lib/spawn.py:347` 의 `_FENCE` 폴백이 이것을 건져서
-파이프라인이 동작하는 것이지, CLI 가 스키마를 강제해서가 아니다.
-
-**따라서 정확한 표현은 이렇다:**
-- `red_evidence`(A4) 나 `confidence_and_gaps` 같은 required 필드는 **모델에 대한 강한 지시**이고,
-  **러너가 파싱 후 검증**해서 누락을 태스크 실패로 만든다. **CLI 레벨의 기계 강제가 아니다.**
-- `total_cost_usd` 는 봉투에 **실제로 온다**(T001 $0.295261 등) — 비용 회계는 실측 기반이다.
-
-→ 스키마 강제를 근거로 검증을 생략하지 마라. `spawn.parse_output` 의 폴백과 러너의 사후 검증이
-실제 방어선이다. 이 사실이 바뀌면(런타임이 `structured_output` 을 채우기 시작하면) 폴백을 지우기 전에
-위 명령으로 **다시 확인**하라.
-
 ### F-22 PreToolUse 에서 exit 1 / 127 / 타임아웃은 **비차단**이다
 훅이 크래시하면 그 쓰기는 그냥 통과한다 → 디스패처가 하드 deny 를 스스로 합성해야 한다.
 
@@ -478,6 +448,42 @@ written
 → **D-08**(게이팅 이벤트는 모든 불확실성 = DENY). 디스패처는 `exec` 대신 자식을 실행해 rc/stdout 을 검사하고
 **자신이 deny JSON 을 합성**한다. python 진입점은 `except BaseException` 으로 감싼다.
 
+
+### F-23 `--json-schema` 는 봉투에 `structured_output` 을 넣어주지 않는다 ★ 실증으로 뒤집힌 가정
+
+설계는 A3/A4 에서 "스키마가 강제한다"(누락 필드는 호출 자체가 실패한다)를 전제했다. **실측은 다르다.**
+
+실증한 런: `sdd build` 1회, **실제 자식 2개**(`T001`·`T002`, 둘 다 `subtype: success`).
+그 봉투를 통째로 덤프한 결과:
+
+```console
+$ python3 -c "import json;d=json.load(open('.sdd/run/<run>/spawn/T001.out.json'));print(sorted(d))"
+['api_error_status','duration_api_ms','duration_ms','fast_mode_disabled_reason','fast_mode_state',
+ 'is_error','modelUsage','num_turns','permission_denials','result','session_id','stop_reason',
+ 'subtype','terminal_reason','time_to_request_ms','total_cost_usd','ttft_ms','ttft_stream_ms',
+ 'type','usage','uuid']
+
+$ python3 -c "import json;d=json.load(open('…/T001.out.json'));print('structured_output' in d, 'structuredOutput' in d)"
+False False
+```
+
+`--json-schema` 를 넘겼는데도 두 키 모두 **없다.** 구조화 결과는 `result` **문자열** 안에
+``TASK_RESULT:\n\n```json\n{…}```` 형태로 온다. `lib/spawn.py:347` 의 `_FENCE` 폴백이 이것을 건져서
+파이프라인이 동작하는 것이지, CLI 가 스키마를 강제해서가 아니다.
+
+**따라서 정확한 표현은 이렇다:**
+- `red_evidence`(A4) 나 `confidence_and_gaps` 같은 required 필드는 **모델에 대한 강한 지시**이고,
+  **러너가 파싱 후 검증**해서 누락을 태스크 실패로 만든다. **CLI 레벨의 기계 강제가 아니다.**
+- `total_cost_usd` 는 봉투에 **실제로 온다**(이 런의 T001 $0.295261 / T002 $0.299267) — 비용 회계는 실측 기반이다.
+
+→ 스키마 강제를 근거로 검증을 생략하지 마라. `spawn.parse_output` 의 폴백과 러너의 사후 검증이
+실제 방어선이다. 이 사실이 바뀌면(런타임이 `structured_output` 을 채우기 시작하면) 폴백을 지우기 전에
+위 명령으로 **다시 확인**하라.
+
+**이 사실의 사본이 있는 곳** — `agents/sdd/{implementer,drafter,critic,researcher}.md` 와
+`skills/sdd/task-execution/SKILL.md` 는 한때 "`--json-schema` 로 **강제된다**" 고 적었다.
+모델이 읽는 파일에서 그 표현은 "스키마가 막아주니까 내가 확인 안 해도 된다" 로 읽힌다.
+지금은 전부 **"러너가 파싱 후 검증한다"** 로 통일되어 있다. 되돌리지 마라.
 ---
 
 ## 재확인 체크리스트

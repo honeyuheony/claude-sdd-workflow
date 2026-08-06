@@ -110,5 +110,5 @@ stdout 은 JSON 1개다. 읽는 키:
 
 ## 하지 않는 것
 
-- `.sdd/**`, `.claude/settings.json`, `.claude/hooks/**` 를 직접 쓰지 않는다.
+- `.sdd/**`, `.claude/**` 전체, `.mcp.json` 을 직접 쓰지 않는다(훅이 거부한다). 읽기 명령도 거부된다.
 - doctor FAIL 을 남긴 채 "설치 완료" 라고 말하지 않는다.

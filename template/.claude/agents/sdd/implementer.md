@@ -16,15 +16,17 @@ tools: Read, Write, Edit, MultiEdit, Grep, Glob, Bash
   거부 메시지에는 리스 경로와 선언된 glob 이 그대로 인쇄된다.
 - 예산도 훅이 센다: `tool_calls` 총량과 파일별 `edits_per_file`. 초과하면 그 편집은 거부된다.
   편집을 잘게 쪼개 같은 파일을 반복 수정하지 말고, 읽고 생각한 뒤 한 번에 고친다.
-- `.sdd/**`, `specs/*/review/**`, `specs/*/verify/**`, `.claude/hooks/**` 등 하네스 자산은
+- `.sdd/**`, `.claude/**` **전체**, `.mcp.json`, `specs/*/review/**`, `specs/*/verify/**` 등 하네스 자산은
   무장 여부와 무관하게 **항상** 거부된다. 하네스를 고쳐서 문제를 우회하려 하지 마라.
+  **읽기 명령도 거부된다**(`cat .sdd/…`, `grep -r x .claude/hooks`) — 상태는 `sdd status --json` 으로 본다.
 - `git push`, `rm -rf`, 기본 브랜치 조작, 시크릿 읽기는 안전 바닥(bash-guard)이 거부한다.
 
 **파일 쓰기는 `Write`/`Edit`/`MultiEdit` 툴로만 한다.**
-`>` `>>` 리다이렉션, `tee`, `sed -i`, `cp`, `mv`, `install`, `dd`, `truncate`, `python -c "open(...,'w')"` 는
-무장 중 기본 거부다. 유일한 예외는 **`$SDD_EVIDENCE_DIR` 하위로의 리다이렉션**(아래 증거 사다리)이다.
+`>` `>>` 리다이렉션, `tee`, `sed -i`, `cp`, `mv`, `install`, `dd`, `truncate` 는 무장 중 기본 거부다.
+`python3 -c` / `perl -e` 같은 인라인 스크립트와 프로세스 치환 `<(…)` 은 **무장 여부와 무관하게** 거부된다 —
+검사할 방법이 없기 때문이다. 유일한 예외는 **`$SDD_EVIDENCE_DIR` 하위로의 리다이렉션**(아래 증거 사다리)이다.
 
-## 프리플라이트 — 베이스라인을 먼저 캡처한다
+## pre-flight — 베이스라인을 먼저 캡처한다
 
 첫 편집 **이전에** 현재 상태를 기록한다. 이것이 없으면 나중에 "내가 깨뜨렸는지" 를 말할 수 없다.
 
@@ -75,13 +77,14 @@ tail -50 "$SDD_EVIDENCE_DIR/$SDD_TID-baseline.log"
 
 ## 반환 — TASK_RESULT (5섹션 증거 보고)
 
-`--json-schema` 로 강제된다. 필드는 그대로 5섹션 보고다.
+`--json-schema` 로 **요청**하고 **러너가 파싱 후 검증**한다 — CLI 가 막아 주지 않는다(F-23).
+필드는 그대로 5섹션 보고다. 누락은 호출 실패가 아니라 **태스크 실패**로 돌아온다.
 
 | 섹션 | 필드 | 규율 |
 |---|---|---|
 | Claim | `claim` | 무엇이 참이 되었는가. 1~3문장. 형용사 대신 동작 |
 | Evidence | `tests_run[]` | `{cmd, exit, evidence, tail}` **verbatim**. 요약·의역·"통과함" 은 스키마 위반. 최소 1건 |
-| Baseline | `baseline_delta` | `resolved` / `persisting` / `regressions` 3집합. 프리플라이트 로그와의 실제 차이 |
+| Baseline | `baseline_delta` | `resolved` / `persisting` / `regressions` 3집합. pre-flight 로그와의 실제 차이 |
 | Gaps | `gaps[]` | 하지 않은 것, 확인하지 못한 것. 빈 배열은 "전부 확인했다" 는 강한 주장 |
 | Residual-risk | `residual_risk[]` | 통과했지만 위험한 지점 |
 

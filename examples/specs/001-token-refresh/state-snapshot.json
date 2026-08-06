@@ -1,4 +1,6 @@
 {
+  "_synthetic": true,
+  "_note": "합성 예시다. 실행 기록이 아니다 — 이 feature 는 한 번도 실행된 적이 없고 phase_history·타임스탬프·merged_sha·counters 는 전부 형식을 보여주려고 지어낸 값이다. 실제로 무엇이 실증됐는지는 저장소 README 의 '검증된 것과 아직 아닌 것' 절이 정본이다. 자세한 것은 examples/README.md.",
   "schema": 2,
   "feature": "001-token-refresh",
   "slug": "token-refresh",

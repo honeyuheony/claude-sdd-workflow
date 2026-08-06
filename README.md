@@ -3,7 +3,8 @@
 계획을 사람이 승인하고, 그 계획을 기계가 병렬로 실행하고, 통과 여부를 사람이 아니라 **파일과 exit code** 가 결정하게 하는 하네스다.
 
 - 제어 평면은 **python3 표준 라이브러리 러너 1개**(`.claude/hooks/sdd/sdd`)다. `jq`·`node`·Go 바이너리·컴파일 산출물이 없다.
-- 강제 평면은 **PreToolUse/PostToolUse/Stop 훅 9개**다. 산문이 아니라 훅이 거부한다.
+- 강제 평면은 **훅 9개**다(이벤트 7종: `PreToolUse` 3 · `PostToolUse` 1 · `Stop` · `StopFailure` ·
+  `SessionStart` · `SessionEnd` · `PreCompact` 각 1). 산문이 아니라 훅이 거부한다.
 - 설치 단위는 **프로젝트 스코프 `.claude/`** 다. `~/.claude/` 전역 설치를 전제하지 않는다.
 - 에이전트는 워크트리 슬롯 안에서 도는 **자식 `claude -p` 프로세스**이고, 쓰기 권한은 write-lease 로 제한된다.
 
@@ -44,7 +45,8 @@
 | `git` 레포(최상위에서 실행) | 설치가 exit 2 로 중단 |
 | `python3` (3.9+) | 설치가 exit 3 로 중단. 훅·러너 전체가 python3 다 |
 | `claude` 실행파일 | 설치가 exit 4 로 중단. 러너가 자식 프로세스를 못 띄운다 |
-| `gh` / `docker` / `uv` | 없어도 설치된다. 관련 기능만 **명시적으로 강등**된다(`degradations.json` + 화면) |
+| `uv` / `gh` / `docker` | 없어도 설치된다. `/sdd:doctor` 의 `bin:*` 검사가 셋 다 **WARN** 으로 보고한다. 단 `uv` 부재는 관련 기능 강등이 아니라 **검증 전면 실패**다 — 기본 `config.verify.*` 가 전부 `uv run …` 이라 exit 127 이 된다. uv 를 설치하거나 `.sdd/config.json` 의 verify 명령을 자기 프로젝트 것으로 바꿔라 |
+| **워크스페이스 신뢰 1회 수락** | 설치한 레포에서 Claude Code 를 한 번 대화형으로 열어 신뢰 대화를 수락한다. 안 하면 자식이 뜰 때마다 stderr 에 `Ignoring N permissions.allow entries … this workspace has not been trusted` 가 뜬다. 자식은 `bypassPermissions` 로 뜨므로 치명적이진 않지만 첫 실행 로그의 유일한 붉은 줄이 이것이다 |
 
 ### 1. 설치
 
@@ -71,7 +73,7 @@ Claude Code 를 그 레포에서 열고:
 /sdd:doctor
 ```
 
-검사 22건(훅 배선 9개, 실행 권한, 합성 자기시험, 항상 로딩 예산, 채택 비용, 매니페스트 드리프트,
+검사 23건(`bin:` 5종, 훅 배선 9개, 실행 권한, 합성 자기시험, 항상 로딩 예산, 채택 비용, 매니페스트 드리프트,
 `sdd` 이름 충돌, stale enforce, 고아 compose 스택, CEILING clamp …)을 한 번에 돈다.
 **합성 자기시험**은 실제 payload 를 `sdd-hook.sh write-guard` 의 stdin 에 먹여 deny JSON 이 나오는지 본다 —
 "훅이 등록되어 있다"가 아니라 "훅이 실제로 거부한다"를 확인하는 항목이다.
@@ -121,15 +123,20 @@ Claude Code 를 그 레포에서 열고:
 | `/sdd:init` | 설치 + 프로젝트 탐지(기본 브랜치·부트스트랩·테스트 명령·docker 픽스처 스캔·`.env`·nproc) | git 레포/`claude` 부재면 중단 |
 | `/sdd:plan` | 리서치 팬아웃 → 리뷰 사이클 → 컴파일. `--adopt-branch` 로 진행 중 브랜치 인수 | ExitPlanMode 훅(fail-closed) |
 | `/sdd:review` | Part N 을 사람에게 제출한다(native 백엔드). **승인 레코드는 훅이 쓴다** | — |
-| `/sdd:build` | DAG 스케줄러. `--only` `--ceiling` `--resume` `--skip` `--adopt` `--abort` | pre-flight 4건(워킹트리 clean · fetch · behind 아님 · 외래 리스 0). `--force` 는 중단을 강등으로 낮출 뿐 끄지 않는다 |
+| `/sdd:build` | DAG 스케줄러. `--only` `--ceiling` `--skip` `--adopt` `--abort` `--resume`(명시적 재개 별칭) | pre-flight 4건(워킹트리 clean · fetch · behind 아님 · 외래 리스 0). `--force` 는 중단을 강등으로 낮출 뿐 끄지 않는다 |
 | `/sdd:verify` | 배치 + AC 러너 + 저지 패널 → 5섹션 verdict | — |
 | `/sdd:close` | 문서 정리 → 상태 스냅샷 → push → PR. **머지·main push 없음** | 마지막 verdict == PASS |
 | `/sdd:fix` | 계획 사이클 없는 유한 큐 수정(`--from ruff\|mypy\|pytest`) | 스캔 큐가 비면 즉시 종료 |
 | `/sdd:goal` | Stop 훅 기반 무인 루프 무장/해제 | `SDD_AUTONOMY=auto` 아니면 거부. auto 여도 `budget.run_usd`/`child_usd` 중 하나가 0 초과가 아니면 **무장 거부**(무인 루프는 벽시계·턴 수만으로는 비용이 잠기지 않는다) |
 | `/sdd:status` | 지금 어디에 있는가. `<TID\|AC-id> --why` | — |
-| `/sdd:doctor` | 설치 진단 22건 + `--repair` + `--update`(D-43) | — |
+| `/sdd:doctor` | 설치 진단 23건 + `--repair` + `--update`(D-43) | — |
 | `/sdd:session-start` | 진행 중 작업·맥락 복원 | — |
 | `/sdd:session-end` | 상태 동기화 · AC 기반 완료 평가 · 학습 추출 | — |
+
+**재개는 같은 명령을 다시 실행하면 된다.** 완료된 태스크는 건너뛰고 pending 부터 이어간다 —
+재개의 근거는 플래그가 아니라 `.sdd/features/<f>/state.json` 과 `.sdd/residue/*.json` 파일이다(D-37).
+`sdd build --resume` 은 그 사실을 명시하는 **별칭**이고 동작은 인자 없이 실행한 것과 같다.
+러너는 보고서에 `resume` 을 되비치며, `build` 이외의 서브커맨드에 붙이면 exit 2 로 끊는다.
 
 러너를 직접 부를 때의 표기는 항상 `.claude/hooks/sdd/sdd <서브커맨드>` 리터럴이다.
 `settings.json` 의 `Bash(.claude/hooks/sdd/sdd:*)` 가 **접두사 일치** 규칙이라 셸 변수로 축약하면 허용 규칙을 벗어난다.
@@ -144,10 +151,23 @@ Claude Code 를 그 레포에서 열고:
   리스 바인딩 키는 `cwd` 도 `agent_id` 도 아닌 **`SDD_LEASE` 환경변수**다(모델이 셸에서 위조할 수 없다).
 - **bash-guard** — 리터럴 매칭이 아니라 **파싱 후 판정**이다. 세그먼트 분할 → `shlex` → git 전역 플래그 소비 →
   refspec 해석. `git push -f origin HEAD:main`, `PAGER=cat git push`, `git -C . push`, `gh pr merge --admin`,
-  `git update-ref refs/heads/main` 이 전부 잡힌다. 안전 바닥 6항은 `SDD_AUTONOMY` 등급과 무관하게 항상 돈다.
+  `gh api -X PUT …/merge`, `git -c alias.x=… x`, `git update-ref refs/heads/main` 이 전부 잡힌다.
+  안전 바닥 6항은 `SDD_AUTONOMY` 등급과 무관하게, **무장 여부와도 무관하게** 항상 돈다.
 - **plan-gate / plan-record** — 승인 레코드(`specs/*/review/part-N.json`)의 유일한 writer 는 PostToolUse 훅이다.
   모델은 자기 승인을 발급할 수 없고, 사람이 ESC 로 거부하면 레코드 자체가 생기지 않는다.
-- **하네스 자가수정 금지** — `.claude/hooks/**`, `.sdd/**`, `specs/*/review/**` 는 무장 여부와 무관하게 무조건 거부다.
+- **하네스 자가수정 금지** — `.claude/**` **전체**, `.mcp.json`/`.mcp/**`, `.sdd/**`,
+  `specs/*/{review,verify}/**`, `specs/*/state-snapshot.json` 은 무장 여부와 무관하게 무조건 거부다.
+
+### 이건 버그가 아니다 — 알고 있어야 할 거부 3가지
+
+가드가 도구 allowlist 를 버리고 **세그먼트의 모든 비플래그 토큰**을 검사하도록 바뀌면서
+"읽기만 하는데 왜 거부되지?" 로 보이는 경로가 셋 생겼다. 전부 의도된 것이다.
+
+| 거부되는 것 | 예 | 왜 | 대신 |
+|---|---|---|---|
+| 하네스 경로를 **읽는** 명령까지 거부 | `cat .sdd/features/f/state.json`, `grep -r x .claude/hooks`, `ls .sdd` | 도구를 열거하는 방향으로는 이길 수 없어서 방향을 뒤집었다(`python3 -c`·`awk`·`rsync`·`tar -C` 가 전부 allowlist 밖으로 빠져나갔다). 읽기 전용 오탐은 **허용되는 방향**이다 | `sdd status --json` / `sdd status <TID> --why`. 러너가 같은 내용을 계약된 JSON 으로 준다 |
+| 프로세스 치환 전면 거부 | `bash <(cat x.sh)`, `diff <(a) <(b)` | `<(…)` 는 `/dev/fd/N` 이라는 **실인자**가 되어 인자 개수 자체가 달라진다. 무엇을 실행하는지 판정할 방법이 없다 | 임시 파일로 나눠 쓴다. 인라인 스크립트(`python3 -c`/`perl -e`)도 같은 이유로 거부된다 |
+| `.claude/**` 는 모델이 못 쓴다 | `.claude/commands/local/mine.md`, `.claude/settings.local.json`, `.mcp.json` | `settings.local.json` 이 `settings.json` 을 이기므로 거기 `env.SDD_PROJECT_DIR` 한 줄이면 가드가 통째로 무장해제된다. 모델이 스스로 도구·훅·에이전트를 늘릴 수 있으면 하네스는 없는 것과 같다 | **사람이 직접 편집한다.** 사용자 커맨드·에이전트 추가는 모델에게 시킬 수 없다 |
 
 `.claude/settings.json` 의 `permissions.deny` 는 **강제력이 아니다**(접두사 규칙이고 `bypassPermissions` 에서 무력화된다).
 실제 보장은 전부 가드 훅에 있다. 근거와 재현은 `docs/hooks.md` §4.
@@ -162,7 +182,7 @@ Claude Code 를 그 레포에서 열고:
 | 메모리(실패/성공 패턴, active-context) | `specs/_memory/` | 추적 |
 | 실행 상태 전부(state, 리스, 워크트리 풀, 증거, 런 로그) | `.sdd/**` | **전부 비추적** |
 | 하네스 자산 | `.claude/{hooks,agents,skills,commands,scripts}/sdd/` | 추적 |
-| 사용자 자산 | `.claude/{agents,skills,commands}/local/**` | 추적. 하네스가 절대 안 건드림 |
+| 사용자 자산 | `.claude/{agents,skills,commands}/local/**` | 추적. 하네스가 절대 안 건드리고 **모델도 쓸 수 없다**(`.claude/**` 무조건 deny). 사람이 직접 편집한다 |
 
 `.sdd/` 를 git 에 넣지 않는 이유는 취향이 아니라 실측이다 — 추적하면 `tree_key` 가 매 태스크 전이마다 깨지고(F-15),
 워크트리 슬롯마다 `.sdd/` 사본이 생겨 프로젝트 루트 해석이 오염된다(F-17). `docs/runtime-facts.md` 참조.
@@ -210,13 +230,19 @@ Claude Code 를 그 레포에서 열고:
 - 훅 9개의 거부 경로(write-guard / bash-guard / plan-gate), 디스패처의 fail-closed 5분기, 합성 자기시험.
 - 리스 바인딩이 `SDD_LEASE` 환경변수라는 것 — 같은 cwd 에서 환경변수 유무만 바꿔 통과/거부가 갈리는 것을 E2E 로 관측.
 - 권위 분리: plan-gate 는 `state.json` 을 읽지도 쓰지도 않고, 전이는 PostToolUse 훅 → `hook-events.jsonl` → 러너 순으로 일어난다.
-- 러너 서브커맨드 14개의 디스패치, `--detach`/`watch` 폴링(0/10/20), `doctor --update` 3분기, `abort` 복구 경로.
-- 자식 `claude -p` 를 **1회** 실제 기동해 `--add-dir` 인자 결함을 잡아 고쳤다(그 전에는 모든 구현자 자식이 즉사했다).
-- 자동 테스트 **560 passed / 0 skipped**(+ subtest 139건). `sdd doctor` 실측: fail 0 / warn 1(`gh` 부재 — 환경 사실) / info 0.
+- 러너 서브커맨드 17개의 디스패치, `--detach`/`watch` 폴링(0/10/20), `doctor --update` 3분기, `abort` 복구 경로.
+- **병렬 자식 2개가 실제로 겹쳐 돌았다.** 한 런의 spawn 산출물 타임스탬프로 관측:
+  `T001` 10:06:17.14→10:07:33.59, `T002` 10:06:17.20→10:07:37.05 — **겹침 76.4초**.
+  `needs:` 가 걸린 `T003` 은 `T001` 종료 1.0초 뒤에 시작했다(슬롯 재사용). 워크트리 슬롯 격리도 같은 런에서 관측.
+- 자식 `claude -p` 의 `total_cost_usd` 가 봉투에 **실제로 온다**(T001 $0.295261 등). 비용 회계는 추정이 아니라 실측 기반이다.
+- 모델이 `red_evidence` 를 유효한 RED 로 채워 반환하는 것, write-guard 가 자식의 범위 밖 쓰기를 실제로 거부하는 것
+  (`counters.denied_writes: 4`, `denied_bash: 3`).
+- plan-gate 왕복: 승인 → 본문 수정 → `stale-approved` 로 재거부.
+- 자동 테스트 **656 passed / 0 skipped**(+ subtest 190건). `sdd doctor` 실측: fail 0 / warn 2(`gh`·`uv` 부재 — 환경 사실) / info 0.
   pytest 경로와 unittest 폴백 경로 양쪽으로 돌렸고 결과가 같다.
 - 커버리지 게이트의 판정 경로: 합성 pytest-cov `TOTAL … 85%` 출력을 **실제 서브프로세스로** 돌려
   임계 미달 → must-pass FAIL, 파싱 불가·타임아웃 → INCONCLUSIVE 로 집계까지 이어지는 것을 확인했다.
-- 빈 git 레포에 `install.sh` → `sdd doctor` 클린 설치 E2E(신규 73 / fail 0), 재실행 멱등성(신규 0 / 갱신 0 / 변경없음 73),
+- 빈 git 레포에 `install.sh` → `sdd doctor` 클린 설치 E2E(신규 75 / fail 0), 재실행 멱등성(신규 0 / 갱신 0 / 변경없음 75),
   사용자 수정본 충돌 시 `.sdd-new` 병기 + manifest WARN, `install.sh` 의 exit 2/4 실측.
 - **안전 바닥 4건을 새 임시 레포에서 실제로 관측했다** (단위 테스트가 아니라 러너 종료코드로):
   - `SDD_AUTONOMY=auto` + `budget.run_usd`/`child_usd` 미설정 → `sdd goal` 이 exit 1 로 **무장 거부**,
@@ -228,19 +254,23 @@ Claude Code 를 그 레포에서 열고:
   - `--force` 는 넷 다 **끄지 않고 강등**한다: 같은 조건에서 `degradations[]` 에 `preflight-forced` 가
     남고 스케줄러가 진행하는 것을 관측했다.
 
+**한 번 관측했지만 현재 코드로는 재확인하지 않음**
+
+이 두 줄은 "실증됨" 과 "미실증" 사이다. 실제로 일어난 것을 봤지만, 그 뒤에 **강제 평면 12건 + 스케줄러
+16건**을 고쳤고 같은 시나리오를 다시 돌리지는 않았다. 관측 시점의 `lib/schedule.py` 는 53,348 B,
+지금은 68,901 B 다. **"지금도 된다" 고 읽지 마라.**
+
+- `sdd build` **성공 완주** — 한 런에서 자식 3개가 전부 성공하고, 3건이 통합 브랜치에 머지되고
+  (`merged_sha` 3개), 최종 독립 검증 `python3 -m pytest -q` 가 exit 0 으로 끝나 `report.ok: true` 가 나왔다.
+- `verify` 의 **PASS 경로** — 저지 패널을 실제 자식으로 띄웠다(`claude-opus-5[1m]` 2인, correctness/completeness).
+  집계가 조화평균 0.7500 ≥ 임계 0.7500 으로 `PASS` 를 냈고 `binding: true` 였다.
+  단 이 런은 기본 3차원 중 **2차원만** 띄웠다(비용) — 3인 패널 전체는 아직 돌려본 적이 없다.
+
 **아직 실증되지 않음 — 단위 테스트로만 덮여 있음**
-- `sdd build` 의 **성공 경로 전체**(자식이 TASK_RESULT 를 반환 → 머지 → 통합 검증 → 랜딩). 실패 회계·residue·최종 검증 귀속까지는 관통했지만 성공 완주는 API 비용 때문에 멈췄다.
-- ⚠ **알려진 결함(실증됨)**: `writes:` 가 비어 있는 태스크는 통합에서 **항상** `lease-violation` 으로 실패한다.
-  `lib/plan.py` 는 그 경우를 경고로만 통과시키고("`writes:` 없음 → 관측 write-set 으로만 검증된다"),
-  write-guard 훅도 `leases.match(rel, [])` = False 라 모든 쓰기를 이미 거부하는데,
-  `lib/schedule.py:_declared()` 가 빈 선언을 하드 실패로 접는다. 두 모듈의 계약이 어긋나 있다.
-  실측: `examples/specs/001-token-refresh` 를 그대로 컴파일해 `sdd build` 를 돌리면 L0 읽기전용 태스크
-  `T001` 이 `failed / 리스에 선언된 쓰기 경로가 없다` 로 죽고, `needs: [T001]` 인 나머지 5건이
-  "선행 미완" 으로 영구 교착한다. **아직 고치지 않았다** — fail-closed 게이트의 의미를 바꾸는 변경이라
-  사용자 판단이 필요하다.
-- 저지 패널을 실제 자식으로 돌린 적이 없다. 따라서 `verify` 의 **PASS 경로**와 `close` 게이트 통과는 미검증이다(fail-closed 쪽 — 저지 부재 시 INCONCLUSIVE 로 접히고 close 가 거부되는 것 — 은 확인됨).
+- `close` **게이트 통과와 랜딩**. 위 런은 verify PASS 까지 갔고 그 다음에서 멈췄다 — `state.pr` 은 `null` 이고
+  close 런은 리포트를 남기지 않았다. PR 생성·push 경로는 한 번도 완주한 적이 없다.
+- 저지 **3인 패널** 전체 기동, 그리고 판정이 FAIL 로 갈리는 경로.
 - test-lease(docker 스위트 직렬화)의 실제 경합·teardown. 이 머신에 compose 스위트가 없어 코드 검토까지만 했다.
-- 진짜 동시 실행의 타이밍(슬롯 2개가 실제로 겹쳐 도는가)은 구조로만 보장되고 관측되지 않았다.
 - `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP` 을 올리면 실제로 먹는지. 가정이 틀리면 방향은 항상 '더 일찍 멈춤'(안전)이다.
 - plannotator 탐지의 **참(true) 경로**. 이 머신에 설치되어 있지 않아 거짓 경로만 실행했다. 미탐의 결과는 네이티브 리뷰이고 게이트가 열리지는 않는다.
 - 커버리지 게이트를 **진짜 커버리지 도구로** 돌린 적은 없다. 이 머신에 `pytest-cov`·`coverage` 가 없어
@@ -273,13 +303,13 @@ docs 를 필독으로 승격하려면 그 파일 앞 20줄 안에 마커를 넣�
 
 | 재는 곳 | 값 | 왜 |
 |---|---|---|
-| 하네스 레포 — `tests/test_template_tree.py` | **90줄** (Quickstart 78 + 필독 docs 0 + 커맨드 12) | 여기에는 `README.md`·`docs/` 가 있다. **이것이 예산의 권위 있는 수치**다 |
+| 하네스 레포 — `tests/test_template_tree.py` | **91줄** (Quickstart 79 + 필독 docs 0 + 커맨드 12) | 여기에는 `README.md`·`docs/` 가 있다. **이것이 예산의 권위 있는 수치**다 |
 | 설치된 타깃 레포 — `/sdd:doctor` | **12줄** (Quickstart 0 + docs 0 + 커맨드 12) | `install.sh` 는 `README.md`·`docs/` 를 벤더링하지 않는다. 못 잰 항목은 doctor 가 `unmeasured` 로 명시한다 |
 
 즉 타깃 레포의 `12줄` 은 "읽을 것이 12줄"이 아니라 **"여기서 잴 수 있는 것이 그것뿐"**이다. 오해를 막으려고
 doctor 메시지에 `— 부분 측정: …` 이 붙는다. `커맨드 12` 항은 **파일 개수**이지 줄 수가 아니다 —
-커맨드 본문(합계 1,331줄)은 사람이 아니라 모델이 읽으므로 사람의 읽기 비용에 넣지 않는다.
-사람이 실제로 읽는 것은 Quickstart 78줄 + 커맨드 표 1개다.
+커맨드 본문(합계 1,499줄)은 사람이 아니라 모델이 읽으므로 사람의 읽기 비용에 넣지 않는다.
+사람이 실제로 읽는 것은 Quickstart 79줄 + 커맨드 표 1개다.
 
 **항상 로딩 예산(D-46)**: `CLAUDE.md` 2,234 B + 스킬 description 1,153 B + 커맨드 description 689 B +
 에이전트 description 493 B + SessionStart 주입 예약 2,000 B = **6,569 B / 상한 10,500 B**.
@@ -299,3 +329,10 @@ bash tests/run-all.sh                                          # 동일 + 폴백
 - `lib/project.py:DEFAULT_CONFIG` 와 `template/.sdd/config.json.tmpl` 은 **키 집합이 같아야** 한다.
   한쪽에만 있는 키는 고아이거나 조용한 기능 비활성화다 — 테스트가 재귀 대조로 고정한다.
 - 변경 이력과 v1 대비 파괴적 변경은 [`CHANGELOG.md`](CHANGELOG.md).
+
+**표기 규칙**(문서가 갈라지지 않게 고정한다):
+
+| 표기 | 언제 | 반대편 |
+|---|---|---|
+| `pre-flight` | 산문에서 `sdd build` 시작 전 검사 4건을 가리킬 때 | `preflight` 는 **코드 식별자 전용**이다 — `lib/preflight.py`, `status` 의 `preflight` 키, `preflight-forced` residue kind |
+| `residue` | `.sdd/residue/*.json` 이라는 **타입 있는 파일**을 가리킬 때 | `잔재` 는 일반적인 찌꺼기(무장 잔재 `enforce.json`, 런타임 잔재, `~/.claude/` 잔재). 서로 다른 것이므로 통일하지 않는다 |

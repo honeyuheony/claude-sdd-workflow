@@ -63,6 +63,14 @@ Stop 훅이 모델 발화를 봐야 하면 페이로드에 실재하는 1급 필
 거부 메시지는 항상 **대상 / 선언된 writes / 복구 선택지 2개**(범위 밖이면 결과 스키마의 `blockers[]` 에 보고,
 선언이 틀렸으면 plan.md Part 3 수정 → 재승인)를 인쇄한다. 리스 파일 직접 편집은 4단계에서 거부된다.
 
+**4단계의 무조건 deny 는 `.claude/**` 전체다**(하위 열거가 아니다). `.claude/settings.local.json` 이
+`.claude/settings.json` 을 우선순위에서 이기므로 거기 `env.SDD_PROJECT_DIR` 한 줄이면 §2 2단계가
+엉뚱한 루트를 잡는다. `.mcp.json`/`.mcp/**` 도 같은 등급이다. 디렉토리 **자체**(`.claude`, `.sdd`, `.mcp`)를
+겨냥한 대상은 `harness_area_reason()` 이 따로 잡는다 — `**` 는 1세그먼트 이상을 요구하기 때문이다.
+
+**2단계는 cwd 가 아니라 대상으로도 해석한다**(`project.find_root_for`). cwd 를 프로젝트 밖(`/tmp` 등)에
+두고 `file_path` 만 프로젝트 절대경로로 주면 cwd 기준 해석이 `None` 을 내 가드가 통째로 fail-open 했다.
+
 ---
 
 ## 3. bash-guard / plan-gate / plan-record
@@ -72,6 +80,46 @@ Stop 훅이 모델 발화를 봐야 하면 페이로드에 실재하는 1급 필
 단언한다. 판정은 리터럴 매칭이 아니라 **파싱 후**다(D-24): 세그먼트 분할 → `shlex.split`(실패 = DENY) →
 `VAR=value`/`env` 접두사 소비 → base64/eval/`sh -c` 포장은 DENY → git 전역 플래그(`-C`/`-c`/`--git-dir`/
 `--work-tree`) 소비 후 서브커맨드·refspec 해석.
+
+### 3.1 bash-guard deny 사유 (실행으로 확인한 것)
+
+아래 표의 "확인" 열은 설치된 레포에서 `sdd-hook.sh bash-guard` 의 stdin 에 실제 payload 를 먹여
+`permissionDecision:"deny"` 가 나오는 것을 본 항목이다. **무장하지 않은 상태에서도 전부 거부된다** —
+안전 바닥은 등급과 무장 여부 양쪽에 무관하다.
+
+| 사유 머리 | 예 | 왜 | 확인 |
+|---|---|---|---|
+| `하네스 자가수정 금지: 모델 도구는 하네스 파일을 쓸 수 없다` | `cat .sdd/features/f/state.json`, `grep -r x .claude/hooks` | 도구 allowlist 를 버리고 **세그먼트의 모든 비플래그 토큰**을 검사한다(D-25). 읽기 전용도 걸린다 | ✔ |
+| `하네스 자가수정 금지: 하네스 디렉토리 자체를 겨냥한 명령` | `ls .sdd`, `rsync -a evil/ .claude/` | `**` 가 1세그먼트 이상을 요구해 디렉토리 한 칸이 비었다 | ✔ |
+| `토큰화 실패: 프로세스 치환 …` | `bash <(cat evil.sh)`, `diff <(a) <(b)` | `<(…)` 는 `/dev/fd/N` 이라는 실인자가 되어 인자 개수 자체가 달라진다 | ✔ |
+| `토큰화 실패: 토큰 내부의 명령 치환` | `git push origin HEAD:$(echo main)` | 치환을 공백으로 지우면 보안 인자가 반토막 난다. 토큰 **경계**의 치환만 지운다 | ✔ |
+| `검사 불가한 refspec` | `git push origin HEAD:{m,x}ain` | `{}` `$` 백틱 역슬래시 개행이 남으면 셸이 나중에 다른 문자열로 바꾼다 | ✔ |
+| `git alias 주입 금지` | `git -c alias.yolo="push -f" yolo` | 서브커맨드 판정을 통째로 우회한다 | ✔ |
+| `검사 불가한 git 스코프` | `git --git-dir=/other/.git push` | 판정 대상 레포가 바뀌어 브랜치 판정이 무의미해진다. `-C` 는 거부가 아니라 **그 경로에서 브랜치를 다시 읽는다** | ✔ |
+| `기본 브랜치 보호: 현재 브랜치를 확인할 수 없다` | `git -C <레포 아닌 경로> push`(또는 commit/merge) | commit/merge 는 막고 refspec 없는 push 만 통과시키던 비대칭을 없앴다. **detached HEAD 는 여기 걸리지 않는다** — `rev-parse --abbrev-ref HEAD` 가 문자열 `HEAD` 를 돌려주므로 "알 수 없음" 이 아니다 | ✔ |
+| `PR 자동 머지 금지: gh api …` | `gh api -X PUT repos/o/r/pulls/1/merge` | 서브커맨드가 `api` 라 `gh pr merge` 검사를 빠져나갔다 | ✔ |
+| `쓰기형 셸 구문 금지: 인라인 스크립트(-c/-e)` | `python3 -c …`, `perl -e …` | 내용을 검사할 방법이 없다. **무장 여부와 무관하게** ②안전 바닥이 접는다(예전엔 ④에 있어 무장 중에만 막혔다) | ✔ |
+| `검사 불가한 래퍼: curl\|<인터프리터>` | `curl … \| python3` | `curl \| sh` 와 완전히 같은 것이다. 우변에 인터프리터를 합쳤다 | ✔ |
+| `시크릿 경로 접근` | `openssl rsa -in ~/.ssh/id_rsa`, `cat ~/.ssh/id_rsa` | 도구가 아니라 **경로**로 판정한다(READERS allowlist 는 사유 문구용으로만 남았다) | ✔ |
+| `파괴적 명령 금지: rm 대상이 … 로 해석된다` | `rm -rf $HOME/` | 리터럴 목록은 슬래시 하나로 빠져나간다. **해석된 경로**로 홈/루트/PROJECT/그 조상을 판정한다 | ✔ |
+| `기본 브랜치 보호: … 삭제/이동` | `git branch --delete --force main` | 장문자 `--delete`/`--move` 와 소문자 `-d`/`-m` 도 잡는다 | ✔ |
+| `SDD_PROJECT_DIR 이 cwd 에서 도달하는 PROJECT 와 다르다` | `settings.local.json` 의 `env` 주입 | 불일치 = 검사 불가 = 거부. 정상 경로(자식 cwd=슬롯, 상향에 마커)는 항상 일치한다 | ✔ |
+| `리스 해석 실패 — <원인별>` | 리스 파일 소실 / TTL 경과 / `writes` 없음 / 기타 | 한 문장으로 뭉뚱그리면 거짓 원인과 **존재하지 않는 복구 명령**을 인쇄한다(예전 문구는 "만료됨" 이라 말하고 구현이 없던 명령을 권했다). 지금은 4갈래로 나뉘고 각각 다른 복구를 준다 | ✔ |
+
+`bash -cx` / `sh -xc` / `sh -s` 처럼 뭉치거나 순서가 바뀐 단문자 플래그도 `has_short_flag` 로 풀어서 본다
+(`"-c" in flags` 문자열 동등비교는 전부 놓쳤다).
+
+재현: 설치된 레포에서
+```bash
+python3 - <<'EOF'
+import json, os, subprocess
+p = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": os.getcwd(),
+                "tool_input": {"command": "cat .sdd/features/f/state.json"}})
+r = subprocess.run(["bash", ".claude/hooks/sdd/sdd-hook.sh", "bash-guard"],
+                   input=p, capture_output=True, text=True)
+print(r.returncode, r.stdout)
+EOF
+```
 
 **plan-gate 판정 5단계 — `state.json` 을 읽지 않는다.**
 

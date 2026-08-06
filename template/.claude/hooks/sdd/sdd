@@ -61,6 +61,15 @@ COMMANDS = {
 }
 
 
+# `--resume` 는 **명시적 재개 별칭**이다. 재개 자체는 인자 없이 다시 실행해도 일어난다
+# (재개의 근거는 `.sdd/features/<f>/state.json` + residue 파일이지 플래그가 아니다 — D-37).
+# 그래도 플래그를 지우지 않는 이유는 훅이 인쇄하는 복구 문구(`events/session.py`,
+# `events/stop.py`)가 이것을 권하기 때문이다. 예전에는 파싱만 되고 아무도 읽지 않아
+# "있는데 아무 일도 안 하는 인자" 였다. 지금은 ① build 전용이고(다른 서브커맨드에 붙으면
+# 사용법 오류로 끊는다 — 조용히 삼키지 않는다) ② 보고서에 `resume: true` 로 남는다.
+RESUME_COMMANDS = frozenset(("build",))
+
+
 def emit(payload: dict, code: int = 0) -> "None":
     sys.stdout.write(json.dumps(payload, ensure_ascii=False, default=str))
     sys.stdout.write("\n")
@@ -108,6 +117,9 @@ def main(argv) -> "None":
         fail("알 수 없는 서브커맨드: %s" % name, 2, commands=sorted(COMMANDS))
     args, positional, rest = parse(argv[1:])
     handler, detachable = COMMANDS[name]
+    if args.get("resume") and name not in RESUME_COMMANDS:
+        fail("`--resume` 은 %s 전용이다 — `%s` 에는 재개할 대상이 없다"
+             % (", ".join("`sdd %s`" % c for c in sorted(RESUME_COMMANDS)), name), 2)
     if name == "init":
         if positional[:1] != ["detect"]:
             fail("`sdd init detect` 만 지원한다", 2)
@@ -163,6 +175,9 @@ def main(argv) -> "None":
         fail("내부 오류: %s 가 dict 를 돌려주지 않았다" % name, 1)
     result.setdefault("degradations", ctx.degradations)
     result.setdefault("run_id", ctx.run_id)
+    if name in RESUME_COMMANDS:
+        # 별칭이 아무 흔적도 남기지 않으면 "먹혔는지" 를 사용자가 확인할 방법이 없다.
+        result["resume"] = bool(ctx.flag("resume"))
     failed = result.get("ok") is False
     if detached:
         runner.finish_detached(ctx, name, result, failed=failed)

@@ -273,10 +273,17 @@ def cmd_doctor(ctx: "Ctx") -> Dict[str, Any]:
 
     _check(checks, "python", "ok" if sys.version_info >= (3, 9) else "fail",
            "python %d.%d" % sys.version_info[:2])
-    for tool, level in (("claude", "fail"), ("git", "fail"), ("gh", "warn"), ("docker", "warn")):
+    # `uv` 는 "관련 기능만 강등" 이 아니다 — 이 하네스의 기본 `config.verify.*` 가 전부
+    # `uv run …` 이라 부재하면 배치·AC·최종 독립 검증이 **전부** exit 127 로 죽는다.
+    # 설치 직후 진단에 나오지 않으면 사용자는 첫 build 의 verify 실패를 하네스 버그로 읽는다.
+    absent = {"uv": "없음 — 기본 `config.verify.*` 가 전부 `uv run …` 이라 검증이 exit 127 로 죽는다."
+                    " uv 를 설치하거나 `.sdd/config.json` 의 verify 명령을 바꿔라"}
+    for tool, level in (("claude", "fail"), ("git", "fail"),
+                        ("uv", "warn"), ("gh", "warn"), ("docker", "warn")):
         found = shutil.which(tool)
         _check(checks, "bin:%s" % tool, "ok" if found else level,
-               "%s %s" % (tool, "있음" if found else "없음 — 관련 기능이 강등된다"), path=found)
+               "%s %s" % (tool, "있음" if found
+                          else absent.get(tool, "없음 — 관련 기능이 강등된다")), path=found)
 
     settings = io.read_json(os.path.join(ctx.root, ".claude", "settings.json"), default=None)
     if not isinstance(settings, dict):

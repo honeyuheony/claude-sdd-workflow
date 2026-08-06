@@ -18,7 +18,10 @@ argument-hint: "[--feature NNN-slug] [--only T003,T007] [--ceiling N] [--force] 
 | `--adopt <TID> --evidence "<명령>"` | 이미 구현된 태스크 인수 (D-17) |
 
 재개는 **같은 명령을 다시 실행**하면 된다. 완료된 태스크는 건너뛰고 pending 부터 이어간다.
-(`--resume` 도 인자로 받지만 동작은 같다.)
+재개의 근거는 플래그가 아니라 `state.json` + residue 파일이다(D-37).
+`--resume` 은 그 사실을 명시하는 **별칭**이고 동작은 인자 없이 실행한 것과 **완전히 같다**.
+러너는 보고서에 `resume` 을 되비치고, `build` 이외의 서브커맨드에 붙으면 exit 2 로 끊는다.
+`--resume` 이 phase 게이트를 열어 주지 않는다 — 러너에는 phase 게이트 자체가 없다(아래 §1).
 
 ---
 

@@ -1,0 +1,496 @@
+# SDD v2 아키텍처 — 결정 목록
+
+이 문서는 **결정 목록**이다. 각 결정은 `D-nn` 으로 참조 가능하고, 그 근거가 되는 실측 사실은
+[`runtime-facts.md`](runtime-facts.md) 의 `F-nn` 이다. **F 를 다시 재지 않고 D 를 되돌리지 말 것.**
+
+대상: Python / FastAPI / uv 프로젝트, 프로젝트 스코프 `.claude/` 벤더링.
+순수 Claude Code 네이티브. 컴파일 산출물 없음. **제어·강제 모두 python3 표준 라이브러리.**
+
+§14 는 **문서와 실제 코드가 어긋난 지점**을 모아 둔 절이다. 문서와 코드가 다르면 코드가 진실이다.
+
+---
+
+## 1. 이름과 네임스페이스
+
+| 항목 | 값 |
+|---|---|
+| 관리 자산 | `.claude/{agents,skills,commands}/sdd/`, `.claude/hooks/sdd/` |
+| 사용자 자산 | `.claude/{agents,skills,commands}/local/**` (하네스가 절대 안 건드림) |
+| 런타임 상태 | 프로젝트 루트 `.sdd/` — **전부 git 비추적** |
+| 인간용 산출물 | `specs/NNN-<slug>/`, `specs/_memory/` — git 추적 |
+| 커맨드 | `/sdd:*` (12개) |
+| 환경 변수 | `SDD_AUTONOMY`, `SDD_FRESH`, `SDD_PROJECT_DIR`, `SDD_LEASE`, `SDD_ROOT`, `SDD_RUN_ID`, `SDD_TID`, `SDD_EVIDENCE_DIR` |
+
+**D-01.** 네임스페이스 토큰은 `sdd`. 설치 전 `rg -w sdd`(또는 `git grep -w sdd`) 충돌 확인은 `/sdd:doctor` 의 검사 항목이다.
+
+---
+
+## 2. 2-Plane 경계
+
+초안은 control / state / enforcement 3평면이었고 control 은 Workflow JS 였다. F-01(`agent()` 에 `cwd` 없음)과
+F-02(워크플로우 스크립트에 fs·동적 import 없음)로 폐기했다 — 그 설계는 첫 줄에서 죽는다.
+
+### Control plane — 러너 (`.claude/hooks/sdd/sdd`)
+
+**D-02.** 결정적인 것은 전부 python3 프로세스 하나가 한다: DAG 스케줄링, git, 워크트리 풀, 리스 발급, 머지,
+검증 배치, 집계 산술, 리포트 렌더. **LLM 왕복 0회.**
+- `/sdd:*` 커맨드(마크다운)가 Bash 로 러너를 호출하고 반환 JSON 을 읽는다.
+- 장시간 작업은 **detach + poll**: `sdd build --detach` → `{run_id, poll}` → `sdd watch --run <id> --timeout 90`
+  반복. exit 0=진행 중 / 10=완료 / 20=실패. Bash 툴 타임아웃(최대 600s)을 구조적으로 넘지 않는다.
+- 러너와 훅은 **같은 `lib/` 를 import 한다.** glob·리스·state 해석의 이중 구현이 존재하지 않는다.
+
+**D-03.** 에이전트를 띄우는 유일한 방법은 **자식 `claude -p` 프로세스**다(F-07~F-10).
+`--agent sdd-<type> --json-schema <schema> --output-format json --permission-mode bypassPermissions --max-turns N`.
+동시성은 러너가 직접 관리한다. `--json-schema` 파싱 실패는 태스크 실패이며 `null` 로 접지 않는다.
+**주의(F-23, 실증):** 봉투에 `structured_output` 이 오지 않는다 — 구조화 결과는 `result` 문자열 안 ```json``` 펜스로 온다. 스키마는 CLI 가 강제하는 것이 아니라 **러너가 파싱 후 검증**한다.
+
+**D-04 (침묵 강등 금지).** 능력 탐지(`nproc`, `gh`, `docker`, plannotator, `claude` 실행 가능)는 부팅 시 1회
+→ `caps.json` + `degradations.json` + 표준 출력. 강등은 반드시 **파일과 화면 양쪽에** 남는다.
+
+### State plane — `specs/`(추적) + `.sdd/`(전부 비추적)
+
+**D-05.** `.sdd/` 는 전부 git 비추적이다. `.gitignore` 는 `.sdd/` 한 줄이면 되고 negation 규칙이 없다.
+근거: F-15(추적하면 `tree_key` 가 매 태스크 전이마다 깨져 스냅샷이 구조적으로 100% 미스), F-17(슬롯마다 `.sdd/`
+사본이 생겨 프로젝트 루트 해석이 오염), F-16(reset 이 런 상태를 파괴), F-19(untracked 열거 오염).
+
+PR 에서 리뷰되어야 하는 것은 `specs/` 로 옮긴다: 계획 / 승인 레코드 / verdict / 세션 로그 / 상태 스냅샷 / 메모리.
+
+**D-06.** 증거 파일(`.sdd/evidence/`)은 비추적이므로 **증거를 인용하는 주장은 exit code + 최대 50줄 tail 을
+본문에 인라인해야 한다.** 경로만 인용하고 파일이 없으면 그것은 무근거 주장이다.
+증거 디렉토리는 항상 PROJECT 절대경로(`SDD_EVIDENCE_DIR`)다 — 슬롯 안에 쓰면 풀 재활용의 `git clean` 이 지운다.
+
+### Enforcement plane — 훅 (`.claude/hooks/sdd/events/`)
+
+**D-07.** 훅은 **거부만 한다. `state.json` 을 쓰지 않는다.** 훅의 부작용은 append-only 이벤트 1줄
+(`.sdd/run/<runId>/hook-events.jsonl`, `O_APPEND`)이고, 러너가 매 패스에서 tail-consume 해 state 에 접합한다.
+예외 2개(각각 자기 파일의 단독 소유자): `events/stop.py` → `.sdd/run/goal.json`,
+`events/plan_record.py` → `specs/*/review/part-N.json`.
+
+**D-08.** fail 정책은 이벤트별로 다르다. 게이팅(`write-guard`/`bash-guard`/`plan-gate`)은 **모든 불확실성 = DENY**.
+관찰(`plan-record`/`stop`/`stop-failure`/`session-*`/`pre-compact`)은 예외를 삼키고 exit 0, 단 stderr 로그 필수.
+
+---
+
+## 3. 사용자 여정
+
+**D-09 (강제 구간의 정직한 표기).** 기계적으로 강제되는 구간은 **두 곳뿐**이다:
+(1) `/sdd:build`·`/sdd:fix` 실행 중(=`enforce` 무장), (2) ExitPlanMode 시점.
+그 밖의 대화형 편집은 막지 않는다. **여정도가 전 구간 강제처럼 읽히면 안 된다.**
+
+### 3.1 `/sdd:plan`
+
+P0 Boot → P1 리서치 팬아웃(5렌즈 → 1합성) → P2~P4 리뷰 사이클 → P5 컴파일 → P6 킥오프 결정 →
+P7 최종 ExitPlanMode(`phase: planned`). 사이클 프로토콜의 단일 소스는 `sdd:review-cycle` 스킬이다.
+
+**D-10.** 리뷰 사이클의 근거는 **ExitPlanMode 자체가 리뷰 게이트**라는 것이다. 삭제: master/temp 2파일 분리,
+`~/.claude/plans/` 스테이징, 우회 프로토콜 전체, `tier: Quick` 키워드 우회.
+
+**D-11 (load-bearing).** ExitPlanMode 의 PreToolUse 훅은 **절대 `permissionDecision:"allow"` 를 내지 않는다.**
+명시 allow 는 permission request 를 건너뛰므로 리뷰 UI 훅이 발동하지 못한다. 허용은 통과 센티널로만 표현한다.
+
+**D-12 (승인 레코드는 모델이 쓰지 않는다).** 유일한 writer 는 `PostToolUse` matcher `ExitPlanMode` 훅이다.
+PostToolUse 는 툴이 실제로 실행된 뒤에만 발화하므로 사람이 ESC 로 거부하면 레코드가 생기지 않는다.
+훅은 `tool_response` 의 `## Approved Plan:` / `## Approved Plan (edited by user):` / `[Plan Rejected]` 마커로 판정한다(F-21).
+`specs/*/review/**` 는 모델 도구가 쓸 수 없는 경로다(§6.3).
+native 백엔드일 때는 verdict 에 `backend:"native"` 를 박고 `/sdd:doctor` 와 PR 본문이 **"이 계획의 승인을
+하네스가 기계적으로 보증하지 않음"** 을 명시한다 — 못 지킬 보증을 주장하지 않는다.
+
+**D-13 (drift 무료 감지).** `content_sha256` ≠ 현재 plan.md Part N 본문 해시 → 그 파트는 `stale-approved`,
+게이트 재개방, phase 를 `plan` 으로 강제 롤백.
+**D-14.** `parts_reviewed` 프론트매터는 인간 가독용 파생값이다. 어떤 게이트도 읽지 않는다.
+**D-15 (사이클 제출 티켓 — 1회용).** `.sdd/run/sessions/<sid>/expect-part-<N>.json`. 러너만 만들고
+(`.sdd/**` 는 모델이 못 쓴다 → 위조 불가), `plan_gate` 는 검사만, **`plan_record` 가 원자적으로 소비(unlink)한다.**
+
+### 3.2 `/sdd:build`
+
+선행: `phase == "planned"`(또는 `implementing` + `--resume`) **그리고 메인 체크아웃 워킹트리 clean**.
+스케줄러 시작 시 `.sdd/run/enforce.json` 생성(가드 무장), 종료 시 `finally` 로 제거.
+
+**D-16 (막힌 태스크의 합법적 처분).** `--skip <TID> --reason "<사유>"` 가 `failed → skipped` 를 합법화한다. 대가:
+사유 필수 기록 / 그 태스크에 바인딩된 AC 를 전부 `UNVERIFIED` 로 강등(`must_pass:true` 면 verify FAIL) /
+PR 본문에 스킵 목록 강제 게재. **진행은 되되 은폐는 불가.**
+
+**D-17 (진행 중 작업 인수).** `/sdd:plan --adopt-branch <br>` 가 기존 브랜치를 `integration_branch` 로 채택하고
+`base_sha` 를 merge-base 로 잡는다. 이미 구현된 태스크는 `/sdd:build --adopt <TID> --evidence "<cmd>"` 로 처리하며
+**증거 명령의 exit 0 으로만** 인정한다(자기 신고 금지). `adopted:true` 를 state 와 PR 본문에 남긴다.
+
+### 3.3 `/sdd:verify`
+
+- **레이어 1 (결정적 배치)** — 독립 read-only 명령을 병렬 서브프로세스로. `&&` 단축 평가 금지.
+  `config.verify.batch` 항목마다 `test_lease: bool` — docker 를 건드리는 항목은 test-lease 뒤로 직렬화.
+- **커버리지 게이트 (`config.verify.coverage`)** — 같은 배치 페이즈에서 돈다. `cmd` 출력에서 `regex`
+  (기본 pytest-cov `TOTAL … NN%`)로 퍼센트를 뽑아 `min` 과 비교하고, 결과는 `id: "COVERAGE"` 인
+  **must-pass AC** 로 집계에 들어간다. 미달 → FAIL, **파싱 실패·타임아웃 → INCONCLUSIVE**(0% 로 접지 않는다).
+  **기본은 `enabled: false`** — 커버리지 도구가 없는 프로젝트에서 조용히 실패하는 것 자체가 침묵 강등이다.
+- **코드 리뷰는 네이티브 `/code-review`** 다(Phase 완료 시). 자체 SAST 룰셋을 만들지 않는다.
+  저지 패널을 대체하지 않는다 — 저지는 집계에 들어가는 점수, 리뷰는 사람이 읽는 지적이다.
+  리뷰 지적을 반영할 때는 Pre-Edit Checklist 5문항을 다시 적용한다(`sdd:engineering-discipline`).
+- **레이어 2 (AC 러너)** — `verify:` 실행 → `expect_exit` 비교. **assertion 0건 또는 매칭 파일 0건이면
+  `INCONCLUSIVE`, 절대 PASS 아님.**
+- **레이어 3 (저지 패널)** — 3인 루브릭 앵커(0.25/0.50/0.75/1.00), **컨텍스트 격리**(구현자 서술 미전달,
+  파일 경로 + 루브릭만), 순수 python 집계.
+- **집계 전순서** — `null judge → INCONCLUSIVE` → `zero score → FAIL` → `must-pass AC 실패 → FAIL` →
+  `critical finding → FAIL` → `must-pass INCONCLUSIVE` → 나머지 **조화평균** vs 임계. 5번째 메타 저지 없음, LLM 산술 없음.
+- **최종 패스는 항상 `SDD_FRESH=1`.** 자기가 만든 증거로 자기를 통과시킬 수 없다.
+- 출력은 5섹션 verdict(Claim / Evidence / Baseline-attribution / Gaps / Residual-risk). Evidence 는 verbatim(bounded).
+- `INCONCLUSIVE` 는 PASS 와 등가가 아니다. PASS 아니면 `/sdd:close` 거부.
+
+### 3.4 `/sdd:close`
+
+게이트 확인 직후, push 전에 네이티브 **`/security-review` 1회**(자체 SAST 룰셋 없음). 지적이 나오면
+close 하지 않고 `/sdd:verify` 부터 다시 간다. **돌리지 않은 것을 "지적 없음" 으로 적지 않는다.**
+
+드래프터 병렬 → **단일 어플라이어**. `specs/NNN/state-snapshot.json` 을 이 시점 1회 기록.
+커밋 트레일러 `Task: T003` / `AC: AC-01,AC-03`. PR 본문 필수 절: 스킵 태스크(D-16), adopted 태스크(D-17),
+native 승인 고지(D-12), `@DEBT` 스캔 결과. **머지하지 않는다. main 에 push 하지 않는다.**
+
+### 3.5 `/sdd:fix`
+
+계획 사이클 없는 유일한 변경 경로. 생략: plan.md / 인간 리뷰 사이클 / AC 신설 / 저지 패널.
+**절대 생략하지 않는 것**: 브랜치 + PR, 안전 바닥(D-23), write-lease, 증거 사다리(Resolved / Persisting /
+Regression 3집합), 5섹션 verdict. 스캔이 만든 유한 큐만 고치고 큐가 비면 종료한다.
+
+---
+
+## 4. 디렉토리 레이아웃과 PROJECT 해석
+
+**D-18 (PROJECT 해석).** 상향 `.sdd/` **디렉토리** 탐색을 금지한다. 순서 고정:
+
+```
+1. $SDD_PROJECT_DIR (러너가 자식에 주입) — 있으면 이것
+2. cwd 에서 위로 `.sdd/.root` **파일** 탐색 → 그 파일이 담은 절대경로
+   (.sdd/.root 는 gitignore 대상이므로 워크트리 슬롯에는 절대 나타나지 않는다)
+3. 못 찾음 → exit 0  (하네스 미설치 스코프. 문서화된 유일한 fail-open)
+```
+
+추가 불변식: 해석된 PROJECT 가 `config.worktree.root` 하위이면 **즉시 DENY**.
+`$CLAUDE_PROJECT_DIR` 는 자식 세션에서 슬롯을 가리키므로(F-09) **훅이 절대 신뢰하지 않는다.**
+
+**D-19.** 메모리는 `specs/_memory/`(레포 안, git 추적)가 정본이다. `active-context.md` 는 단일 스냅샷이 아니라
+**feature 별 섹션 배열**이며, 훅이 갱신하는 줄과 사용자 서술 슬롯이 분리되어 있다(§14 참조).
+
+---
+
+## 5. `state.json`
+
+경로 `.sdd/features/<feature>/state.json`. **writer 는 러너 1개**(D-20). 쓰기는 `tmp → rename` + `flock`.
+훅은 읽기만 하고 `plan_gate` 는 읽지도 않는다.
+
+주요 필드: `schema, feature, slug, title, phase, phase_history[], autonomy, plan_path, plan_sha256,
+review{backend,cycle,parts{1..4}}, integration_branch, base_sha, integration_sha, adopted_branch,
+tasks[], acs[], exec_ac, verify{last_run}, counters{}, residue[], pr{}`.
+
+태스크 레코드: `tid, title, phase_label, needs[], writes[], verify, tdd, isolation, isolation_source, ac[],
+parallel_marked, status, attempts, escalated, lease, slot, task_branch, base_sha, result_ref, merged_sha,
+skipped_reason, adopted, tdd_exempt, adopted_evidence, last_error`.
+`status ∈ pending|ready|running|needs-rebase|integrating|done|done-unverified|blocked|failed|skipped|adopted`.
+
+AC 레코드: `id, title, class, verify, expect_exit, must_pass, status, snapshot_key, evidence, unverified_reason`.
+
+**D-20.** 훅은 `state.json` 을 쓰지 않는다. 이것이 "3 writer"/"5 writer" 모순과, 스케줄러가 메모리 `st` 로
+훅 갱신분을 덮어쓰는 lost-update 를 함께 제거한다. `review.*` 는 전부 **파생 캐시**이며 권위는
+`specs/*/review/part-N.json` 파일과 plan.md 실측 해시다.
+
+**합법 전이(§5.2)**
+
+```
+plan        → planned       : 4파트 approved & 해시 일치 & 컴파일 OK & decisions 채워짐
+plan        → abandoned
+planned     → implementing  : /sdd:build 시작
+planned     → plan          : 어떤 파트든 stale-approved 감지 (자동 롤백)
+implementing→ plan          : 동상
+implementing→ verifying     : 모든 태스크 done|done-unverified|skipped|adopted
+implementing→ implementing  : --resume
+verifying   → implementing  : verdict FAIL + actionable residue
+verifying   → closing       : verdict PASS
+closing     → closed        : PR 생성 완료
+*           → abandoned     : 명시 요청
+```
+
+---
+
+## 5A. plan.md 4-Part
+
+프론트매터는 `feature / title / status / created / branch / parts_reviewed` 6키다.
+삭제된 필드: `type`, `tier`, `master_plan_path`, `cycle`, `target_save_path`, `current_phase`, `current_step`, `steering`.
+
+- **Part 1 — Context & Requirements**: 완료의 SSOT. AC 와 실행 경로 AC.
+- **Part 2 — Technical Design**: 영향 파일 표(→ `writes:` 유도 후보), 결정 + 근거, 검토한 대안.
+- **Part 3 — Tasks**: 실행 가능한 DAG.
+- **Part 4 — Risks & Verification**: 위험/완화/무효화 신호. 위험 항목 수와 도메인 태그가 분리 회귀 트리거로 소비된다.
+
+**D-48 (AC 바인딩 문법).** `verify:` 단일 쉘 명령(없으면 그 AC 는 `UNVERIFIED`; `must_pass:true` + `UNVERIFIED` = **FAIL**),
+`expect_exit:` 정수(기본 0), `class: functionality|contract|regression|security|performance|ux`, `must_pass:`(기본 true).
+실행 경로 AC 5줄은 기계 소비된다: `tool_calls_max`/`edits_per_file_max` → 리스 `budget`,
+`forbidden_bash` → bash-guard 추가 denylist, `required_verification` → `TASK_RESULT.tests_run[]` 이 비면 결과 거부.
+
+**태스크 라인 문법**: `^\s*-\s*\[[ xX]\]\s*\[(T\d{2,4})\]\s*(\|\|\s*)?(.+?)\s*$`
+직후에 2~4칸 들여쓴 `- key: value` 서브키만 허용(`writes` / `needs` / `verify` / `ac` / `tdd` / `isolation`).
+
+**D-50 (문법 축소).** 제목의 경로 표기를 문법에서 삭제했다(정보원은 `writes:` 하나). `writes:` 미기재 시
+컴파일러가 `verify:` 의 테스트 경로 + Part 2 영향 파일 표에서 후보를 유도해 **에러가 아니라 확인 질의**를 낸다.
+`verify:` 미기재 시 `config.verify.default_for` 의 경로→명령 매핑에서 유도한다.
+→ 대다수 태스크가 `- [ ] [T003] || 제목` + `- writes:` + `- needs:` **3줄**로 끝난다.
+
+**D-49. 컴파일러 하드 룰 11개** (8·9 만 경고, 나머지는 에러 = phase 전이 없음):
+① 태스크 0개 · ② `||` 마커가 있는데 `writes:` 없고 유도도 실패(**선언되지 않은 write-set 에 병렬성은
+부여되지 않는다**) · ③ `needs:` 사이클(경로 전체 출력) · ④ 없는 TID 참조 · ⑤ TID 중복 · ⑥ AC 0개 ·
+⑦ `verify:` 가 있는데 `expect_exit:` 파싱 불가 · ⑧ 같은 Phase 의 `||` 두 태스크 `writes` 겹침(**경고** +
+런타임 자동 직렬화) · ⑨ 실행 경로 AC 미기재(**경고** + config 기본 budget) · ⑩ Part 3 본문의 어떤 줄이
+`^\s*-\s*\[` 로 시작하거나 `[T` 를 포함하는데 확정 정규식에 무매치(줄 번호 + 원문 + 기대 형식 출력) ·
+⑪ 인식된 태스크 라인 직후의 들여쓴 `- key:` 중 허용 표에 없는 키(`write:`/`need:`/`verifies:` 오타).
+
+**D-51 (컴파일 요약 강제 출력).** 컴파일은 항상 `{tasks, acs, ignored_lines, warnings[]}` 를 인쇄한다.
+하드 룰 1(0개)은 1개만 파싱되면 발동하지 않는다 — 사람이 고친 한 줄이 조용히 사라지고 아무도 그 태스크를
+`needs:` 로 참조하지 않으면 **마이그레이션 없는 PR** 이 만들어진다.
+
+---
+
+## 6. Write-set 리스
+
+`.sdd/leases/<feature>__<tid>.json` (원자 쓰기). 필드: `tid, feature, run_id, root(realpath), kind, branch,
+base_sha, writes[], isolation, budget{tool_calls, edits_per_file, tool_calls_used, edits{}}, forbidden_bash[],
+started_at, heartbeat_at, expires_at`. 시간 필드는 전부 python 이 찍는다.
+`heartbeat_at` 은 write-guard 가 budget 카운터를 원자 증가시킬 때 **같은 쓰기에 묶어** 갱신한다.
+
+**D-21 (리스 바인딩 키).** 키는 `cwd` 도 `agent_id` 도 아닌 **`SDD_LEASE` 환경변수**다.
+`cwd` 키는 셋이 동시에 깨진다: 팬아웃 에이전트들이 같은 cwd 를 보고하고, Bash `cd` 한 번으로 태스크가
+ambient 권한을 훔칠 수 있고, L3 와 ambient 가 항상 모호하다. `agent_id` 는 자식 세션 메인 스레드에 없다(F-11).
+셸 상태는 툴 호출 간 유지되지 않고 훅은 셸의 자식이 아니므로 모델이 환경변수를 위조할 수 없다.
+
+**glob 의미론**(러너와 훅이 같은 `lib/leases.py` 를 import 하므로 이중 구현 없음): 구분자 `/`, 대소문자 구분,
+OWNER_ROOT 상대. `*` = 한 세그먼트 내, `**` = 0개 이상 세그먼트, `?` = 한 글자, 문자클래스 `[]` 미지원(에러).
+`src/auth/**` 는 하위 전부에 매치하고 `src/auth` 파일 자체에는 매치하지 않는다.
+
+write-guard 판정 순서는 [`hooks.md`](hooks.md) §2 에 10단계 그대로 있다.
+
+### 6.3 무조건 deny 목록 (무장 여부·리스 종류와 무관)
+
+```
+.claude/hooks/**, .claude/agents/sdd/**, .claude/skills/sdd/**, .claude/commands/sdd/**,
+.claude/settings.json, .claude/scripts/**
+.sdd/**                       ← state, 리스, 티켓, enforce, config, manifest 전부
+specs/*/review/**             ← 승인 레코드 (D-12)
+specs/*/verify/**             ← verdict
+specs/*/state-snapshot.json
+```
+
+이 경로들의 유일한 writer 는 러너와 훅이다. `install.sh` / `/sdd:doctor --update` 도 셸에서 직접 쓰므로
+이 목록에 걸리지 않는다 — **따라서 예외 규칙이 필요 없다.**
+
+**D-22 (plan-gate 는 순수 판정자).** 초안은 PreToolUse plan_gate 가 `phase: planned` 를 **썼다**. PreToolUse 는
+툴 실행 전이므로 사용자가 승인 프롬프트를 거부해도 상태가 넘어갔다. 확정: 전이는 PostToolUse `plan_record` 가 한다.
+
+거부 메시지는 항상 대상·선언 writes·복구 선택지 2개를 인쇄하고, 무장 오탐 메시지는 반드시 **`sdd build --abort`** 를 인쇄한다.
+
+---
+
+## 7. 안전 바닥과 bash-guard
+
+**D-23 (등급 불변 안전 바닥).** `SDD_AUTONOMY` 를 **읽지 않으며** 등급 분기 **이후에** 무조건 실행된다.
+테스트가 소스 순서를 단언한다.
+
+**D-24 (파싱 후 판정 — 리터럴 매칭 폐기).** 리터럴 목록은 `git push -f origin HEAD:main`, `git push origin +feat:main`,
+`git -C . push`, `PAGER=cat git push`, `gh pr merge --admin`, `git update-ref refs/heads/main` 을 전부 통과시켰다. 확정:
+세그먼트 분할(`;` `&&` `||` `|` 개행 `$(` 백틱) → `shlex.split`(실패 = DENY) → `VAR=value`/`env` 접두사 소비 →
+base64/eval/exec/`sh -c` 로 감싸인 세그먼트는 DENY(검사 불가 = 거부) → 세그먼트별 판정
+(git 전역 플래그 소비 후 서브커맨드·refspec 해석, `gh pr merge`, `rm -rf`, `curl|sh`, 시크릿 경로 읽기 …).
+
+**D-25 (Bash 쓰기 우회 차단).** write-guard 는 `Write|Edit|MultiEdit|NotebookEdit` 만 매칭하므로
+`printf … > path`, `sed -i`, `tee`, `python -c "open(...,'w')"` 는 애초에 가드를 거치지 않는다. 무장 중 bash-guard 가
+리다이렉션·`tee`·`sed -i`·`cp`·`mv`·`install`·`dd`·`truncate`·`python -c` 를 기본 DENY 한다.
+예외는 `SDD_EVIDENCE_DIR` 하위로의 리다이렉션(증거 사다리)뿐이다.
+
+**D-26 (자율성 2등급).** `SDD_AUTONOMY ∈ assist | auto`. `semi` 삭제.
+차이는 CEILING(1 vs config), goal 루프 무장 허용, L3 에스컬레이션 확인, PR 생성 확인뿐이다.
+**PR 머지는 양쪽 다 없고, 안전 바닥 6항은 양쪽 다 전부 적용된다.**
+
+---
+
+## 8. 격리 티어와 워크트리 풀
+
+**D-27 (티어 재정의).**
+
+| 티어 | 실행 위치 / 쓰기 | 테스트 | 용도 |
+|---|---|---|---|
+| **L0** | 메인 체크아웃, `SDD_LEASE` 미주입 → **모든 Write DENY** | 없음 | 리서치 렌즈, 크리틱, 저지, 드래프터 |
+| **L1** | 전용 pool 슬롯, 리스 강제 | 병렬 안전 스위트만 | 구현 태스크 **기본값** |
+| **L2** | 전용 pool 슬롯, 리스 강제 | `_test.json` 배타 리스 뒤로 직렬화 | docker/DB 의존 스위트 |
+| **L3** | 메인 체크아웃(통합 브랜치), 단독, `root` = PROJECT | 자유 | 락파일·의존성, 마이그레이션, 리포 전역 리네임, 3회 충돌 에스컬레이션 |
+
+L0 의 read-only 성질이 **프롬프트가 아니라 리스 부재로** 강제된다.
+→ 그 결과 **L0 태스크에는 `||` 를 달 수 없다**(하드 룰 2: writes 가 없으면 유도도 실패). '읽기 전용이니 당연히
+병렬 안전'이라는 직관과 반대다. writes 없는 태스크는 항상 경고 1건을 동반한다.
+
+**D-28 (티어 계산 — 경로 휴리스틱 → 수집 증거).** `isolation:` 명시 → 그것이 이김 / writes 없음 → L0 /
+`shared_build_paths` 교집합 → L3 / **픽스처 스캔**(`--collect-only --fixtures-per-test` 결과 ∩
+`docker_fixture_names`) → L2 / 루트 `tests/conftest.py` 에 DB·docker 심볼이 있으면 기본값 L2 / 그 외 L1.
+스캔 실행 실패는 **L2 로 보수적 강등 + `degradations.json` 기록**이다.
+
+**D-29 (슬롯 고정).** `git checkout -B` 는 "already checked out" 가드를 우회해 두 슬롯이 같은 브랜치를
+가리키게 만든다(F-18). 확정: ① 슬롯은 태스크 생애 동안 고정(`state.tasks[].slot` 이 권위),
+② `pool.free(tid)` 는 반드시 `checkout --detach` 를 먼저, ③ `claim` 은 `worktree list --porcelain` 을 파싱해
+목표 브랜치가 다른 워크트리에 매여 있으면 **하드 에러**.
+
+슬롯 재활용은 `checkout --detach` → `checkout -B task/<feature>/<TID> <base_sha>` →
+`clean -xdf -e .venv -e .env …` → 락파일 해시 불일치 시 부트스트랩 재실행이다.
+`UV_CACHE_DIR` 는 공유하고 `UV_PROJECT_ENVIRONMENT` 는 **슬롯 로컬 고정**이며 `.venv` 를 심링크하지 않는다.
+
+**D-30 (compose 스택 정체성 고정).** 배타 리스만으로는 슬롯 간 스택 정체성·호스트 포트를 조정하지 못해
+두 번째 스택이 `port is already allocated` 로 죽는다. 확정: test-lease `run` 이 항상
+`COMPOSE_PROJECT_NAME=sdd_<feature>` 를 주입해 모든 슬롯이 동일 단일 스택을 공유하고(동시성이 1로 묶여 안전),
+release 경로와 stale 회수 **양쪽**에서 `teardown_cmd` 를 실행하며, `/sdd:doctor` 가 고아 `sdd_*` 스택을 검사한다.
+test-lease 경로는 전부 PROJECT 절대경로로 해석한다 — 슬롯 상대 경로를 쓰면 슬롯마다 자기 `_test.json` 을 만들어
+배타 리스가 아무것도 배타하지 못한다.
+
+---
+
+## 9. DAG 스케줄러
+
+`lib/schedule.py`. 배리어 최소화가 유일한 설계 목표다. 루프: admission(결정적 `(round, TID)` 순서, CEILING 상한,
+L3 배타, write-set disjoint) → **첫 완료를 기다림**(웨이브 배리어 아님) → 직렬 통합(인라인) → 반복 →
+마지막에 최종 독립 검증. `finally` 에서 disarm + 리스 전량 해제 + 풀 GC.
+
+**D-31 (통합 게이트는 관측값으로 판정한다).** `result.files_written` 은 **에이전트 자기 신고**이고 Bash 로 쓴
+파일은 신고에서 빠진다. 확정: `git diff --name-only`(+`status --porcelain -uall`)로 만든 **관측 집합**만
+판정 근거이며, `files_written` 은 표시용으로 남기되 관측값과 다르면 그 자체를 finding 으로 기록한다.
+
+**D-32 (최종 검증 실패의 귀속).** import 그래프를 통한 교차 파손(두 writes 는 disjoint 이고 각 슬롯의 verify 는
+통과하는데 통합 후에만 깨지는 경우)은 최종 패스에서만 드러난다. 확정: 최종 `--fresh` 실패 → 머지 커밋 범위에서
+`git bisect run` → 특정되면 그 태스크를 requeue → 불가/무결정이면 residue `final-verify-unattributed` +
+후보 태스크 전부 나열 + `phase → implementing`.
+
+**D-33 (되돌림은 revert, `reset --hard` 금지).** `reset --hard` 는 메인 체크아웃의 추적 파일 수정분을 정의상
+폐기한다(F-16). 되돌림은 `git revert -m 1 <merge_sha> --no-edit` 뿐이고, `/sdd:build` Boot 는 워킹트리 clean 을
+하드 요구하며, bash-guard 도 메인 체크아웃의 `git reset --hard` 를 DENY 한다.
+
+**D-34.** 충돌은 **LLM 이 해결하지 않는다.** 리스가 강제되므로 텍스트 충돌은 곧 "선언된 write-set 이
+불충분했다"는 신호다. AC 로 경계 지어진 작은 태스크를 새 베이스에서 재실행하는 편이 더 신뢰·감사 가능하다.
+`requeue` 는 attempts ≤2 면 같은 슬롯 재디스패치, 3회에서 **L3 승격 1회**, 그 뒤에도 실패하면 `failed` + residue —
+그리고 **DAG 의 나머지는 계속 진행한다**(전체 중단 아님).
+
+**D-35.** 통합 후 검증은 태스크 자기 `verify:` 스코프, 페이즈 끝에 1회 전체 독립 패스(`--fresh`).
+매 머지마다 풀 스위트를 도는 것은 처리량 킬러다.
+**D-36 (CEILING).** `min(config.concurrency.max, pool.size, nproc-2, rate_headroom)`. clamp 되면
+`degradations.json` 과 화면 양쪽에 남긴다.
+**D-37 (재개는 파일로만).** 세션 간 재개는 `state.json` + residue 로만 이루어진다. admission 순서가 결정적이므로
+재개가 같은 순서를 재현한다.
+
+---
+
+## 10. 검증 스냅샷
+
+`tree_key = HEAD[:12] + ":" + sha256(porcelain-v2 ‖ diff HEAD ‖ 미추적파일해시)[:16]`,
+`cmd_key = sha256(cmd)[:16]`, 레코드 `.sdd/verify/<tree_key>/<cmd_key>.json`.
+
+**D-38.** `git diff HEAD` 레그는 필수다 — 이미 dirty 한 파일을 연속 편집하면 `porcelain=v2` 출력이 바이트
+동일해진다(F-15). 미추적 레그도 필수다 — `diff HEAD` 는 미추적 파일의 *내용*을 못 본다.
+미추적 디렉토리 엔트리(F-19)나 과대 트리는 `:UNBOUNDED` 로 접어 **절대 매치도 기록도 하지 않는다**.
+제외 목록은 `lib/snapshot.py` 상수이고 바뀌면 기존 레코드가 전부 무효다(레코드에 `excl_version` 을 박는다).
+
+신선도: 레코드 존재 ∧ `cmd` 바이트 동일 ∧ `scope=="full"` ∧ `excl_version` 일치 ∧ TTL 이내 ∧ `SDD_FRESH != "1"`
+∧ `tree_key` 가 `:UNBOUNDED` 가 아님. **스코프 축소 실행은 절대 기록하지 않는다.**
+`--fresh` 는 **조회만** 비활성화하고 실행·기록은 한다. 재사용 시 `snapshot path / tree_key / cmd / exit` 인용 의무.
+
+---
+
+## 11. Goal 루프 (Stop 훅)
+
+`.sdd/run/goal.json`(stop.py 단독 소유)에 조건·ceiling·fingerprint 를 담고, 매 턴 끝 Stop 훅이 판정한다.
+판정식은 순서 고정 S1~S7 이고 `hooks.md` §5 에 요약이 있다.
+
+**D-39 (`stop_hook_active` 를 판정에 쓰지 않는다).** 이 필드는 첫 block 이후 같은 루프 내내 true 로 유지되므로
+(F-14) "true → exit 0" 규칙은 goal 루프를 정확히 1회 만에 끝낸다 — `max_turns`/stagnation/ceiling/residue 경로
+전부가 도달 불가 죽은 코드였다. 확정: 기록만 하고 종료 권한은 판정식만 갖는다. `settings.json` 의
+`CLAUDE_CODE_STOP_HOOK_BLOCK_CAP` 을 `goal.max_turns` 이상으로 두고, `effective_max_turns = min(config, 런타임 캡)`
+불일치는 강등으로 남긴다. 기본값을 30 → **8** 로 낮춰 env 가 안 먹는 환경에서도 판정식이 자기 힘으로 끝나게 했다.
+
+**D-40 (`stopReason` 을 읽지 않는다).** Stop **입력**에 그런 필드가 없다(F-12). 죽은 가드였다. 확정:
+`StopFailure` 이벤트를 등록하고 핸들러가 `.sdd/run/goal-suspend` 마커를 남긴다. StopFailure 는
+fire-and-forget 이라 출력·exit code 가 무시되므로(F-13) 마커 외에 할 수 있는 것이 없고 그것으로 충분하다.
+Stop 훅 S2 가 그 마커를 소비하고 한 턴을 그냥 보낸다.
+
+**D-41 (BLOCK 대신 컨텍스트 주입).** "막고 싶지는 않지만 알리고 싶은" 경우는
+`hookSpecificOutput.additionalContext` 를 쓴다 — 연속 block 카운터를 소모하지 않는다.
+**D-42.** 모델의 완료 문장은 **표시용이며 종료 권한이 없다.** 반대로 verdict 가 없다고 수렴이 증명되는 것도
+아니다. 실효 경계는 `min(ceiling, 런타임 캡)` 이고 residue 없는 종료는 `unknown-exit` 다.
+
+residue(`.sdd/residue/<goal_id>-<ts>.json`)는 `exit_kind` + 조건별 마지막 exit·증거 + `remaining_issues[]` +
+`next_actions[]` 를 담고, 재진입 시 `O_EXCL` 클레임 후 blocking 우선 상위 k 건이 작업 큐로 주입된다.
+`exit_kind: stagnation` 이면 **같은 접근 재시도 금지**를 명시하고 3-failure rule 경로로 보낸다.
+
+---
+
+## 12. 소유권 / 업데이트 / 예산
+
+**D-43. 업데이트 규칙**(`/sdd:doctor --update`), 파일 단위:
+
+```
+current_sha == deployed_sha  → 사용자가 안 건드림 → 덮어쓰고 두 sha 갱신, mode 재적용
+current_sha != deployed_sha  → 사용자 수정본 → 절대 안 건드림. <path>.sdd-new 로 병기 후 리포트
+템플릿에서 사라진 managed 파일 → deployed_sha 일치할 때만 삭제. 불일치면 남기고 보고
+user_zones 하위 → 어떤 경우에도 삭제/수정 금지
+```
+
+**D-44.** 소유권은 접두사가 아니라 **디렉토리**로 표현한다(`sdd/` vs `local/`). 배포 템플릿 트리는 `local/`
+경로를 **포함해서도 안 된다** — `tests/test_template_tree.py` 가 단언한다.
+**D-45.** `install.sh` 는 mode 비트를 보장하고(`chmod 755` on 훅 디스패처·러너·스크립트) manifest 에 기록한다.
+v1 에는 이 항목이 없었고, 실제로 `context-bar.sh` 가 `-rw-r--r--` 인 채 command 로 등록되어 있었다.
+
+**D-46 (항상 로딩 예산, 기계 검사).** `CLAUDE.md` 4,000 B + 스킬 description 합 2,000 B + 커맨드 description 합
+1,500 B + 에이전트 description 합 700 B + SessionStart 주입 2,000 B = **상한 10,500 B**.
+초안의 24,000 B 상한은 실측 추정 11,000 에 2.2배 여유가 있었다 — **한 번도 FAIL 하지 않는 게이트는 장식이다.**
+
+**D-47 (채택 비용 게이트).** `/sdd:doctor` 가 두 번째 수를 계산한다: `/sdd:init` 부터 첫 PR 까지 사용자가 읽어야
+하는 줄 수 ≤ **400**(README Quickstart 절 + `<!-- sdd:required-reading -->` 마커가 있는 `docs/*.md` + 커맨드 파일 수).
+초과 시 WARN. **MoAI 가 버려진 이유는 토큰이 아니라 이해 비용이었고, 토큰만 줄이는 것은 같은 실패의 반복이다.**
+
+---
+
+## 13. 절대 하지 않는 것 (반-목표 26)
+
+SPEC/EARS/GEARS/`@TAG` 추적성 체계 · TRUST-5 같은 니모닉 묶음 게이트 · 다중 파일 SPEC 코퍼스 ·
+Go 바이너리/컴파일 산출물 · Workflow JS 제어 평면 · 20단계 번호 파이프라인 · `[HARD]` 반복과 grep 으로 찾는 산문 ·
+fail-open 게이트(유일 예외: `.sdd/.root` 부재) · 트랜스크립트 고고학 · `jq` 의존 · `~/.claude/` 전역 설치 전제 ·
+미설치 플러그인을 중심에 두기 · LLM 3-way 충돌 해결/LLM 산술/5번째 메타 저지 · 태스크마다 의존성 새로 설치 ·
+main 직접 push 와 티어별 머지 특권 · 자가진화 자동 적용 루프 · `.moai/` 자동 임포트 컨버터 ·
+Part N 리뷰 대기 중 Part N+1 선행 작성 · 모델의 완료 문장을 제어 신호로 쓰기 · 모델이 자기 승인 레코드 쓰기 ·
+`git reset --hard` · 자기 신고 write-set 을 통합 게이트 근거로 쓰기 · 항상 로딩 `rules/` 디렉토리 ·
+자기 신고 티어로 게이트 우회 · 계산된 세리머니 티어링 · `specs/_steering/`.
+
+---
+
+## 14. 문서와 실제 코드가 어긋난 지점 (실측 정정)
+
+이 절은 **문서를 코드에 맞추기 위해** 존재한다. 각 항목은 웨이브 0~6 구현 중 실측으로 확인됐다.
+
+| 항목 | 설계 문서 | 실제 코드 |
+|---|---|---|
+| `verify.last_run.verdict` | `"PASS"` 문자열 + `fresh: true` | **aggregate 판정 dict 전체**. `fresh` 키는 없다. `aggregate.gate_allows_close` 는 dict 가 아니면 즉시 False |
+| `state.exec_ac` | 스키마에 없음 | `plan-compile` 이 추가한다 |
+| 태스크 `base_sha` / `tdd_exempt` / `adopted_evidence` | §5 예시에 없음 | 스케줄러 requeue(D-9)와 D-17 이 요구해 추가됐다. AC 에는 `unverified_reason` 이 추가됐다 |
+| `counters.runs` | 예시에 3 | **writer 가 아무 데도 없다**(항상 0). 표시하려면 누가 올리는지부터 정해야 한다 |
+| 태스크 `started_at` / `finished_at` | 있음 | `_merge_tasks` 의 보존 키 목록에는 있지만 **세터가 없다** |
+| CEILING 계산 시점 | `pool.ensure` 이전 1회 | 첫 런은 `pool.size == 0` 이라 CEILING 이 0(교착)이다. **2단계**로 계산한다: pool 항 없이 1차 → `ensure` → 실제 슬롯 수로 2차 |
+| 집계 전순서 | 5단계 | **6단계**. `critical` 다음, 조화평균 앞에 `must-pass-inconclusive` 를 넣었다(공허한 통과와 INCONCLUSIVE 를 접을 자리가 필요했다). 정본은 `aggregate.PRECEDENCE` |
+| 스냅샷 EXCL 목록 | 4줄 | **6줄**. 와일드카드가 있는 pathspec 은 디렉토리 접두사 규칙을 쓰지 않고 전체 경로 wildmatch 로만 판정하므로 `specs/*/verify/*` 와 `specs/*/review/*` 를 따로 넣어야 한다 |
+| `config.verify.final` | 스키마에만 존재 | `DEFAULT_CONFIG` 와 `config.json.tmpl` 양쪽에 실재한다. 기본값 `"uv run pytest -q"`. 러너 경로에서는 `verify.final` → 배치 첫 항목 순으로 결정된다 |
+| 러너 파일 구성 | `sdd` 단일 파일 180줄 | `sdd`(176줄, 인자 파싱·루트 해석·detach/watch·디스패치) + `lib/runner.py`(1,380줄, `cmd_*` 조립) + `lib/doctor.py`(493줄, 설치 검사 22건 + D-43). 분할 이유는 의존 방향이 다르기 때문이다 — 나머지 `cmd_*` 는 프로젝트 **상태**를, doctor 는 **설치 자체**를 본다 |
+| 훅+러너 레이어 규모 | 31 파일 / ≈5,650줄 | **40 파일 / 17,741줄**. 초과분은 개념 추가가 아니라 (a) 계약이 열거한 검사 항목 × 케이스 분기(테스트 6,097줄), (b) 아직 없던 모듈의 일을 임시로 떠안은 구간, (c) 한국어 사유 문자열이다 |
+| 레포 전체 규모 | 79 파일 / ≈11,100줄 | **88 파일 / 24,858줄**(`.git`·`__pycache__`·`.pytest_cache` 제외) |
+| `spawn.parallel` 반환 순서 | (기재 없음) | **완료 순서**다. 스펙 순서로 `zip` 하면 차원과 점수가 뒤바뀐다 — `key` 로 매칭할 것 |
+| `_ambient.json` 리스 | 초안에 존재 | 삭제됐다. 환경변수 키를 쓰므로 "메인 세션의 리스" 개념이 필요 없다 |
+
+**새 공개 API 3개** — `project.default_config() -> dict`(DEFAULT_CONFIG 깊은 복사. `dict(project.DEFAULT_CONFIG)`
+는 얕은 복사라 중첩 절이 전역 상수와 같은 객체가 되어 호출자가 한 번만 mutate 해도 프로세스 전역 기본값이
+오염된다 — 회귀 테스트로 고정됨), `project.rel(root, path) -> str`, `project.plannotator(root) -> bool`
+(plannotator 판정의 유일한 진입점. 이전에는 러너 쪽과 세션 쪽 두 구현이 실제로 갈려 `SDD_PLANNOTATOR=0` 에서
+서로 다른 답을 냈다).
+
+**설계상 확인된 fail-open 3곳** — ① `.sdd/.root` 부재(하네스 미설치) → 모든 게이트 통과,
+② `enforce.json` 부재(비무장) → write-guard 가 리스 검사 없이 통과(D-09 그 자체),
+③ 세션 active-feature 부재 → plan-gate 가 '비-SDD plan' 으로 통과.
+`/sdd:doctor` 는 ②를 잡지만 ③은 잡지 않는다.
+
+**아직 실증되지 않은 경로**는 README 의 "검증된 것과 아직 아닌 것" 절에 있다. 요약하면 자식 `claude -p` 를
+실제로 완주시키는 경로(build 성공 경로, 저지 패널 실기동, test-lease 경합)가 단위 테스트로만 덮여 있다.

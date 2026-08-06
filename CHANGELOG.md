@@ -1,0 +1,68 @@
+# CHANGELOG
+
+## 2.0.0 — SDD v2 (파괴적 변경)
+
+v1 은 `~/.claude/` 에 파일을 복사해 넣는 산문 워크플로우였다. v2 는 **프로젝트 스코프 `.claude/` 로 벤더링되는
+python3 하네스**다. 마이그레이션 절차는 [`docs/migration-from-v1.md`](docs/migration-from-v1.md) 에 있다.
+
+### 파괴적 변경
+
+| # | v1 | v2 | 이유 |
+|---|---|---|---|
+| 1 | `~/.claude/` 에 `cp` 설치 | `install.sh <레포>` 로 프로젝트 스코프 설치 | 하네스가 프로젝트와 함께 버전 관리되고 PR 에서 리뷰된다. 전역 상태가 없다 |
+| 2 | 항상 로딩 `rules/` 4개 (23 KB, 12.5 KB 가 3중 중복) | `CLAUDE.md` ≤4 KB + 필요할 때 읽는 스킬 9개 | 항상 로딩 상한 10,500 B 를 `/sdd:doctor` 가 기계 검사한다(D-46). 현재 실측 6,569 B |
+| 3 | `/start-session`, `/end-session` 2개 | `/sdd:*` 12개 | 계획·실행·검증·종료가 각자 커맨드를 갖는다 |
+| 4 | Quick / Standard 2-tier + `tier: Quick` 키워드 우회 | 티어 없음. 자율성만 `assist`/`auto` 2등급 | 자기 신고로 게이트를 넘는 경로를 제거했다(반-목표 24) |
+| 5 | 사이클 프로토콜이 README·`rules/04-integration.md`·`standard-plan-mode` 3곳에 중복 | 단일 소스 `sdd:review-cycle` 스킬 | 3중 사본은 이미 서로 드리프트해 있었다 |
+| 6 | 승인 여부를 `parts_reviewed` 프론트매터로 자기 신고 | `specs/*/review/part-N.json` 을 **PostToolUse 훅만** 쓴다 | 모델이 자기 승인을 발급할 수 없다. 사람이 거부하면 레코드가 생기지 않는다(D-12) |
+| 7 | 상태를 `find specs -name plan.md` + 프론트매터 grep 으로 추정 | `.sdd/features/<f>/state.json`(러너가 유일한 writer) | v1 은 `status = in-progress` 소문자 필터라 `In-Progress` 를 놓쳤다 |
+| 8 | 병렬 실행 개념 없음 | write-lease + 워크트리 풀 + DAG 스케줄러 | 선언된 write-set 밖의 쓰기는 훅이 거부한다 |
+| 9 | 검증 = 모델의 자기 신고 | 배치 + AC 러너 + 저지 패널 + 순수 python 집계 | `INCONCLUSIVE` 는 PASS 와 등가가 아니다 |
+| 10 | 플러그인 4종(superpowers/context7/hookify/plannotator) 설치 전제 | 필수 플러그인 0개. plannotator 는 **선택** | 미설치 플러그인을 워크플로우 중심에 두지 않는다 |
+
+### 삭제된 v1 파일과 이유
+
+| 파일 | 이유 |
+|---|---|
+| `claude-config/hooks/exit-plan-mode-guard.sh` (238줄) | 6중 결함. ① L88·L108 의 `tr -d '"' "'"` 가 `tr: extra operand` 로 죽고 `set -euo pipefail` 하에서 exit 1 인데 **PreToolUse 의 exit 1 은 비차단**(F-22)이라 2026-04-29 이래 아무것도 막은 적이 없다. ② `jq` 하드 의존인데 이 머신에 `jq` 가 없어 deny 발행 자체가 불가능했다. ③ fail-open 4지점. ④ 트랜스크립트 JSONL grep. ⑤ `parts_reviewed` 부분문자열 파싱이라 `[1234]` 가 통과한다. ⑥ 이벤트가 아니라 자기 신고 상태를 검증한다. 대체: `events/plan_gate.py` + `events/plan_record.py` |
+| `claude-config/rules/04-integration.md` (289줄) | 사이클 프로토콜의 세 번째 사본이며 이미 드리프트했다. 삭제된 우회 절차를 하드코딩하고 있었고, `"구현 (메인 Claude 직접 수행)"` 은 제거 대상인 직렬화 그 자체였다 |
+| `claude-config/skills/oracle-consultation/SKILL.md` (72줄) | 존재하지 않는 에스컬레이션 대상을 가리켰고, 2-failure 트리거가 3-Failure Rule 과 정면으로 모순됐다. 대체: 3회 실패 → 컨텍스트 격리된 `sdd-critic`(`effort: max`) |
+| `claude-config/skills/steering-load/SKILL.md` (51줄) | `specs/_steering/` 개념을 v2 로 유예했다. "있으면 읽어라"에 스킬 1개와 phase 1개를 쓸 근거가 아직 없다 |
+
+> 설계 매니페스트 §1 의 요약 줄은 `delete 5` 라고 적었지만 같은 절의 판정표에는 delete 가 **4건**이다.
+> 표를 진실로 삼아 4건만 적는다. 다섯 번째 후보였을 `context-bar.sh` 는 삭제가 아니라 **기능을 덜어낸 재작성**이다:
+> 200k 컨텍스트를 하드코딩해 1M 모델에서 ~5배 과소보고했고 애초에 **잔여 컨텍스트를 재는 네이티브 API 가 없다**.
+> 대체물 `.claude/scripts/sdd-statusline.sh` 는 추정치를 폐지하고 실측 가능한 값만 낸다
+> (`branch │ feature/phase │ tasks n/m │ leases k │ budget %` │ `residue n`).
+
+이동·재작성된 나머지 v1 파일의 대응표는 [`docs/migration-from-v1.md`](docs/migration-from-v1.md) §2 에 있다.
+
+> **현재 레포 상태**: `claude-config/` 트리는 이 커밋 시점에 아직 레포에 남아 있다. v2 코드·테스트·문서 중
+> 어느 것도 그것을 읽지 않는다(README 재작성으로 마지막 참조가 사라졌다). 실제 파일 삭제는 별도 커밋이다.
+
+### 추가
+
+- **러너** `.claude/hooks/sdd/sdd` — 서브커맨드 14개. 출력은 항상 JSON 1개(예외: 문서화된 `status --line`).
+  exit 0 성공 / 1 실패 / 2 사용법 / 3 PROJECT 미해석, `watch` 만 0=진행중 / 10=완료 / 20=실패.
+- **훅 9개** — write-guard, bash-guard, plan-gate(PreToolUse) / plan-record(PostToolUse) / stop / stop-failure /
+  session-start / session-end / pre-compact. 계약은 [`docs/hooks.md`](docs/hooks.md).
+- **`.sdd/`** — 실행 상태 전부. **git 비추적**이고 `.gitignore` 는 `.sdd/` 한 줄이면 된다(D-05).
+- **`/sdd:fix`** — 계획 사이클 없는 유일한 변경 경로. v1 에는 일상 수정 경로가 0개였고, 그러면 사용자는
+  하네스 밖에서 고치고 규율은 산문으로만 남는다.
+- **`/sdd:build --skip TID --reason` / `--adopt TID --evidence`** — 막힌 태스크의 합법적 처분과 이미 구현된
+  작업의 인수. v1 에는 둘 다 없어 태스크 1개가 최종 실패하면 feature 가 영구 교착이었다(D-16/D-17).
+- **`docs/runtime-facts.md`** — 이 설계의 절반이 걸려 있는 실측 사실 F-01~F-22 를 재현 명령과 함께 보존한다.
+
+### 알려진 한계 (2.0.0 시점)
+
+- `sdd build` 의 **성공 경로 전체**(자식 성공 → 머지 → 통합 검증 → 랜딩)와 저지 패널 실기동은 실증되지 않았다.
+  단위 테스트로만 덮여 있다. 상세는 README 의 "검증된 것과 아직 아닌 것".
+- ⚠ **미수정 결함**: `writes:` 가 빈 태스크(읽기 전용 L0 등)는 통합에서 항상 `lease-violation` 으로 실패한다.
+  `lib/plan.py` 는 경고로만 통과시키는데 `lib/schedule.py:_declared()` 가 빈 선언을 하드 실패로 접는다.
+  `examples/specs/001-token-refresh` 를 그대로 돌리면 T001 이 죽고 나머지 5건이 교착하는 것을 실측했다.
+  fail-closed 게이트의 의미를 바꾸는 수정이라 사용자 판단 전까지 손대지 않았다.
+- `counters.runs` 는 writer 가 없다(항상 0). 표시하려면 누가 올리는지부터 정해야 한다.
+- 태스크의 `started_at`/`finished_at` 은 보존 대상 키에는 있지만 세터가 없다.
+- `snapshot.purge()` 는 아무도 호출하지 않는다 — `.sdd/verify/<tree_key>/` 는 트리가 바뀔 때마다 쌓인다.
+- `~/.claude/projects/<proj>/memory/` 미러(D-19)는 구현하지 않았다. 메모리 정본은 `specs/_memory/` 뿐이다.
+- 자가진화는 **수집과 제안 스키마까지**다. 자동 적용 루프는 다음 버전으로 유예했다.

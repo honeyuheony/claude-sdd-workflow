@@ -46,29 +46,38 @@ class Ctx:
                                   or "main")
         self.evidence_dir = os.environ.get("SDD_EVIDENCE_DIR") or ""
         self.owner = (res.root if (res is not None and res.ok) else None) or root
-        self._branch = False
-        self._branch_value = None
+        self._branches = {}
 
     @property
     def in_main_checkout(self) -> bool:
         import os
         real = os.path.realpath(self.cwd)
-        return (real == self.root or real.startswith(self.root + os.sep)) and not _slot(real)
+        return (real == self.root or real.startswith(self.root + os.sep)) \
+            and not _slot(real, self.root)
+
+    def branch_at(self, where):
+        """`where` 에서 본 현재 브랜치. 알 수 없으면 None (호출자가 fail-closed 로 접는다).
+
+        `git -C <path>` 는 판정 대상 레포를 통째로 바꾼다. cwd 기준으로만 브랜치를 읽으면
+        `git -C /other push` 가 엉뚱한 브랜치로 판정된다.
+        """
+        import subprocess
+        key = str(where or self.cwd)
+        if key in self._branches:
+            return self._branches[key]
+        value = None
+        try:
+            proc = subprocess.run(["git", "-C", key, "rev-parse", "--abbrev-ref", "HEAD"],
+                                  capture_output=True, text=True, timeout=3)
+            value = proc.stdout.strip() if proc.returncode == 0 else None
+        except Exception:
+            value = None
+        self._branches[key] = value or None
+        return self._branches[key]
 
     @property
     def branch(self):
-        """현재 브랜치. 알 수 없으면 None (호출자가 fail-closed 로 접는다)."""
-        import subprocess
-        if self._branch:
-            return self._branch_value
-        self._branch = True
-        try:
-            proc = subprocess.run(["git", "-C", self.cwd, "rev-parse", "--abbrev-ref", "HEAD"],
-                                  capture_output=True, text=True, timeout=3)
-            self._branch_value = proc.stdout.strip() if proc.returncode == 0 else None
-        except Exception:
-            self._branch_value = None
-        return self._branch_value
+        return self.branch_at(self.cwd)
 
 
 # ── 출력 / 워치독 (lib 에 의존하지 않는다) ────────────────────────────────
@@ -87,6 +96,28 @@ def _deny(reason: str) -> int:
     return _emit(json.dumps({"hookSpecificOutput": {
         "hookEventName": "PreToolUse", "permissionDecision": "deny",
         "permissionDecisionReason": reason}}, ensure_ascii=False))
+
+
+# 리스 해석 실패는 원인마다 복구 방법이 다르다. 한 문장으로 뭉뚱그리면
+# "만료됐다" 는 거짓 원인과 존재하지 않는 복구 명령을 인쇄하게 된다.
+def _lease_failure_message(res) -> str:
+    import os
+    import lib.leases as _lz
+    path = res.path or os.environ.get("SDD_LEASE") or "(SDD_LEASE 미설정)"
+    if res.status == _lz.STATUS_MISSING:
+        cause = "리스 파일이 사라졌다 (빌드가 중단됐거나 잔재가 정리됐다)"
+        fix = "`sdd status --json` 으로 런 상태를 확인하고, 무장 잔재면 `sdd build --abort`"
+    elif res.status == _lz.STATUS_EXPIRED:
+        cause = "리스 TTL 이 지났다"
+        fix = "`sdd build --abort` 로 잔재를 정리한 뒤 빌드를 다시 실행한다"
+    elif "writes" in (res.reason or ""):
+        cause = "이 태스크에 선언된 write-set 이 없다"
+        fix = "plan.md Part 3 의 해당 태스크에 `writes:` 를 채우거나 태스크를 지운다"
+    else:
+        cause = "리스를 해석할 수 없다"
+        fix = "`sdd status --json` 으로 확인하고, 복구가 안 되면 `sdd build --abort`"
+    return ("리스 해석 실패 — %s.\n  사유: %s\n  SDD_LEASE : %s\n  복구: %s"
+            % (cause, res.reason, path, fix))
 
 
 def _pass() -> int:
@@ -111,13 +142,10 @@ def _hooks_dir() -> str:
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def _slot(path: str) -> str:
-    import os
-    parts = os.path.abspath(path).split(os.sep)
-    for i in range(len(parts) - 2):
-        if parts[i] == ".sdd" and parts[i + 1] == "worktrees":
-            return os.sep.join(parts[:i + 3])
-    return ""
+def _slot(path: str, root: str = "") -> str:
+    """워크트리 슬롯 판정은 `lib/project.slot_base` 한 곳에만 있다 (M7)."""
+    from lib import project
+    return project.slot_base(root, path)
 
 
 def _resolve(ctx: Ctx, raw: str) -> str:
@@ -140,24 +168,28 @@ def _is_evidence(ctx: Ctx, resolved: str) -> bool:
     return resolved == base or resolved.startswith(base.rstrip(os.sep) + os.sep)
 
 
-# ── 쓰기 대상 수집 (④ 와 안전 바닥 5·6 이 공유한다) ───────────────────────
-def _write_targets(info, seg, shparse):
-    tool = info["tool"]
-    pos = list(info["positional"])
-    flags = info["flags"]
-    out = [target for _op, target in shparse.redirects(seg) if target]
-    if tool == "tee":
-        out += pos
-    elif tool in ("cp", "mv", "install", "ln") and len(pos) >= 2:
-        out.append(pos[-1])
-    elif tool == "sed" and (shparse.has_short_flag(flags, "i")
-                            or any(f.startswith("--in-place") for f in flags)):
-        out += pos[1:]
-    elif tool == "dd":
-        out += [a.split("=", 1)[1] for a in pos if a.startswith("of=")]
-    elif tool in ("truncate", "rm", "chmod", "chown", "touch", "mkdir", "rmdir", "shred"):
-        out += pos
-    return [t for t in out if t and not t.startswith("-")]
+# ── 경로 후보 수집 (안전 바닥 6항이 쓴다) ─────────────────────────────────
+# 도구 allowlist 로 "쓰기 대상" 을 고르면 목록 밖 도구가 전부 무검사로 통과한다 —
+# `python3 -c`, `perl -e`, `node -e`, `awk 'BEGIN{...>file}'`, `find -exec cp`, `rsync`,
+# `tar -C`, `patch`, `ed`, `git checkout -- <path>` 가 전부 그렇게 빠져나갔다. 도구를
+# 열거하는 방향으로는 이길 수 없으므로 방향을 뒤집는다: **세그먼트의 모든 비플래그 토큰**을
+# 경로 후보로 보고 하네스 경로에 걸리면 거부한다. 읽기 전용인데 거부되는 오탐은 허용되는
+# 방향이다(거부 사유가 인쇄되므로 모델은 다른 방법을 고른다).
+_PATHISH = r"[^\s'\"`;|&<>()]*(?:\.claude|\.sdd|\.mcp)[^\s'\"`;|&<>()]*"
+
+
+def _path_candidates(token):
+    """토큰 자체 + 그 안에 **박혀 있는** 하네스 경로 조각.
+
+    `awk 'BEGIN{print 1 > ".claude/settings.json"}'` 처럼 인용부호로 감싼 프로그램 본문은
+    통째로 한 토큰이라 그대로 resolve 하면 아무것도 안 걸린다.
+    """
+    import re
+    out = [token]
+    for hit in re.findall(_PATHISH, token or ""):
+        if hit and hit not in out:
+            out.append(hit)
+    return out
 
 
 # ── ① 등급 분기 ───────────────────────────────────────────────────────────
@@ -187,13 +219,16 @@ def _floor_wrapper(info, ctx, shparse):
 def _floor_destructive(info, ctx, shparse):
     tool, pos, flags = info["tool"], info["positional"], info["flags"]
     if tool == "rm":
-        recursive = shparse.has_short_flag(flags, "r") or shparse.has_short_flag(flags, "R") \
-            or "--recursive" in flags
+        import os
+        home = os.path.realpath(os.path.expanduser("~"))
         for arg in pos:
             if arg.strip() in DANGEROUS_RM:
                 return "파괴적 명령 금지: `rm` 대상이 %s 다" % arg
-            if recursive and _resolve(ctx, arg) in (ctx.root, "/"):
-                return "파괴적 명령 금지: `rm -r` 대상이 PROJECT 루트다 (%s)" % arg
+            # 리터럴 목록은 슬래시 하나(`$HOME/`)로 빠져나간다. 판정은 **해석된 경로**로 한다.
+            resolved = _resolve(ctx, arg)
+            if resolved in ("/", home, ctx.root) or ctx.root.startswith(resolved + os.sep):
+                return ("파괴적 명령 금지: `rm` 대상(%s)이 %s 로 해석된다 — 홈/루트/PROJECT "
+                        "또는 그 조상이다" % (arg, resolved))
     if tool == "git" and info["subcmd"] == "clean" and shparse.has_short_flag(flags, "x"):
         return "파괴적 명령 금지: `git clean -x` 는 워크트리 풀과 `.env` 를 지운다"
     if tool in GLOBAL_INSTALLERS:
@@ -209,10 +244,24 @@ def _floor_destructive(info, ctx, shparse):
 
 
 def _floor_pipe_to_shell(cmds, shparse):
-    shells = [c for c in cmds if c["tool"] in shparse.SHELLS and not c["positional"]]
+    # `curl … | python3` 은 `curl … | sh` 와 완전히 같은 것이다. 우변에 인터프리터를 합친다.
+    sinks = tuple(shparse.SHELLS) + INTERPRETERS
+    shells = [c for c in cmds if c["tool"] in sinks and not c["positional"]]
     fetchers = [c for c in cmds if c["tool"] in ("curl", "wget")]
     if shells and fetchers:
-        return "검사 불가한 래퍼: `curl|sh` 는 내용을 검사할 수 없다. 파일로 받아 읽은 뒤 실행한다."
+        return ("검사 불가한 래퍼: `curl|%s` 는 내용을 검사할 수 없다. 파일로 받아 읽은 뒤 "
+                "실행한다." % shells[0]["tool"])
+    return None
+
+
+def _floor_git_alias(info, ctx, shparse):
+    """`git -c alias.x=<무엇이든> x` 는 서브커맨드 파싱을 통째로 우회한다."""
+    if info["tool"] != "git":
+        return None
+    for name in shparse.git_config_names(info):
+        if name.lower().startswith("alias."):
+            return ("git alias 주입 금지: `git -c %s=…` 는 서브커맨드 판정을 우회한다\n"
+                    "  실행하려는 git 명령을 그대로 쓴다. 검사 불가 = 거부다." % name)
     return None
 
 
@@ -220,25 +269,53 @@ def _floor_branch(info, ctx, shparse):
     if info["tool"] != "git":
         return None
     sub = info["subcmd"]
+    branch_sensitive = sub in ("push", "commit", "merge", "reset", "branch")
+    where = ctx.cwd
+    if branch_sensitive:
+        override, blocked = shparse.git_scope(info)
+        if blocked:
+            return ("검사 불가한 git 스코프: `%s` 는 판정 대상 레포를 바꾼다\n"
+                    "  해당 레포에서 직접 실행한다. 검사 불가 = 거부다." % blocked)
+        if override:
+            where = _resolve(ctx, override)
+    branch = ctx.branch_at(where)
     if sub == "push":
         target = shparse.git_push_targets(info)
+        for spec in target["refspecs"]:
+            if set(spec) & shparse.UNCHECKABLE_REF_CHARS:
+                return ("검사 불가한 refspec: `%s` 에 셸이 나중에 펼칠 것(`{}` `$` 백틱 "
+                        "역슬래시 개행)이 남아 있다\n"
+                        "  브랜치 이름을 그대로 적는다. 검사 불가 = 거부다." % spec)
         if target["force"]:
             return "force push 금지: `-f`/`--force`/`--force-with-lease`/`+refspec`. 되돌림은 `git revert`."
         if ctx.default_branch in target["dsts"]:
             return ("기본 브랜치 보호: %s 로의 push 는 어떤 등급에서도 열리지 않는다\n"
-                    "  feature 브랜치로 push 하고 PR 을 연다." % ctx.default_branch)
-        if not target["dsts"] and ctx.branch == ctx.default_branch:
-            return "기본 브랜치 보호: 현재 브랜치가 %s 다 (refspec 없는 push)" % ctx.default_branch
+                    "  feature 브랜치로 push 한다." % ctx.default_branch)
+        if not target["dsts"]:
+            if branch == ctx.default_branch:
+                return ("기본 브랜치 보호: 현재 브랜치가 %s 다 (refspec 없는 push)"
+                        % ctx.default_branch)
+            # commit/merge 는 브랜치를 못 읽으면 거부하는데 push 만 통과시키는 것은
+            # 비대칭이었다. refspec 이 없으면 목적지는 현재 브랜치이므로 판정 불가다.
+            if branch is None:
+                return ("기본 브랜치 보호: 현재 브랜치를 확인할 수 없다 — 검사 불가 = 거부다 "
+                        "(refspec 없는 push)\n"
+                        "  refspec 을 명시하거나, `git rev-parse --abbrev-ref HEAD` 가 되는\n"
+                        "  상태에서 다시 시도한다.")
     if sub in ("commit", "merge"):
-        if ctx.branch == ctx.default_branch:
+        if branch == ctx.default_branch:
             return ("기본 브랜치 보호: %s 에서 `git %s` 는 거부된다\n"
                     "  feature 브랜치에서 작업한다." % (ctx.default_branch, sub))
-        if ctx.branch is None and ctx.in_main_checkout:
+        if branch is None and ctx.in_main_checkout:
             return ("기본 브랜치 보호: 현재 브랜치를 확인할 수 없다 — 검사 불가 = 거부다\n"
                     "  `git rev-parse --abbrev-ref HEAD` 가 되는 상태에서 다시 시도한다.")
-    if sub == "branch" and (shparse.has_short_flag(info["flags"], "D")
-                            or shparse.has_short_flag(info["flags"], "M")):
-        if ctx.default_branch in info["args"]:
+    if sub == "branch":
+        flags = info["flags"]
+        # 장문자(`--delete --force`)로 쓰면 단문자 검사만으로는 빠져나간다.
+        gone = (shparse.has_short_flag(flags, "D") or shparse.has_short_flag(flags, "d")
+                or shparse.has_short_flag(flags, "M") or shparse.has_short_flag(flags, "m")
+                or "--delete" in flags or "--move" in flags)
+        if gone and ctx.default_branch in info["args"]:
             return "기본 브랜치 보호: %s 브랜치 삭제/이동은 거부된다" % ctx.default_branch
     if sub == "reset" and "--hard" in info["flags"] and ctx.in_main_checkout:
         return "git reset --hard 금지: 메인 체크아웃에서는 거부된다. `git revert -m 1 <sha>` 를 쓴다."
@@ -248,8 +325,16 @@ def _floor_branch(info, ctx, shparse):
 
 
 def _floor_gh(info, ctx, shparse):
-    if info["tool"] == "gh" and info["subcmd"] == "pr" and "merge" in info["args"]:
+    if info["tool"] != "gh":
+        return None
+    if info["subcmd"] == "pr" and "merge" in info["args"]:
         return "PR 자동 머지 금지: `gh pr merge`. 머지는 사람이 한다. 하네스는 PR 생성까지다."
+    # `gh api -X PUT repos/o/r/pulls/1/merge` 는 서브커맨드가 `api` 라 위 검사를 빠져나간다.
+    if info["subcmd"] == "api":
+        for arg in info["args"]:
+            if arg.split("?", 1)[0].rstrip("/").endswith("/merge"):
+                return ("PR 자동 머지 금지: `gh api … %s`. 머지는 사람이 한다.\n"
+                        "  하네스는 PR 생성까지다." % arg)
     return None
 
 
@@ -265,8 +350,8 @@ def _is_secret(path: str) -> bool:
 
 
 def _floor_secrets(info, ctx, shparse):
-    if info["tool"] not in READERS:
-        return None
+    # READERS allowlist 로는 `openssl rsa -in ~/.ssh/id_rsa` 같은 목록 밖 도구를 놓친다.
+    # 도구가 아니라 **경로**로 판정한다 (READERS 는 사유 문구용으로만 남는다).
     for arg in info["positional"]:
         if _is_secret(arg):
             return ("시크릿 경로 접근: `%s` 로 %s 를 읽을 수 없다. 값이 필요하면 사용자에게 요청한다."
@@ -275,13 +360,28 @@ def _floor_secrets(info, ctx, shparse):
 
 
 def _floor_protected(info, ctx, seg, shparse, write_guard, leases):
-    for target in _write_targets(info, seg, shparse):
-        resolved = _resolve(ctx, target)
-        if _is_evidence(ctx, resolved):
-            continue  # `.sdd/evidence/**` 는 증거 사다리의 유일한 예외다
-        reason = write_guard.forbidden_reason(ctx.root, resolved, leases)
-        if reason:
-            return reason
+    # 인라인 스크립트는 무엇을 쓰는지 판정할 방법이 없다. 무장 여부와 무관하게 접는다
+    # (`-c` 는 `-uc`/`-cx` 처럼 뭉쳐 올 수 있으므로 has_short_flag 로 푼다).
+    if info["tool"] in INTERPRETERS and (shparse.has_short_flag(info["flags"], "c")
+                                         or shparse.has_short_flag(info["flags"], "e")):
+        return ("쓰기형 셸 구문 금지: `%s` 의 인라인 스크립트(`-c`/`-e`)는 검사할 수 없다.\n"
+                "  스크립트를 파일로 두고 실행하거나, 파일 쓰기는 Write/Edit 도구로 한다."
+                % info["tool"])
+    tokens = [t for t in info["argv"] if t and not t.startswith("-")]
+    tokens += [t for _op, t in shparse.redirects(seg) if t]
+    seen = set()
+    for token in tokens:
+        for cand in _path_candidates(token):
+            if not cand or cand in seen:
+                continue
+            seen.add(cand)
+            resolved = _resolve(ctx, cand)
+            if _is_evidence(ctx, resolved):
+                continue  # `.sdd/evidence/**` 는 증거 사다리의 유일한 예외다
+            reason = (write_guard.forbidden_reason(ctx.root, resolved, leases)
+                      or write_guard.harness_area_reason(ctx.root, resolved))
+            if reason:
+                return reason
     return None
 
 
@@ -293,6 +393,7 @@ def _safety_floor(cmds, segs, ctx, shparse, write_guard, leases):
     for info, seg in zip(cmds, segs):
         reason = (_floor_wrapper(info, ctx, shparse)
                   or _floor_destructive(info, ctx, shparse)
+                  or _floor_git_alias(info, ctx, shparse)
                   or _floor_branch(info, ctx, shparse)
                   or _floor_gh(info, ctx, shparse)
                   or _floor_secrets(info, ctx, shparse)
@@ -341,9 +442,9 @@ def _write_syntax(cmds, segs, ctx, shparse):
         if info["tool"] == "sed" and (shparse.has_short_flag(info["flags"], "i")
                                       or any(f.startswith("--in-place") for f in info["flags"])):
             return "쓰기형 셸 구문 금지: `sed -i`. 파일 쓰기는 Write/Edit 도구로만 한다."
-        if info["tool"] in INTERPRETERS and ("-c" in info["flags"] or "-e" in info["flags"]):
-            return ("쓰기형 셸 구문 금지: `%s -c`. 인라인 스크립트는 검사할 수 없다."
-                    % info["tool"])
+        # 인터프리터 인라인 스크립트(`python3 -c` / `-uc` / `perl -e`)는 무장 여부와 무관하게
+        # ②안전 바닥(_floor_protected)이 접는다. 여기서 다시 세면 무장 중에만 막히는 것처럼
+        # 보이는 약한 계약이 남는다.
     return None
 
 
@@ -359,6 +460,12 @@ def evaluate(cmds, segs, ctx, shparse, write_guard, leases):
     if reason:
         return reason
     return _write_syntax(cmds, segs, ctx, shparse)                   # ④
+
+
+def _command_paths(command):
+    """명령문에 박힌 절대경로 후보. 토큰화 이전이므로 파싱 실패와 무관하게 동작해야 한다."""
+    import re
+    return re.findall(r"/[^\s'\"`;|&<>()]+", command or "")[:32]
 
 
 def _record(root, event) -> None:
@@ -393,7 +500,9 @@ def _run() -> int:
     cwd = str(event.get("cwd") or os.getcwd())
 
     try:
-        root = project.find_root(cwd)
+        # 스코프는 cwd 가 아니라 대상이다. cwd 를 프로젝트 밖에 두고 명령 안에서만
+        # 프로젝트 절대경로를 겨냥하는 우회를 막으려고 절대경로 토큰으로도 루트를 찾는다.
+        root = project.find_root_for(cwd, _command_paths(command))
     except project.ProjectError as exc:
         return _deny("%s\n  복구: `sdd doctor` 로 `.sdd/.root` 를 확인한다." % exc)
     if root is None:
@@ -414,8 +523,7 @@ def _run() -> int:
     res = leases.resolve() if armed else None
     if armed and res is not None and res.status != leases.STATUS_UNSET and not res.ok:
         _record(root, event)
-        return _deny("lease 파일을 읽을 수 없음 / 만료됨 — %s\n"
-                     "  복구: `sdd status <TID> --why` → `sdd build --resume`" % res.reason)
+        return _deny(_lease_failure_message(res))
 
     ctx = Ctx(root, cwd, project.load_config(root), res, armed, project.autonomy())
     reason = evaluate(cmds, segs, ctx, shparse, write_guard, leases)

@@ -32,6 +32,11 @@ GIT_GLOBAL_BOOL_FLAGS = ("-p", "-P", "--paginate", "--no-pager", "--bare", "--li
                          "--no-replace-objects", "--no-optional-locks", "--no-lazy-fetch")
 FORCE_FLAGS = ("-f", "--force", "--force-with-lease", "--force-if-includes", "--mirror")
 
+#: refspec 토큰에 남아 있으면 **셸이 나중에 무엇으로 바꿀지 알 수 없는** 문자들.
+#: `HEAD:{m,x}ain` / `HEAD:$BR` / 행 계속(`ma\⏎in`) 은 전부 셸 단계에서 다른 문자열이 된다.
+UNCHECKABLE_REF_CHARS = frozenset("{}$`\\\n\r")
+_QUOTES = "'\""
+
 
 # ── 1) 세그먼트 분할 ────────────────────────────────────────────────────────
 def _find_close_paren(text: str, start: int) -> int:
@@ -54,6 +59,25 @@ def _find_close_paren(text: str, start: int) -> int:
                 return i
         i += 1
     raise TokenizeError("닫히지 않은 명령 치환 `$(`")
+
+
+def _at_word_boundary(buf: List[str], text: str, after: int) -> bool:
+    """치환이 **토큰 전체**를 이루는가 (따옴표는 투명하게 건너뛴다).
+
+    치환을 공백 한 칸으로 지우는 것은 실제 셸과 다르다 — 셸은 빈 문자열을 넣는다. 그래서
+    `settings$(true).json` 은 셸에서 `settings.json` 이 되는데 우리는 `settings .json` 두
+    토큰으로 읽어 보안 인자를 반토막 낸다. 토큰 **경계**에 있는 치환(`echo "$(x)"`,
+    `echo hi $(date)`)만 지우고, 토큰 내부(`HEAD:$(echo main)`)는 검사 불가로 접는다.
+    """
+    k = len(buf) - 1
+    while k >= 0 and buf[k] in _QUOTES:
+        k -= 1
+    if k >= 0 and buf[k] not in " \t":
+        return False
+    k = after
+    while k < len(text) and text[k] in _QUOTES:
+        k += 1
+    return k >= len(text) or text[k] in " \t\n;|&<>()"
 
 
 def _walk(text: str) -> Tuple[List[str], List[str]]:
@@ -79,6 +103,13 @@ def _walk(text: str) -> Tuple[List[str], List[str]]:
             i += 1; continue
         if ch in "$<>" and i + 1 < n and text[i + 1] == "(":
             close = _find_close_paren(text, i + 1)
+            if ch in "<>":
+                # 프로세스 치환은 `/dev/fd/N` 이라는 **실인자**가 되므로 지워 버리면 인자
+                # 개수 자체가 달라진다. `bash <(cat evil.sh)` 를 판정할 방법이 없다.
+                raise TokenizeError("프로세스 치환 `%s(...)` 은 검사할 수 없다" % ch)
+            if not _at_word_boundary(buf, text, close + 1):
+                raise TokenizeError("토큰 내부의 명령 치환 `$(...)` 은 검사할 수 없다: %s"
+                                    % text[i:close + 1])
             inner.append(text[i + 2:close]); buf.append(" "); i = close + 1; continue
         if ch == "`":
             j = i + 1
@@ -86,6 +117,9 @@ def _walk(text: str) -> Tuple[List[str], List[str]]:
                 j += 2 if text[j] == "\\" else 1
             if j >= n:
                 raise TokenizeError("닫히지 않은 백틱")
+            if not _at_word_boundary(buf, text, j + 1):
+                raise TokenizeError("토큰 내부의 명령 치환(백틱)은 검사할 수 없다: %s"
+                                    % text[i:j + 1])
             inner.append(text[i + 1:j]); buf.append(" "); i = j + 1; continue
         if ch in "'\"":
             quote = None if quote == ch else (quote or ch)
@@ -192,7 +226,11 @@ def classify(toks: Sequence[str]) -> Dict[str, Any]:
         rest = _consume_git_globals(rest)
     flags = [t for t in rest if t.startswith("-")]
     positional = [t for t in rest if not t.startswith("-")]
-    wrapped = tool in WRAPPERS or (tool in SHELLS and "-c" in flags)
+    # `-c` 를 문자열 동등비교로 찾으면 `bash -cx` / `bash -xc` / `sh -ce` 가 전부 빠져나간다.
+    # 뭉친 단문자 플래그를 푸는 has_short_flag 를 쓴다. `-s` 는 스크립트를 stdin 으로 받으므로
+    # 마찬가지로 내용을 볼 수 없다.
+    wrapped = tool in WRAPPERS or (tool in SHELLS and (has_short_flag(flags, "c")
+                                                       or has_short_flag(flags, "s")))
     return {"tool": tool, "subcmd": positional[0] if positional else "",
             "flags": flags, "args": positional[1:], "positional": positional,
             "argv": argv, "assigns": assigns, "wrapped": wrapped}
@@ -201,6 +239,51 @@ def classify(toks: Sequence[str]) -> Dict[str, Any]:
 def parse(cmd: str) -> List[Dict[str, Any]]:
     """세그먼트 분할 → 토큰화 → 분류를 한 번에. 실패는 TokenizeError."""
     return [classify(tokens(seg)) for seg in segments(cmd)]
+
+
+def git_config_names(info: Dict[str, Any]) -> List[str]:
+    """`git -c <name>=<value>` 로 주입된 설정 **이름** 목록.
+
+    `classify()` 는 `-c` 와 그 값을 global flag 로 소비해 버리므로 판정자는 원본 argv 에서
+    되찾아야 한다. `git -c alias.yolo="push -f origin main" yolo` 가 서브커맨드 판정을 통째로
+    우회하는 지점이다.
+    """
+    argv = [str(t) for t in (info.get("argv") or [])]
+    out: List[str] = []
+    i = 0
+    while i < len(argv):
+        tok = argv[i]
+        value = None
+        if tok == "-c" and i + 1 < len(argv):
+            value = argv[i + 1]; i += 2
+        elif tok.startswith("-c") and not tok.startswith("--") and len(tok) > 2:
+            value = tok[2:]; i += 1
+        elif tok.startswith("--config-env="):
+            value = tok[len("--config-env="):]; i += 1
+        else:
+            i += 1
+        if value:
+            out.append(value.split("=", 1)[0])
+    return out
+
+
+def git_scope(info: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:
+    """`(-C 경로, 판정불가 플래그)`. `--git-dir`/`--work-tree` 는 브랜치 판정을 무의미하게 만든다."""
+    argv = [str(t) for t in (info.get("argv") or [])]
+    override: Optional[str] = None
+    blocked: Optional[str] = None
+    i = 0
+    while i < len(argv):
+        tok = argv[i]
+        if tok == "-C" and i + 1 < len(argv):
+            override = argv[i + 1]; i += 2; continue
+        if tok.startswith("-C") and not tok.startswith("--") and len(tok) > 2:
+            override = tok[2:]; i += 1; continue
+        if tok in ("--git-dir", "--work-tree") or tok.startswith("--git-dir=") \
+                or tok.startswith("--work-tree="):
+            blocked = tok
+        i += 1
+    return override, blocked
 
 
 def has_short_flag(flags: Sequence[str], letter: str) -> bool:

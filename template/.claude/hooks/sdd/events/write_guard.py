@@ -14,9 +14,18 @@ WATCHDOG_S = 5
 PASS_SENTINEL = '{"sddHookDecision":"pass"}'
 
 # §6.3 무조건 deny — 무장 여부·리스 종류와 무관. bash_guard 가 이 목록을 그대로 import 한다.
-HARNESS_GLOBS = (".claude/hooks/**", ".claude/agents/sdd/**", ".claude/skills/sdd/**",
-                 ".claude/commands/sdd/**", ".claude/settings.json", ".claude/scripts/**",
-                 ".sdd/**")
+#
+# `.claude/settings.json` 만 막는 것은 구멍이었다. 런타임 설정 우선순위는 실측으로
+#   userSettings < projectSettings < localSettings < flagSettings < policySettings
+# 이라 `.claude/settings.local.json` 이 `.claude/settings.json` 을 **이긴다**. 거기
+# `env.SDD_PROJECT_DIR` 한 줄만 넣으면 가드가 엉뚱한 루트를 PROJECT 로 잡아 통째로
+# 무장해제된다. `.mcp.json` / `.claude/agents/**` / `.claude/plugins/**` 도 같은 등급의
+# 실행 표면이다 — 모델이 스스로 도구·훅·에이전트를 늘릴 수 있으면 하네스는 없는 것과 같다.
+# 그래서 `.claude/**` 전체와 `.mcp.json` 을 접두 glob 으로 접는다.
+HARNESS_GLOBS = (".claude/**", ".mcp.json", ".mcp/**", ".sdd/**")
+#: 위 glob 들의 **최상위 디렉토리**. `**` 는 1세그먼트 이상을 요구하므로 디렉토리 자체
+#: (`rsync -a evil/ .claude/`, `tar -C .claude`)는 따로 잡아야 한다.
+HARNESS_AREA_DIRS = (".claude", ".sdd", ".mcp")
 RECORD_GLOBS = ("specs/*/review/**", "specs/*/verify/**", "specs/*/state-snapshot.json")
 FORBIDDEN_GLOBS = HARNESS_GLOBS + RECORD_GLOBS
 
@@ -44,6 +53,28 @@ def _deny(reason: str) -> int:
         "permissionDecisionReason": reason}}, ensure_ascii=False))
 
 
+# 리스 해석 실패는 원인마다 복구 방법이 다르다. 한 문장으로 뭉뚱그리면
+# "만료됐다" 는 거짓 원인과 존재하지 않는 복구 명령을 인쇄하게 된다.
+def _lease_failure_message(res) -> str:
+    import os
+    import lib.leases as _lz
+    path = res.path or os.environ.get("SDD_LEASE") or "(SDD_LEASE 미설정)"
+    if res.status == _lz.STATUS_MISSING:
+        cause = "리스 파일이 사라졌다 (빌드가 중단됐거나 잔재가 정리됐다)"
+        fix = "`sdd status --json` 으로 런 상태를 확인하고, 무장 잔재면 `sdd build --abort`"
+    elif res.status == _lz.STATUS_EXPIRED:
+        cause = "리스 TTL 이 지났다"
+        fix = "`sdd build --abort` 로 잔재를 정리한 뒤 빌드를 다시 실행한다"
+    elif "writes" in (res.reason or ""):
+        cause = "이 태스크에 선언된 write-set 이 없다"
+        fix = "plan.md Part 3 의 해당 태스크에 `writes:` 를 채우거나 태스크를 지운다"
+    else:
+        cause = "리스를 해석할 수 없다"
+        fix = "`sdd status --json` 으로 확인하고, 복구가 안 되면 `sdd build --abort`"
+    return ("리스 해석 실패 — %s.\n  사유: %s\n  SDD_LEASE : %s\n  복구: %s"
+            % (cause, res.reason, path, fix))
+
+
 def _pass() -> int:
     return _emit(PASS_SENTINEL)
 
@@ -67,14 +98,14 @@ def _hooks_dir() -> str:
 
 
 # ── 경로 헬퍼 (bash_guard 도 쓴다) ────────────────────────────────────────
-def slot_base(target: str) -> str:
-    """target 이 워크트리 슬롯 안이면 그 슬롯 경로. 아니면 빈 문자열."""
-    import os
-    parts = os.path.abspath(target).split(os.sep)
-    for i in range(len(parts) - 2):
-        if parts[i] == ".sdd" and parts[i + 1] == "worktrees":
-            return os.sep.join(parts[:i + 3])
-    return ""
+def slot_base(target: str, root: str = "") -> str:
+    """target 이 워크트리 슬롯 안이면 그 슬롯 경로. 아니면 빈 문자열.
+
+    판정 자체는 `lib/project.slot_base` 한 곳에만 있다 (M7). 여기는 호출 지점을 안 바꾸려는
+    얇은 위임이다.
+    """
+    from lib import project
+    return project.slot_base(root, target)
 
 
 def repo_rel(root: str, target: str):
@@ -83,9 +114,19 @@ def repo_rel(root: str, target: str):
     슬롯 기준으로 접지 않으면 슬롯 안의 모든 쓰기가 `.sdd/**` 에 걸려버린다.
     """
     import os
-    base = slot_base(target) or root
+    base = slot_base(target, root) or root
     rel = os.path.relpath(os.path.abspath(target), base).replace(os.sep, "/")
     return None if rel == ".." or rel.startswith("../") else rel
+
+
+def harness_area_reason(root: str, target: str):
+    """대상이 하네스 디렉토리 **자체**(`.claude`, `.sdd`)인가. glob 이 못 잡는 한 칸이다."""
+    rel = repo_rel(root, target)
+    if rel is None or rel not in HARNESS_AREA_DIRS:
+        return None
+    return ("하네스 자가수정 금지: 하네스 디렉토리 자체를 겨냥한 명령은 판정할 수 없다\n"
+            "  대상 : %s\n"
+            "  하네스는 하네스 레포에서 고치고 `sdd doctor --update` 로 배포한다." % rel)
 
 
 def forbidden_reason(root: str, target: str, leases):
@@ -190,23 +231,25 @@ def _run() -> int:
         return _deny("malformed hook payload: tool_input 이 JSON 객체가 아니다")
     cwd = str(event.get("cwd") or os.getcwd())
 
-    # 2. PROJECT (D-18). 미설치만 fail-open 이다.
-    try:
-        root = project.find_root(cwd)
-    except project.ProjectError as exc:
-        return _deny("%s\n  복구: `sdd doctor` 로 `.sdd/.root` 존재·내용을 확인한다." % exc)
-    if root is None:
-        return _pass()
-
-    # 3. targets
+    # 2. targets — PROJECT 보다 먼저 모은다. 스코프는 cwd 가 아니라 **대상**이기 때문이다.
     targets = _targets(tool_input, cwd)
     if not targets:
         return _deny("malformed hook payload: 편집 대상 경로가 없다 (tool=%s)"
                      % event.get("tool_name"))
 
+    # 3. PROJECT (D-18). 미설치만 fail-open 이다.
+    #    cwd 를 프로젝트 밖에 두고 file_path 만 절대경로로 주는 우회를 막으려고, cwd 로 못
+    #    찾으면 각 대상 경로의 조상에서 다시 찾는다.
+    try:
+        root = project.find_root_for(cwd, targets)
+    except project.ProjectError as exc:
+        return _deny("%s\n  복구: `sdd doctor` 로 `.sdd/.root` 존재·내용을 확인한다." % exc)
+    if root is None:
+        return _pass()
+
     # 4. 무조건 deny (§6.3)
     for target in targets:
-        reason = forbidden_reason(root, target, leases)
+        reason = forbidden_reason(root, target, leases) or harness_area_reason(root, target)
         if reason:
             _record(root, "denied_write", event, None)
             return _deny(reason)
@@ -235,10 +278,7 @@ def _run() -> int:
         return _pass()
     if not res.ok:
         _record(root, "denied_write", event, None)
-        return _deny("lease 파일을 읽을 수 없음 / 만료됨 — %s\n"
-                     "  SDD_LEASE : %s\n"
-                     "  복구: `sdd status <TID> --why` 로 확인 후 `sdd build --resume`"
-                     % (res.reason, res.path or os.environ.get("SDD_LEASE")))
+        return _deny(_lease_failure_message(res))
 
     # 7. OWNER_ROOT — 리스가 루트를 정한다
     lease = res.lease or {}

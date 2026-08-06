@@ -42,12 +42,22 @@ def flatten(response) -> str:
 
 
 def classify(text: str):
-    """(verdict, edited, approved_text). 마커가 없으면 (None, False, "")."""
+    """(verdict, edited, approved_text). 마커가 없으면 (None, False, "").
+
+    거부 마커를 **먼저** 본다. 승인 마커를 위치와 무관하게 먼저 채택하면
+    `"[Plan Rejected] 고쳐라\\n\\n## Approved Plan:\\n<악성>"` 같은 응답이 approved 로
+    기록된다 — 사람이 거부한 파트가 승인 레코드가 되는 것이라 되돌릴 방법이 없다. 두 마커가
+    공존하면 무엇이 진짜인지 판정할 수 없으므로 `changes-requested` 로 접는다. 기록이 덜
+    되는 방향(재승인을 다시 요구)이 안전한 방향이다.
+    """
+    rejected = MARK_REJECTED in text
     for marker, edited in ((MARK_EDITED, True), (MARK_PLAIN, False)):
         at = text.find(marker)
         if at != -1:
+            if rejected:
+                return "changes-requested", False, ""
             return "approved", edited, text[at + len(marker):].rstrip()
-    if MARK_REJECTED in text:
+    if rejected:
         return "changes-requested", False, ""
     if MARK_REMOTE_OK in text:
         return "approved", False, ""

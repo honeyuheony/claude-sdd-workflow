@@ -5,7 +5,8 @@ from __future__ import annotations
 import copy
 import os
 import shutil
-from typing import Any, Dict, Optional
+from functools import lru_cache
+from typing import Any, Dict, Iterable, Optional
 
 from lib import io
 
@@ -166,20 +167,8 @@ def worktree_violation(root: str) -> Optional[str]:
     return None
 
 
-def find_root(cwd: Optional[str] = None) -> Optional[str]:
-    """$SDD_PROJECT_DIR → 상향 `.sdd/.root` 파일 → None.
-
-    $CLAUDE_PROJECT_DIR 은 자식 세션에서 슬롯을 가리키므로 신뢰하지 않는다 (F-09).
-    """
-    env_root = os.environ.get("SDD_PROJECT_DIR")
-    if env_root:
-        root = os.path.realpath(os.path.expanduser(env_root))
-        if not os.path.isdir(root):
-            raise ProjectError("SDD_PROJECT_DIR 이 디렉토리가 아니다: %s" % env_root)
-        _assert_not_worktree(root)
-        return root
-
-    start = os.path.realpath(cwd or os.getcwd())
+def _marker_root(start: str) -> Optional[str]:
+    """`start` 에서 상향으로 첫 `.sdd/.root` 가 선언하는 루트. 없으면 None."""
     for anc in _ancestors(start):
         marker = os.path.join(anc, ROOT_MARKER)
         if not os.path.isfile(marker):
@@ -199,6 +188,91 @@ def find_root(cwd: Optional[str] = None) -> Optional[str]:
         _assert_not_worktree(root)
         return root
     return None
+
+
+def find_root(cwd: Optional[str] = None) -> Optional[str]:
+    """$SDD_PROJECT_DIR(단, cwd 상향 `.sdd/.root` 와 일치할 때만) → 상향 `.sdd/.root` → None.
+
+    $CLAUDE_PROJECT_DIR 은 자식 세션에서 슬롯을 가리키므로 신뢰하지 않는다 (F-09).
+
+    `SDD_PROJECT_DIR` 을 무조건 믿으면 안 된다: `.claude/settings.local.json` 의 `env` 는
+    런타임 우선순위가 projectSettings 보다 **높고**, 거기에 이 변수를 넣으면 가드가 엉뚱한
+    루트를 PROJECT 로 잡아 §6.3 이 통째로 무장해제된다. 그래서 cwd 에서 상향으로 도달하는
+    루트가 **있으면** 그것과 일치할 때만 채택하고, 불일치는 예외(=게이팅 경로에서 DENY)다.
+    러너/spawn 이 주입하는 정상 경로(자식 cwd = 슬롯, 슬롯 상향에 프로젝트 마커)는 항상
+    일치하므로 정상 동작은 깨지지 않는다.
+    """
+    start = os.path.realpath(cwd or os.getcwd())
+    marker_root = _marker_root(start)
+
+    env_root = os.environ.get("SDD_PROJECT_DIR")
+    if env_root:
+        root = os.path.realpath(os.path.expanduser(env_root))
+        if not os.path.isdir(root):
+            raise ProjectError("SDD_PROJECT_DIR 이 디렉토리가 아니다: %s" % env_root)
+        _assert_not_worktree(root)
+        if marker_root is not None and marker_root != root:
+            raise ProjectError(
+                "SDD_PROJECT_DIR 이 cwd 에서 도달하는 PROJECT 와 다르다 — 검사 불가 = 거부다\n"
+                "  SDD_PROJECT_DIR : %s\n"
+                "  cwd 기준 PROJECT : %s\n"
+                "  `.claude/settings.local.json` 의 env 로 주입된 값일 수 있다 —\n"
+                "  그 항목을 지운 뒤 다시 실행한다."
+                % (root, marker_root))
+        return root
+    return marker_root
+
+
+def find_root_for(cwd: Optional[str], paths: Iterable[str] = ()) -> Optional[str]:
+    """가드 스코프는 cwd 가 아니라 **대상 경로**다.
+
+    cwd 를 프로젝트 밖(`/tmp` 등)에 두고 file_path 만 프로젝트 절대경로로 주면 cwd 기준
+    해석은 None 을 내고 가드가 통째로 fail-open 한다. cwd 로 못 찾으면 각 대상 경로의
+    조상에서 `.sdd/.root` 를 다시 찾는다.
+    """
+    root = find_root(cwd)
+    if root is not None:
+        return root
+    for path in paths or ():
+        if not path:
+            continue
+        base = os.path.dirname(os.path.realpath(path)) or os.sep
+        candidate = find_root(base)
+        if candidate is not None:
+            return candidate
+    return None
+
+
+@lru_cache(maxsize=64)
+def _pool_root(root: str) -> str:
+    """`<root>/<config.worktree.root>` 의 realpath. 훅 1회 실행 동안 config 는 불변이다."""
+    try:
+        wt = str((load_config(root).get("worktree") or {}).get("root") or DEFAULT_WORKTREE_ROOT)
+    except Exception:
+        wt = DEFAULT_WORKTREE_ROOT
+    return os.path.realpath(os.path.join(root, wt or DEFAULT_WORKTREE_ROOT))
+
+
+def slot_base(root: Optional[str], target: str) -> str:
+    """target 이 워크트리 슬롯 안이면 그 슬롯 경로, 아니면 "". **슬롯 판정의 단일 지점**이다.
+
+    `.sdd/worktrees` 를 하드코딩하면 `config.worktree.root` 를 바꾼 프로젝트에서 슬롯을 못
+    찾는다. 그러면 슬롯 안의 `.claude/hooks/**` 가 슬롯 상대가 아니라 프로젝트 상대로 접혀
+    §6.3 글롭에 걸리지 않고, 자식이 자기 슬롯의 하네스를 재작성할 수 있다. `lib/pool.py` 는
+    이미 `config.worktree.root` 를 존중하므로 가드만 뒤처져 있었다.
+    """
+    real = os.path.realpath(target)
+    parts = real.split(os.sep)
+    for i in range(len(parts) - 2):        # 기본 풀은 root 를 몰라도 판정된다
+        if parts[i] == ".sdd" and parts[i + 1] == "worktrees":
+            return os.sep.join(parts[:i + 3])
+    if not root:
+        return ""
+    pool = _pool_root(os.path.realpath(root))
+    if not real.startswith(pool + os.sep):
+        return ""
+    rest = real[len(pool) + 1:].split(os.sep)
+    return os.path.join(pool, rest[0]) if rest and rest[0] else ""
 
 
 def _assert_not_worktree(root: str) -> None:

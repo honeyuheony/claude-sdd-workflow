@@ -1,4 +1,16 @@
+# 하네스 레포 자신의 무시 규칙.
+# 타깃 레포에 병합되는 규칙은 template/.gitignore.fragment 에 있다.
+
 .DS_Store
 *.swp
 *.swo
 *~
+
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+
+# 하네스 레포 안에서 install.sh 를 시험 실행했을 때 생기는 잔재
+/.sdd/
+*.sdd-new

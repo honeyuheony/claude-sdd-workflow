@@ -21,7 +21,13 @@ STATUS_MISSING = "missing"    # 경로는 있는데 파일이 없음
 STATUS_MALFORMED = "malformed"
 STATUS_EXPIRED = "expired"
 
-REQUIRED_FIELDS = ("tid", "feature", "root", "writes")
+# 비어 있으면 리스가 성립하지 않는 필드.
+# `writes` 는 여기 넣지 않는다 — 빈 배열은 "필드 누락" 이 아니라 **읽기 전용 태스크** 다.
+# truthiness 로 검사하면 [] 가 누락으로 접히고, 그러면 resolve() 가 malformed 를 내며
+# bash_guard 가 그 태스크의 모든 Bash 를 거부해 태스크가 아무것도 못 한 채 죽는다.
+REQUIRED_FIELDS = ("tid", "feature", "root")
+# 존재는 해야 하지만 비어 있어도 되는 필드 (타입 검사는 아래에서 따로 한다).
+PRESENT_FIELDS = ("writes",)
 
 
 class LeaseError(Exception):
@@ -44,8 +50,18 @@ class TestLeaseBusy(LeaseError):
 
 
 # ── glob 의미론 (구분자 `/`, 대소문자 구분, OWNER_ROOT 상대) ────────────────
-def _norm(value: str) -> str:
-    text = (value or "").strip().replace("\\", "/")
+def _norm(value: str, *, strip: bool = True) -> str:
+    # `\` → `/` 치환은 **윈도우에서만** 옳다. 리눅스에서 `\` 는 파일명에 쓸 수 있는 평범한
+    # 문자라 `src/a\b.py` 와 `src/a/b.py` 가 같은 경로로 접히고, 그러면 서로 disjoint 하다고
+    # 검증된 두 리스가 같은 파일을 쓰게 된다 (§6 disjoint 불변식의 반례).
+    # 패턴은 저작 편의로 공백을 떼지만, **경로는 떼면 안 된다** — 앞뒤 공백은 리눅스에서
+    # 합법적인 파일명 문자다. 떼면 `' spaced.py'` 가 `'spaced.py'` 로 둔갑해
+    # 리스에 없는 파일이 리스 안에 있는 것으로 매치된다 (관측 write-set fail-open).
+    text = (value or "")
+    if strip:
+        text = text.strip()
+    if os.sep == "\\" or os.altsep == "\\":
+        text = text.replace("\\", "/")
     while text.startswith("./"):
         text = text[2:]
     text = re.sub(r"/{2,}", "/", text)
@@ -62,7 +78,7 @@ def normalize_pattern(pattern: str) -> str:
 
 
 def normalize_rel(rel: str) -> str:
-    text = _norm(rel)
+    text = _norm(rel, strip=False)
     return text.rstrip("/")
 
 
@@ -205,6 +221,7 @@ def resolve(env: Optional[Dict[str, str]] = None, now: Optional[float] = None) -
     if not isinstance(data, dict):
         return Resolution(STATUS_MALFORMED, path=path, reason="리스가 JSON 객체가 아니다")
     missing = [f for f in REQUIRED_FIELDS if not data.get(f)]
+    missing += [f for f in PRESENT_FIELDS if f not in data]
     if missing:
         return Resolution(STATUS_MALFORMED, path=path,
                           reason="리스 필수 필드 누락: %s" % ", ".join(missing))
@@ -275,6 +292,9 @@ def write(task: Dict[str, Any], root: str, base_sha: str, *,
     data = {
         "schema": SCHEMA, "tid": tid, "feature": feat,
         "run_id": run_id or os.environ.get("SDD_RUN_ID"),
+        # 리스 생존 판정의 근거는 run_id 가 아니라 **보유 프로세스**다. run_id 는
+        # 환경변수로 상속되므로 같은 값을 가진 두 러너를 구분하지 못한다.
+        "pid": os.getpid(),
         "root": os.path.realpath(root), "kind": kind,
         "branch": task.get("task_branch") or "task/%s/%s" % (feat, tid),
         "base_sha": base_sha,

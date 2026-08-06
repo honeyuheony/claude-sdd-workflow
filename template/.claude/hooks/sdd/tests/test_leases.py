@@ -80,6 +80,28 @@ class TestResolve(SddTestCase):
         os.environ["SDD_LEASE"] = os.path.join(self.root, ".sdd", "leases", "nope.json")
         self.assertEqual(leases.resolve().status, leases.STATUS_MISSING)
 
+    def test_empty_writes_resolves_ok(self) -> None:
+        # 회귀: writes 를 truthiness 로 검사하면 [] 가 "필드 누락" 으로 접히고
+        # resolve() 가 malformed 를 낸다. 그러면 bash_guard 가 그 태스크의
+        # **모든** Bash 호출을 거부해, 읽기 전용 태스크가 `echo` 한 줄도
+        # 실행하지 못한 채 죽는다. 실증에서 예제 plan 이 이 경로로 교착했다.
+        path = conftest.make_lease(self.root, "f1", "T001", [])
+        os.environ["SDD_LEASE"] = path
+        res = leases.resolve()
+        self.assertEqual(res.status, leases.STATUS_OK)
+        self.assertTrue(res.ok)
+        self.assertEqual(list(res.writes), [])
+
+    def test_writes_key_absent_is_still_malformed(self) -> None:
+        # 위 완화가 "writes 를 아예 안 쓴 리스" 까지 통과시키지는 않는다.
+        path = os.path.join(self.root, ".sdd", "leases", "nowrites.json")
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({"tid": "T001", "feature": "f1", "root": self.root}, handle)
+        os.environ["SDD_LEASE"] = path
+        res = leases.resolve()
+        self.assertEqual(res.status, leases.STATUS_MALFORMED)
+        self.assertIn("writes", res.reason or "")
+
     def test_malformed_json(self) -> None:
         path = os.path.join(self.root, ".sdd", "leases", "bad.json")
         with open(path, "w", encoding="utf-8") as handle:
@@ -436,6 +458,44 @@ class TestState(SddTestCase):
         summary = state.absorb_hook_events(self.root, self.st)
         self.assertEqual(summary["applied"], 0)
         self.assertEqual(self.st["phase"], "plan")
+
+
+class TestPathNormalizationIsFailClosed(SddTestCase):
+    """경로 정규화가 경로를 **다른 경로로 바꾸면** 관측 write-set 게이트가 fail-open 한다."""
+
+    def test_leading_space_filename_is_not_absorbed_by_a_lease(self):
+        # 회귀: _norm 이 경로에서도 공백을 떼어 ' spaced.py' 가 'spaced.py' 로 둔갑했다.
+        # 그러면 리스에 없는 파일이 리스 안에 있는 것으로 매치되어 통합 게이트가 통과한다.
+        self.assertFalse(leases.match(" spaced.py", ["spaced.py"]))
+        self.assertFalse(leases.subset([" spaced.py"], ["spaced.py"]))
+        self.assertTrue(leases.match("spaced.py", ["spaced.py"]))
+
+    def test_patterns_may_still_be_written_with_slack(self):
+        # 패턴 쪽 공백은 저작 편의라 계속 떼어 준다 — 경로만 엄격하다.
+        self.assertEqual(leases.normalize_pattern("  src/**  "), "src/**")
+        self.assertTrue(leases.match("src/a.py", ["  src/**  "]))
+
+
+class TestLeaseCarriesHolderPid(SddTestCase):
+    """리스 생존 판정의 근거는 run_id 가 아니라 보유 프로세스다 (M13).
+
+    run_id 는 환경변수로 자식에게 상속되므로, 같은 값을 가진 두 러너를 구분하지 못한다.
+    그 상태에서 러너 B 의 회수 로직이 러너 A 의 살아 있는 태스크를 잔재로 오인해 뺏는다.
+    """
+
+    def test_write_records_the_holder_pid(self) -> None:
+        root = self.project()
+        task = {"tid": "T001", "writes": ["src/**"], "isolation": "L1"}
+        lease = leases.write(task, root, "abc123", project_root=root, feature="f1")
+        self.assertEqual(lease.data.get("pid"), os.getpid())
+
+    def test_pid_survives_a_round_trip_through_disk(self) -> None:
+        root = self.project()
+        task = {"tid": "T002", "writes": ["src/**"], "isolation": "L1"}
+        lease = leases.write(task, root, "abc123", project_root=root, feature="f1")
+        on_disk = io.read_json(lease.path, default={})
+        self.assertEqual(on_disk.get("pid"), os.getpid())
+        self.assertIn("run_id", on_disk)
 
 
 if __name__ == "__main__":

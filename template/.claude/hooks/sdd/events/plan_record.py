@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+"""PostToolUse / ExitPlanMode 승인 레코드 writer (D-12, D-13, D-15, D-22).
+
+PostToolUse 는 툴이 **실제로 실행된 뒤에만** 발화한다 → 인간이 ESC 로 거부하면 아무것도
+기록되지 않는다. rev.1 의 "PreToolUse 가 phase 를 전이시켜 거부해도 넘어간다"(B22)가 구조적으로 사라진다.
+
+마커 문자열은 추정이 아니라 런타임 바이너리(2.1.222)에서 확인한 것이다:
+    `## ${o?"Approved Plan (edited by user)":"Approved Plan"}:\\n${plan}`
+    `[Plan Rejected] ${feedback||"Please revise your plan"}`
+런타임 자신도 edited 형태를 먼저 찾고 그다음 평문 형태를 찾는다 — 그 순서를 그대로 따른다.
+
+불변식: state.json 을 쓰지 않는다(D-20). 부작용은 review/part-N.json(단독 소유) + 티켓 unlink +
+hook-events.jsonl append 뿐이다. PostToolUse 는 게이팅 경로가 아니므로 실패는 "기록하지 않음"으로
+접히고(=승인이 생기지 않는다) exit 0 한다.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+MARK_EDITED = "## Approved Plan (edited by user):\n"
+MARK_PLAIN = "## Approved Plan:\n"
+MARK_REJECTED = "[Plan Rejected]"
+MARK_REMOTE_OK = "[Plan Approved]"
+RECORDED_BY = "hook:post-exit-plan-mode"
+
+
+def flatten(response) -> str:
+    """tool_response 를 텍스트로 편다. 런타임의 gup(): string | [{text}] | 그 밖."""
+    if isinstance(response, str):
+        return response
+    if isinstance(response, list):
+        return "".join(item.get("text") or "" for item in response if isinstance(item, dict))
+    if isinstance(response, dict):
+        for key in ("content", "text", "result", "output"):
+            if key in response:
+                return flatten(response[key])
+    return ""
+
+
+def classify(text: str):
+    """(verdict, edited, approved_text). 마커가 없으면 (None, False, "")."""
+    for marker, edited in ((MARK_EDITED, True), (MARK_PLAIN, False)):
+        at = text.find(marker)
+        if at != -1:
+            return "approved", edited, text[at + len(marker):].rstrip()
+    if MARK_REJECTED in text:
+        return "changes-requested", False, ""
+    if MARK_REMOTE_OK in text:
+        return "approved", False, ""
+    return None, False, ""
+
+
+def _claim_ticket(plan, io, root: str, session_id: str):
+    """티켓을 먼저 원자 소비한 뒤 기록한다. unlink 가 claim 이므로 이중 기록이 불가능하다."""
+    if not session_id:
+        return None
+    for part in plan.PARTS:
+        path = plan.ticket_path(root, session_id, part)
+        if not os.path.exists(path):
+            continue
+        try:
+            data = io.read_json(path, default=None)
+        except Exception:
+            data = None
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            return None  # 다른 프로세스가 먼저 소비했다
+        except OSError:
+            return None
+        if not isinstance(data, dict) or int(data.get("part") or 0) != part:
+            return None
+        if io.expired(data.get("expires_at")):
+            io.log("plan-record: 만료된 티켓 part=%d 를 소비만 하고 기록하지 않는다" % part, root)
+            return None
+        return part, data
+    return None
+
+
+def _backend(project, io, root: str, session_id: str) -> str:
+    declared = str(((project.load_config(root).get("review") or {}).get("backend") or "auto")).lower()
+    if declared in ("plannotator", "native"):
+        return declared
+    for path in (os.path.join(project.session_dir(root, session_id), "caps.json"),
+                 os.path.join(project.run_dir(root), "caps.json")):
+        try:
+            caps = io.read_json(path, default=None)
+        except Exception:
+            continue
+        if isinstance(caps, dict) and "plannotator" in caps:
+            return "plannotator" if caps.get("plannotator") else "native"
+    return "native"
+
+
+def main() -> int:
+    from lib import io, project
+
+    try:
+        event = io.read_event()
+    except Exception as exc:
+        io.log("plan-record: malformed hook payload — 기록하지 않는다 (%s)" % exc)
+        return 0
+    if event.get("tool_name") not in (None, "", "ExitPlanMode"):
+        return 0
+
+    try:
+        root = project.find_root(event.get("cwd"))
+    except project.ProjectError as exc:
+        io.log("plan-record: PROJECT 해석 실패 — 기록하지 않는다 (%s)" % exc)
+        return 0
+    if root is None:
+        return 0
+
+    session_id = str(event.get("session_id") or "")
+    feature = project.active_feature(root, session_id)
+    if not feature:
+        return 0  # 비-SDD plan
+
+    from lib import plan
+
+    verdict, edited, approved_text = classify(flatten(event.get("tool_response")))
+    if verdict is None:
+        # 예: 빈 계획 승인("User has approved exiting plan mode.")에는 마커가 없다.
+        io.log("plan-record: 승인 마커 없음 — 레코드를 만들지 않는다 (feature=%s)" % feature, root)
+        return 0
+
+    try:
+        md = plan.read_plan(root, feature)
+    except plan.PlanError as exc:
+        io.log("plan-record: %s" % exc, root)
+        return 0
+
+    claimed = _claim_ticket(plan, io, root, session_id)
+    if claimed is not None:
+        part, ticket = claimed
+        body = plan.parse_parts(md).get(part)
+        if body is None:
+            io.log("plan-record: plan.md 에 Part %d 본문이 없다 — 기록하지 않는다" % part, root)
+        else:
+            record = {
+                "schema": 2, "part": part, "feature": feature, "verdict": verdict,
+                "backend": _backend(project, io, root, session_id),
+                "recorded_by": RECORDED_BY, "session_id": session_id, "at": io.now_iso(),
+                "content": body,
+                "content_sha256": plan.sha256_normalized(body),
+                "plan_sha256": plan.sha256_normalized(md),
+                # 감사용: 다이얼로그에서 승인된 텍스트의 해시. 게이트는 이것을 읽지 않는다.
+                "approved_text_sha256": plan.sha256_normalized(approved_text) if approved_text else None,
+                "edited_by_user": edited,
+                "rounds": int(ticket.get("round") or 1),
+                "annotations_open": 0, "bypass_reason": None,
+            }
+            path = plan.review_path(root, feature, part)
+            io.write_json(path, record)
+            io.append_event(project.hook_events_path(root, os.environ.get("SDD_RUN_ID")), {
+                "type": "review", "part": str(part), "feature": feature, "session_id": session_id,
+                "status": "approved" if verdict == "approved" else verdict,
+                "record": os.path.relpath(path, root),
+                "approved_sha256": record["content_sha256"],
+                "current_sha256": record["content_sha256"],
+                "at": record["at"], "rounds": record["rounds"],
+            })
+            io.log("plan-record: part=%d verdict=%s edited=%s 기록" % (part, verdict, edited), root)
+
+    if verdict != "approved":
+        return 0
+
+    statuses = plan.part_status(root, feature, md)
+    if plan.all_approved(statuses):
+        # 4파트 전부 approved + 해시 일치 → phase 전이 이벤트. 적용(과 합법성 검사)은 러너가 한다.
+        io.append_event(project.hook_events_path(root, os.environ.get("SDD_RUN_ID")), {
+            "type": "phase", "to": "planned", "by": RECORDED_BY, "at": io.now_iso(),
+            "feature": feature, "session_id": session_id,
+        })
+        io.log("plan-record: 4파트 전부 approved → phase:planned 이벤트 append (feature=%s)"
+               % feature, root)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except SystemExit:
+        raise
+    except BaseException as _exc:  # noqa: BLE001 — 기록 실패가 세션을 죽이면 안 된다
+        try:
+            sys.stderr.write("sdd plan-record internal error: %s\n" % _exc)
+        except BaseException:
+            pass
+    sys.exit(0)

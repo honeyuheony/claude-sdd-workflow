@@ -1,0 +1,517 @@
+"""러너 CLI(`sdd`) + `lib/runner.py` 계약 테스트.
+
+고정하는 것:
+- 인자 파서: 불리언 플래그가 뒤 토큰을 삼키지 않는다(`--from-plan "cond"` 회귀).
+- watch 폴링 프로토콜의 exit code 3종(0 진행 중 / 10 완료 / 20 실패)과 **crash 감지**.
+- 출력은 JSON 1개. 루트 미해석은 exit 3.
+- D-43 업데이트 판정: 사용자 수정본은 덮어쓰지 않는다.
+- doctor 합성 자기시험이 실제로 write-guard 를 때려 deny 를 받아온다
+  (검사 본체는 `lib/doctor.py` 이고 러너는 `cmd_doctor`/`cmd_update` 만 재노출한다).
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import unittest
+from importlib.machinery import SourceFileLoader
+
+from tests.conftest import (HOOKS_DIR, SddTestCase, dead_pid, isolated_env,  # noqa: E402
+                            make_project)
+
+from lib import doctor, project, runner, state  # noqa: E402
+
+CLI_PATH = os.path.join(HOOKS_DIR, "sdd")
+
+
+def load_cli():
+    loader = SourceFileLoader("sdd_cli_under_test", CLI_PATH)
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+class TestArgParser(unittest.TestCase):
+    def setUp(self) -> None:
+        self.cli = load_cli()
+
+    def test_bool_flag_does_not_swallow_next_token(self) -> None:
+        """`--from-plan "cond"` 에서 조건이 플래그 값으로 먹히면 조건이 통째로 사라진다."""
+        args, positional, _rest = self.cli.parse(["--from-plan", "python3 -c 'x'"])
+        self.assertIs(True, args["from-plan"])
+        self.assertEqual(["python3 -c 'x'"], positional)
+
+    def test_value_flag_and_equals_form(self) -> None:
+        args, _pos, _rest = self.cli.parse(["--feature", "001-a", "--ceiling=3"])
+        self.assertEqual("001-a", args["feature"])
+        self.assertEqual("3", args["ceiling"])
+
+    def test_double_dash_passthrough_keeps_tokens(self) -> None:
+        _args, _pos, rest = self.cli.parse(["run", "--", "python3", "-c", "print(1)"])
+        self.assertEqual(["python3", "-c", "print(1)"], rest)
+
+    def test_skip_takes_tid_or_stands_alone(self) -> None:
+        args, _pos, _rest = self.cli.parse(["--skip", "T002", "--reason", "왜"])
+        self.assertEqual("T002", args["skip"])
+        args2, pos2, _r = self.cli.parse(["T002", "--skip", "--reason", "왜"])
+        self.assertIs(True, args2["skip"])
+        self.assertEqual(["T002"], pos2)
+
+    def test_every_manifest_subcommand_is_dispatchable(self) -> None:
+        expected = {"init", "plan-compile", "review", "research", "critique", "build", "watch",
+                    "verify", "close", "fix-compile", "status", "doctor", "goal", "task",
+                    "testlease", "abort", "telemetry"}
+        self.assertEqual(expected, set(self.cli.COMMANDS))
+        for name, (handler, _detach) in self.cli.COMMANDS.items():
+            target = "detect" if name == "init" else handler
+            self.assertTrue(hasattr(runner, "cmd_%s" % target),
+                            "runner.cmd_%s 가 없다 (%s)" % (target, name))
+        # doctor 는 `lib/doctor.py` 로 떼어냈다. 디스패처는 `getattr(runner, "cmd_doctor")`
+        # 로 찾으므로 재노출이 끊기면 `sdd doctor` 가 통째로 사라진다.
+        self.assertIs(doctor.cmd_doctor, runner.cmd_doctor)
+        self.assertIs(doctor.cmd_update, runner.cmd_update)
+
+
+class TestSpawnArgvIsUnambiguous(unittest.TestCase):
+    """`--add-dir` 는 가변 인자다(claude 2.1.222 실측). 두 토큰으로 쓰면 프롬프트를 삼킨다.
+
+    실측: `claude -p --add-dir <dir> "1+1은?"` → 빈 stdout + exit 1
+          `Error: Input must be provided either through stdin or as a prompt argument`
+          `claude -p --add-dir=<dir> "1+1은?"` → 정상 응답.
+    이 회귀가 돌아오면 풀 빌드의 모든 구현자 자식이 즉사한다(증거 디렉토리는 항상 슬롯 밖이다).
+    """
+
+    def test_add_dir_cannot_swallow_the_prompt(self) -> None:
+        from lib import spawn
+        argv = spawn.build_argv("implementer", "프롬프트", add_dirs=["/abs/evidence"])
+        self.assertEqual("프롬프트", argv[-1])
+        self.assertNotIn("--add-dir", argv, "두 토큰 형태는 뒤 위치 인자를 삼킨다")
+        self.assertIn("--add-dir=/abs/evidence", argv)
+
+
+class TestNoBytecodeInTheTrackedTree(SddTestCase):
+    """훅과 러너가 추적 트리 안에 `__pycache__` 를 만들면 안 된다.
+
+    실측: 훅은 자식의 워크트리 슬롯 안에서 실행되므로 기본 동작이면 슬롯에
+    `.claude/hooks/sdd/**/__pycache__/*.pyc` 가 생긴다. 통합 단계의 관측 write-set 검사가
+    그것을 "선언되지 않은 경로" 로 잡아 **T001·T002 둘 다 lease-violation 으로 실패**했다.
+    캐시를 끄는 것이 아니라 `PYTHONPYCACHEPREFIX` 로 자리를 옮긴다.
+    """
+
+    def _tree(self) -> str:
+        dest = os.path.join(self.tmpdir, "hooks")
+        shutil.copytree(HOOKS_DIR, dest,
+                        ignore=shutil.ignore_patterns("__pycache__", "tests", ".pytest_cache"))
+        return dest
+
+    def _pyc(self, tree: str) -> list:
+        return [os.path.join(base, name)
+                for base, _dirs, files in os.walk(tree)
+                for name in files if name.endswith(".pyc")]
+
+    def test_dispatcher_leaves_no_pyc_behind(self) -> None:
+        tree = self._tree()
+        dispatcher = os.path.join(tree, "sdd-hook.sh")
+        if not os.path.isfile(dispatcher) or not shutil.which("bash"):
+            self.skipTest("sdd-hook.sh / bash 가 없다")
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONPYCACHEPREFIX"}
+        proc = subprocess.run(["bash", dispatcher, "write-guard"], input="{}",
+                              capture_output=True, text=True, env=env)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self._pyc(tree), [], "추적 트리 안에 .pyc 가 생겼다")
+
+    def test_cli_leaves_no_pyc_behind(self) -> None:
+        tree = self._tree()
+        cli = os.path.join(tree, "sdd")
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONPYCACHEPREFIX"}
+        env["SDD_PROJECT_DIR"] = self.project(git_init=False)
+        subprocess.run([sys.executable, cli, "status"], capture_output=True, text=True, env=env)
+        self.assertEqual(self._pyc(tree), [], "추적 트리 안에 .pyc 가 생겼다")
+
+
+class TestStrayChildrenAreKillable(SddTestCase):
+    """자식은 `start_new_session=True` 로 뜨므로 러너 pid 를 죽여도 살아남는다.
+
+    실측: `sdd build --abort` 가 `killed:[<runner>,<runner>]` 를 내고 exit 한 뒤에도
+    `claude -p --agent sdd-implementer` 자식 2개가 리스 없이 12초 넘게 계속 돌았다.
+    pid 파일이 그 자식을 다시 찾을 유일한 단서다.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        from lib import spawn
+
+        self.spawn = spawn
+        self.root = self.project(git_init=False)
+        self.dir = spawn.pidfile_dir(self.root, "r_test")
+        os.makedirs(self.dir, exist_ok=True)
+
+    def _pidfile(self, key: str, pid: int) -> str:
+        path = os.path.join(self.dir, "%s%s" % (key, self.spawn.PID_SUFFIX))
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({"pid": pid, "key": key, "agent": "implementer"}, handle)
+        return path
+
+    def test_agent_records_a_pidfile_and_reap_clears_it(self) -> None:
+        proc = self.spawn.agent(type="implementer", cwd=self.root, prompt="x",
+                                project_root=self.root, run_id="r_test", key="T001",
+                                cli=sys.executable)   # 인터프리터를 CLI 자리에 둔다(즉시 종료)
+        path = proc.meta.get("pidfile")
+        self.assertTrue(path and os.path.isfile(path), "자식 pid 파일이 없다")
+        proc.popen.wait()
+        self.spawn.reap(proc, proc.popen.returncode or 0)
+        self.assertFalse(os.path.exists(path), "끝난 자식의 pid 파일은 잔재다")
+
+    def test_kill_stray_reaps_a_live_child_process_group(self) -> None:
+        child = subprocess.Popen([sys.executable, "-c",
+                                  "import time;time.sleep(120)  # --agent sdd-implementer"],
+                                 start_new_session=True)
+        self.addCleanup(lambda: child.poll() is None and child.kill())
+        self._pidfile("T001", child.pid)
+        out = self.spawn.kill_stray(self.root, "r_test")
+        self.assertEqual([item["action"] for item in out], ["sigterm"])
+        # kill_stray 는 /proc 로 소멸을 확인한다. Popen 쪽 좀비 수확은 여기서 한다 —
+        # poll() 만 보면 아직 wait 되지 않은 좀비를 "살아 있다" 로 오독한다.
+        self.assertIsNotNone(child.wait(timeout=5), "자식이 살아남았다")
+
+    def test_pid_reuse_does_not_kill_an_unrelated_process(self) -> None:
+        other = subprocess.Popen([sys.executable, "-c", "import time;time.sleep(30)"],
+                                 start_new_session=True)
+        self.addCleanup(other.kill)
+        self._pidfile("T002", other.pid)
+        out = self.spawn.kill_stray(self.root, "r_test")
+        self.assertEqual([item["action"] for item in out], ["skipped-fingerprint-mismatch"])
+        self.assertIsNone(other.poll(), "지문이 다른 프로세스를 죽였다")
+
+    def test_dead_pid_is_reported_not_silently_dropped(self) -> None:
+        self._pidfile("T003", dead_pid())
+        self.assertEqual([item["action"] for item in self.spawn.kill_stray(self.root, "r_test")],
+                         ["already-gone"])
+
+    def test_missing_dir_is_empty_not_an_exception(self) -> None:
+        self.assertEqual(self.spawn.kill_stray(self.root, "r_absent"), [])
+
+
+class TestCtx(SddTestCase):
+    def ctx(self, root: str, **args) -> runner.Ctx:
+        return runner.Ctx(root, args, [], [])
+
+    def test_feature_from_single_candidate(self) -> None:
+        root = self.project()
+        os.makedirs(os.path.join(root, ".sdd", "features", "001-only"))
+        self.assertEqual("001-only", self.ctx(root).feature())
+
+    def test_ambiguous_feature_is_an_error_not_a_guess(self) -> None:
+        root = self.project()
+        for name in ("001-a", "002-b"):
+            os.makedirs(os.path.join(root, ".sdd", "features", name))
+        with self.assertRaises(runner.RunnerError) as caught:
+            self.ctx(root).feature()
+        self.assertEqual(2, caught.exception.exit_code)
+
+    def test_explicit_feature_wins(self) -> None:
+        root = self.project()
+        os.makedirs(os.path.join(root, ".sdd", "features", "001-only"))
+        self.assertEqual("009-x", self.ctx(root, feature="009-x").feature())
+
+    def test_degradation_is_recorded_not_swallowed(self) -> None:
+        root = self.project()
+        ctx = self.ctx(root)
+        ctx.degrade("kind", "메시지", extra=1)
+        self.assertEqual(["kind"], [d["kind"] for d in ctx.degradations])
+        self.assertEqual({"extra": 1}, ctx.degradations[0]["detail"])
+
+
+class TestWatchProtocol(SddTestCase):
+    def ctx(self, root: str, run_id: str) -> runner.Ctx:
+        return runner.Ctx(root, {"run": run_id, "timeout": "0", "poll": "0.01"}, [], [])
+
+    def test_missing_progress_is_failure(self) -> None:
+        root = self.project()
+        payload, code = runner.cmd_watch(self.ctx(root, "nope"))
+        self.assertEqual(runner.WATCH_FAILED, code)
+        self.assertFalse(payload["ok"])
+
+    def test_done_report_returns_10(self) -> None:
+        root = self.project()
+        runner._write_progress(root, "r1", {"state": "done", "pid": os.getpid()})
+        with open(runner.report_path(root, "r1"), "w", encoding="utf-8") as handle:
+            json.dump({"ok": True, "x": 1}, handle)
+        payload, code = runner.cmd_watch(self.ctx(root, "r1"))
+        self.assertEqual(runner.WATCH_DONE, code)
+        self.assertEqual({"ok": True, "x": 1}, payload["report"])
+
+    def test_done_but_report_not_ok_returns_20(self) -> None:
+        """완료 신호만으로 성공이라고 접지 않는다 — 리포트의 ok 가 판정이다."""
+        root = self.project()
+        runner._write_progress(root, "r2", {"state": "done", "pid": os.getpid()})
+        with open(runner.report_path(root, "r2"), "w", encoding="utf-8") as handle:
+            json.dump({"ok": False}, handle)
+        _payload, code = runner.cmd_watch(self.ctx(root, "r2"))
+        self.assertEqual(runner.WATCH_FAILED, code)
+
+    def test_running_with_live_pid_returns_0(self) -> None:
+        root = self.project()
+        runner._write_progress(root, "r3", {"state": "running", "pid": os.getpid()})
+        payload, code = runner.cmd_watch(self.ctx(root, "r3"))
+        self.assertEqual(runner.WATCH_RUNNING, code)
+        self.assertEqual("running", payload["state"])
+        self.assertIn("sdd watch --run r3", payload["next"])
+
+    def test_dead_pid_without_completion_is_failure(self) -> None:
+        """자식이 완료 신호 없이 사라지면 실패다. 침묵 성공 금지."""
+        root = self.project()
+        proc = subprocess.Popen([sys.executable, "-c", "pass"])
+        proc.wait()
+        runner._write_progress(root, "r4", {"state": "running", "pid": proc.pid})
+        payload, code = runner.cmd_watch(self.ctx(root, "r4"))
+        self.assertEqual(runner.WATCH_FAILED, code)
+        self.assertEqual("crashed", payload["state"])
+
+    def test_watch_requires_run_id(self) -> None:
+        root = self.project()
+        with self.assertRaises(runner.RunnerError):
+            runner.cmd_watch(runner.Ctx(root, {}, [], []))
+
+
+class TestPlanCompileMerge(unittest.TestCase):
+    def test_recompile_preserves_execution_history(self) -> None:
+        old = [{"tid": "T001", "status": "done", "attempts": 2, "merged_sha": "abc"}]
+        new = [{"tid": "T001", "title": "새 제목", "writes": ["src/**"]},
+               {"tid": "T002", "title": "신규"}]
+        merged = runner._merge_tasks(old, new)
+        self.assertEqual("done", merged[0]["status"])
+        self.assertEqual(2, merged[0]["attempts"])
+        self.assertEqual("새 제목", merged[0]["title"])       # plan 이 진실
+        self.assertEqual("pending", merged[1]["status"])
+
+    def test_acs_default_to_unverified(self) -> None:
+        merged = runner._merge_acs([], [{"id": "AC-01"}])
+        self.assertEqual("UNVERIFIED", merged[0]["status"])
+
+
+class TestUpdateRules(SddTestCase):
+    """D-43: `current_sha != deployed_sha` 는 사용자 수정본 — 절대 덮어쓰지 않는다."""
+
+    def _install(self) -> str:
+        root = self.project()
+        rel = ".claude/hooks/sdd/lib/io.py"
+        dest = os.path.join(root, rel)
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        shutil.copyfile(os.path.join(HOOKS_DIR, "lib", "io.py"), dest)
+        sha = doctor._sha256(dest)
+        with open(os.path.join(root, ".sdd", "manifest.json"), "w", encoding="utf-8") as handle:
+            json.dump({"schema": 2, "files": [{"path": rel, "template_sha": sha,
+                                               "deployed_sha": sha, "mode": "644",
+                                               "zone": "managed"}],
+                       "user_zones": ["CLAUDE.md"]}, handle)
+        return root
+
+    def test_clean_file_is_not_reported_as_modified(self) -> None:
+        root = self._install()
+        info = doctor._manifest_drift(runner.Ctx(root, {}, [], []))
+        self.assertTrue(info["ok"])
+        self.assertEqual([], info["modified"])
+
+    def test_user_edit_is_detected(self) -> None:
+        root = self._install()
+        with open(os.path.join(root, ".claude/hooks/sdd/lib/io.py"), "a",
+                  encoding="utf-8") as handle:
+            handle.write("\n# 사용자 수정\n")
+        info = doctor._manifest_drift(runner.Ctx(root, {}, [], []))
+        self.assertEqual([".claude/hooks/sdd/lib/io.py"], info["modified"])
+
+    def test_update_without_source_refuses_instead_of_no_op(self) -> None:
+        root = self._install()
+        with isolated_env(SDD_TEMPLATE_DIR=None):
+            out = doctor.cmd_update(runner.Ctx(root, {}, [], []))
+        self.assertFalse(out["ok"])
+        self.assertIn("템플릿 소스", out["error"])
+
+    def test_modified_file_gets_sidecar_and_survives(self) -> None:
+        root = self._install()
+        rel = ".claude/hooks/sdd/lib/io.py"
+        dest = os.path.join(root, rel)
+        with open(dest, "a", encoding="utf-8") as handle:
+            handle.write("\n# 사용자 수정\n")
+        src = os.path.join(self.tmpdir, "src", "template")
+        os.makedirs(os.path.dirname(os.path.join(src, rel)), exist_ok=True)
+        shutil.copyfile(os.path.join(HOOKS_DIR, "lib", "io.py"), os.path.join(src, rel))
+        out = doctor.cmd_update(runner.Ctx(root, {"from": os.path.dirname(src)}, [], []))
+        self.assertTrue(out["ok"])
+        self.assertEqual([rel], out["sidecars"])
+        self.assertTrue(os.path.isfile(dest + ".sdd-new"))
+        with open(dest, encoding="utf-8") as handle:
+            self.assertIn("# 사용자 수정", handle.read())
+
+
+class TestDoctorSelfTest(SddTestCase):
+    """합성 자기시험은 진짜로 훅을 때린다 — 통과 여부를 훅의 stdout 으로만 판정한다."""
+
+    def _installed(self) -> str:
+        root = make_project(self.tmpdir, "installed")
+        dest = os.path.join(root, ".claude", "hooks", "sdd")
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        shutil.copytree(HOOKS_DIR, dest,
+                        ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache", "tests"))
+        os.chmod(os.path.join(dest, "sdd-hook.sh"), 0o755)
+        return root
+
+    @unittest.skipUnless(shutil.which("bash"), "bash 없음")
+    def test_write_guard_denies_harness_self_modification(self) -> None:
+        root = self._installed()
+        result = doctor._self_test(runner.Ctx(root, {}, [], []))
+        self.assertTrue(result["ok"], result)
+        self.assertEqual("deny", result["decision"])
+        self.assertEqual(0, result["exit"])
+
+    def test_missing_dispatcher_is_a_failure(self) -> None:
+        root = self.project()
+        result = doctor._self_test(runner.Ctx(root, {}, [], []))
+        self.assertFalse(result["ok"])
+
+
+class TestDoctorNativeReview(SddTestCase):
+    """네이티브 리뷰 커맨드 검사는 **정보성**이다 — 없다고 게이트를 닫지 않는다."""
+
+    def test_level_is_never_warn_or_fail(self) -> None:
+        root = self.project()
+        checks = doctor.cmd_doctor(runner.Ctx(root, {}, [], []))["checks"]
+        found = [c for c in checks if c["id"] == "native-review"]
+        self.assertEqual(1, len(found), "native-review 검사가 없다")
+        self.assertIn(found[0]["level"], ("ok", "info"))
+        self.assertEqual(["code-review", "security-review"], found[0]["detail"]["commands"])
+
+    def test_project_command_override_is_detected(self) -> None:
+        root = self.project()
+        cmds = os.path.join(root, ".claude", "commands")
+        os.makedirs(cmds, exist_ok=True)
+        for name in doctor.NATIVE_REVIEW_COMMANDS:
+            with open(os.path.join(cmds, "%s.md" % name), "w", encoding="utf-8") as handle:
+                handle.write("---\ndescription: x\n---\n")
+        info = doctor._native_reviews(runner.Ctx(root, {}, [], []))
+        self.assertTrue(info["ok"])
+        self.assertEqual(sorted(doctor.NATIVE_REVIEW_COMMANDS), sorted(info["overrides"]))
+
+    def test_info_is_counted_separately_from_ok(self) -> None:
+        """info 를 ok 로 세면 '확인했다'는 거짓 주장이 된다."""
+        out = doctor.cmd_doctor(runner.Ctx(self.project(), {}, [], []))
+        summary = out["summary"]
+        self.assertEqual(len(out["checks"]),
+                         summary["ok"] + summary["warn"] + summary["fail"] + summary["info"])
+        self.assertEqual(summary["info"], len(out["infos"]))
+
+
+class TestCliProcess(SddTestCase):
+    """실제 프로세스로 돌려 출력 계약(JSON 1개)과 exit code 를 확인한다."""
+
+    def run_cli(self, root, *argv, **env):
+        environ = dict(os.environ)
+        environ.pop("SDD_PROJECT_DIR", None)
+        environ["SDD_AUTONOMY"] = env.pop("SDD_AUTONOMY", "assist")
+        environ.update({k: v for k, v in env.items() if v is not None})
+        return subprocess.run([sys.executable, CLI_PATH] + list(argv), cwd=root, env=environ,
+                              capture_output=True, text=True, timeout=120)
+
+    def test_status_emits_exactly_one_json_object(self) -> None:
+        root = self.project()
+        proc = self.run_cli(root, "status")
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
+        self.assertEqual(1, len(lines), proc.stdout)
+        payload = json.loads(lines[0])
+        self.assertTrue(payload["ok"])
+        self.assertEqual(os.path.realpath(root), payload["root"])
+
+    def test_unresolvable_root_exits_3_with_json(self) -> None:
+        proc = self.run_cli(self.tmpdir, "status")
+        self.assertEqual(3, proc.returncode)
+        self.assertFalse(json.loads(proc.stdout)["ok"])
+
+    def test_unknown_subcommand_exits_2(self) -> None:
+        root = self.project()
+        proc = self.run_cli(root, "frobnicate")
+        self.assertEqual(2, proc.returncode)
+        self.assertIn("frobnicate", json.loads(proc.stdout)["error"])
+
+    def test_status_line_is_the_documented_non_json_output(self) -> None:
+        root = self.project()
+        proc = self.run_cli(root, "status", "--line")
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertIn("│", proc.stdout)
+        with self.assertRaises(ValueError):
+            json.loads(proc.stdout)
+
+    def test_goal_refuses_to_arm_in_assist_grade(self) -> None:
+        root = self.project()
+        os.makedirs(os.path.join(root, ".sdd", "features", "001-a"))
+        proc = self.run_cli(root, "goal", "--feature", "001-a", "true")
+        self.assertEqual(1, proc.returncode)
+        self.assertIn("SDD_AUTONOMY", json.loads(proc.stdout)["error"])
+        self.assertFalse(os.path.exists(os.path.join(root, ".sdd", "run", "goal.json")))
+
+    def test_state_json_writer_is_the_runner(self) -> None:
+        """plan-compile 이 state 를 만든다 = 러너가 유일한 writer (D-07)."""
+        root = self.project()
+        feature = "001-x"
+        spec = os.path.join(root, "specs", feature)
+        os.makedirs(spec, exist_ok=True)
+        shutil.copyfile(os.path.join(os.path.dirname(__file__), "..", "testdata", "globs.json"),
+                        os.path.join(spec, "unused.json"))
+        with open(os.path.join(spec, "plan.md"), "w", encoding="utf-8") as handle:
+            handle.write(_MINIMAL_PLAN)
+        proc = self.run_cli(root, "plan-compile", "--feature", feature)
+        payload = json.loads(proc.stdout)
+        self.assertTrue(payload["ok"], payload.get("errors"))
+        st = state.load(root, feature)
+        self.assertEqual("runner:plan-compile", st["updated_by"])
+        self.assertEqual(["T001"], [t["tid"] for t in st["tasks"]])
+        self.assertEqual("pending", st["tasks"][0]["status"])
+
+
+_MINIMAL_PLAN = """---
+feature: 001-x
+title: 최소 계획
+---
+
+# X
+
+## Part 1: Context & Requirements
+
+### Acceptance Criteria
+
+#### AC-01: 동작한다
+- **WHEN** 돌리면
+- **THE SYSTEM SHALL** 통과한다
+- `verify:` python3 -c "print(1)"
+- `expect_exit:` 0
+- `class:` functionality
+- `must_pass:` true
+
+## Part 2: Technical Design
+
+| 파일 | 변경 유형 | 설명 |
+|---|---|---|
+| src/x.py | Modify | . |
+
+## Part 3: Tasks
+
+### Phase 1: 하나
+- [ ] [T001] 무언가 한다
+  - writes: src/x.py
+  - verify: python3 -c "print(1)"
+  - ac: AC-01
+  - isolation: L1
+
+## Part 4: Risks & Verification
+- 없음
+"""
+
+
+if __name__ == "__main__":
+    unittest.main()

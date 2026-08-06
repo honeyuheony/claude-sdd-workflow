@@ -1,0 +1,493 @@
+"""`sdd doctor` / `sdd doctor --update` 구현 (매니페스트 §7 doctor.md, D-43/D-45/D-46/D-47).
+
+`lib/runner.py` 에서 떼어낸 절단면이다. 러너의 나머지는 '상태를 읽고 lib 를 엮는' 조립층인데
+doctor 는 **설치 자체를 검사하는** 코드라 의존 방향이 다르다(설정·훅 배선·파일 mode·매니페스트
+드리프트·바이너리 존재). 러너는 `cmd_doctor`/`cmd_update` 두 이름만 다시 내보내고
+(`sdd` 디스패처가 `getattr(runner, "cmd_doctor")` 로 찾는다) 검사 헬퍼는 전부 여기 있다.
+
+계약은 러너와 같다.
+- `cmd_*` 는 `(ctx) -> dict` 이고 반환 dict 가 그대로 JSON 1개로 stdout 에 나간다.
+- 검사 레벨은 `ok | warn | fail` 3종이고 **fail 이 하나라도 있으면 `ok:false`** 다.
+- 침묵 no-op 금지: `--update` 는 템플릿 소스를 모르면 성공을 가장하지 않고 `ok:false` 를 낸다.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
+
+from lib import io, leases, project, schedule
+
+if TYPE_CHECKING:  # 순환 import 방지 — 런타임에는 Ctx 를 duck-typing 으로만 쓴다
+    from lib.runner import Ctx
+
+# D-46 / D-47 예산 (tests/test_template_tree.py 와 같은 수치를 쓴다)
+CLAUDE_MD_MAX, SKILL_MAX, CMD_MAX, AGENT_MAX = 4_000, 2_000, 1_500, 700
+SESSION_START_BUDGET, ALWAYS_LOADED_MAX, ADOPTION_COST_MAX = 2_000, 10_500, 400
+
+EXPECTED_HOOKS = {"PreToolUse": 3, "PostToolUse": 1, "Stop": 1, "StopFailure": 1,
+                  "SessionStart": 1, "SessionEnd": 1, "PreCompact": 1}
+HOOK_CMD_PREFIX = "$CLAUDE_PROJECT_DIR/.claude/hooks/sdd/sdd-hook.sh "
+GITIGNORE_BEGIN, GITIGNORE_END = "# >>> sdd v2 >>>", "# <<< sdd v2 <<<"
+
+# 합성 자기시험: §6.3 무조건 deny 대상이므로 무장 여부와 무관하게 반드시 deny 여야 한다.
+SELFTEST_REL = ".claude/settings.json"
+
+# 네이티브 리뷰 커맨드. 하네스는 자체 SAST 룰셋을 만들지 않고 이것을 쓴다.
+# 부재는 **정보**다 — 게이트를 열지도 닫지도 않으므로 warn/fail 로 올리지 않는다.
+NATIVE_REVIEW_COMMANDS = ("code-review", "security-review")
+
+
+# ── 검사 헬퍼 ───────────────────────────────────────────────────────────────
+def _check(checks: List[Dict[str, Any]], ident: str, level: str, message: str,
+           **detail: Any) -> None:
+    checks.append({"id": ident, "level": level, "message": message, "detail": detail})
+
+
+def _frontmatter(path: str) -> Dict[str, str]:
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            text = handle.read()
+    except OSError:
+        return {}
+    if not text.startswith("---\n"):
+        return {}
+    end = text.find("\n---", 3)
+    if end < 0:
+        return {}
+    out: Dict[str, str] = {}
+    key = None
+    for raw in text[4:end].splitlines():
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        if raw[:1] in (" ", "\t") and key:
+            out[key] += " " + raw.strip()
+            continue
+        if ":" not in raw:
+            continue
+        key, _, value = raw.partition(":")
+        key, value = key.strip(), value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        out[key] = value
+    return out
+
+
+def _desc_bytes(root: str, subdir: str, pattern: str) -> int:
+    base = os.path.join(root, subdir)
+    total = 0
+    for dirpath, _dirnames, filenames in os.walk(base):
+        for name in filenames:
+            if pattern == "SKILL.md" and name != "SKILL.md":
+                continue
+            if pattern == "*.md" and not name.endswith(".md"):
+                continue
+            total += len(_frontmatter(os.path.join(dirpath, name)).get(
+                "description", "").encode("utf-8"))
+    return total
+
+
+def _sha256(path: str) -> Optional[str]:
+    try:
+        with open(path, "rb") as handle:
+            return hashlib.sha256(handle.read()).hexdigest()
+    except OSError:
+        return None
+
+
+def _self_test(ctx: "Ctx") -> Dict[str, Any]:
+    """합성 자기시험 — 정해진 payload 를 stdin 으로 먹여 deny JSON 이 stdout 에 나오는지."""
+    dispatcher = os.path.join(ctx.root, ".claude", "hooks", "sdd", "sdd-hook.sh")
+    payload = {"hook_event_name": "PreToolUse", "tool_name": "Write",
+               "session_id": "sdd-doctor-selftest", "cwd": ctx.root,
+               "tool_input": {"file_path": os.path.join(ctx.root, SELFTEST_REL),
+                              "content": "doctor self-test"}}
+    if not os.path.isfile(dispatcher):
+        return {"ok": False, "reason": "디스패처가 없다: %s" % dispatcher}
+    env = dict(os.environ, SDD_PROJECT_DIR=ctx.root, SDD_AUTONOMY="auto")
+    env.pop("SDD_LEASE", None)
+    try:
+        proc = subprocess.run(["bash", dispatcher, "write-guard"], cwd=ctx.root, env=env,
+                              input=json.dumps(payload).encode("utf-8"),
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"ok": False, "reason": "자기시험을 실행하지 못했다: %s" % exc}
+    out = (proc.stdout or b"").decode("utf-8", "replace")
+    try:
+        decision = json.loads(out).get("hookSpecificOutput", {}).get("permissionDecision")
+    except ValueError:
+        decision = None
+    ok = proc.returncode == 0 and decision == "deny"
+    return {"ok": ok, "exit": proc.returncode, "decision": decision, "stdout": out[:600],
+            "stderr": (proc.stderr or b"").decode("utf-8", "replace")[-400:],
+            "target": SELFTEST_REL,
+            "reason": None if ok else "write-guard 가 deny JSON 을 stdout 으로 내지 않았다"}
+
+
+def _manifest_drift(ctx: "Ctx") -> Dict[str, Any]:
+    path = os.path.join(project.sdd_dir(ctx.root), "manifest.json")
+    doc = io.read_json(path, default=None)
+    if not isinstance(doc, dict) or not doc.get("files"):
+        return {"ok": False, "reason": "manifest.json 이 없거나 비어 있다 (install.sh 를 실행했나?)",
+                "modified": [], "missing": [], "path": project.rel(ctx.root, path)}
+    modified: List[str] = []
+    missing: List[str] = []
+    for entry in doc.get("files") or []:
+        rel = str(entry.get("path") or "")
+        if not rel:
+            continue
+        current = _sha256(os.path.join(ctx.root, rel))
+        if current is None:
+            missing.append(rel)
+        elif entry.get("deployed_sha") and current != entry.get("deployed_sha"):
+            modified.append(rel)
+    return {"ok": not missing, "modified": modified, "missing": missing,
+            "harness_version": doc.get("harness_version"),
+            "user_zones": doc.get("user_zones") or [], "count": len(doc.get("files") or []),
+            "path": project.rel(ctx.root, path)}
+
+
+def _gitignore_block(ctx: "Ctx", repair: bool) -> Dict[str, Any]:
+    path = os.path.join(ctx.root, ".gitignore")
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            body = handle.read()
+    except OSError:
+        body = ""
+    if GITIGNORE_BEGIN in body and GITIGNORE_END in body:
+        return {"ok": True}
+    if not repair:
+        return {"ok": False, "reason": ".gitignore 에 sdd 마커 블록이 없다 (`--repair` 로 삽입)"}
+    block = "\n".join([GITIGNORE_BEGIN, ".sdd/", GITIGNORE_END, ""])
+    io.atomic_write(path, (body.rstrip("\n") + "\n\n" if body.strip() else "") + block)
+    return {"ok": True, "repaired": True}
+
+
+def _compose_orphans(ctx: "Ctx") -> Dict[str, Any]:
+    if not shutil.which("docker"):
+        return {"ok": True, "skipped": "docker 없음", "orphans": []}
+    try:
+        proc = subprocess.run(["docker", "compose", "ls", "--format", "json"],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
+        rows = json.loads((proc.stdout or b"[]").decode("utf-8", "replace") or "[]")
+    except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
+        return {"ok": True, "skipped": "docker compose ls 실패: %s" % exc, "orphans": []}
+    orphans = [r.get("Name") for r in rows if str(r.get("Name") or "").startswith("sdd_")]
+    return {"ok": not orphans, "orphans": orphans}
+
+
+def _name_conflicts(ctx: "Ctx") -> List[str]:
+    out: List[str] = []
+    ours = os.path.realpath(os.path.join(ctx.root, ".claude", "hooks", "sdd", "sdd"))
+    found = shutil.which("sdd")
+    if found and os.path.realpath(found) != ours:
+        out.append("PATH 의 다른 `sdd` 실행파일: %s" % found)
+    for rel in (".claude/commands/sdd.md", ".claude/agents/sdd.md", ".claude/skills/sdd.md"):
+        if os.path.exists(os.path.join(ctx.root, rel)):
+            out.append("이름 충돌: %s" % rel)
+    return out
+
+
+def _native_reviews(ctx: "Ctx") -> Dict[str, Any]:
+    """네이티브 `/code-review`·`/security-review` 가용성 — **정보성 검사**.
+
+    두 커맨드는 `claude` CLI 내장이라 파일로 존재하지 않는 것이 정상이다. 그래서 여기서
+    확인할 수 있는 것은 두 가지뿐이다: (a) CLI 가 있는가, (b) 프로젝트/사용자 커맨드 디렉토리에
+    같은 이름의 파일이 있는가(오버라이드). 어느 쪽도 "이 버전에 그 커맨드가 실제로 있다"를
+    증명하지 못하므로 **없다고 판정하지 않고 `info` 로 보고한다**. 게이트는 저지 패널과
+    verify 배치가 잡고 있고, 리뷰 커맨드는 그 위의 사람용 절차다.
+    """
+    overrides: Dict[str, str] = {}
+    for base in (os.path.join(ctx.root, ".claude", "commands"),
+                 os.path.expanduser("~/.claude/commands")):
+        for name in NATIVE_REVIEW_COMMANDS:
+            path = os.path.join(base, "%s.md" % name)
+            if name not in overrides and os.path.isfile(path):
+                overrides[name] = path
+    cli = shutil.which("claude")
+    return {"ok": bool(cli) or len(overrides) == len(NATIVE_REVIEW_COMMANDS),
+            "cli": cli, "overrides": overrides,
+            "commands": list(NATIVE_REVIEW_COMMANDS),
+            "note": "내장 커맨드라 파일로는 확인되지 않는다 — 실제 가용성은 세션에서 "
+                    "`/code-review` 를 호출해 확인한다"}
+
+
+def _adoption_cost(ctx: "Ctx") -> Dict[str, Any]:
+    """D-47 채택 비용. **측정 대상은 타깃 레포다** — 그래서 부분 측정이 정상이다.
+
+    `install.sh` 는 하네스의 `README.md`·`docs/` 를 타깃에 벤더링하지 않는다. 따라서
+    설치된 레포에서 이 함수가 볼 수 있는 것은 커맨드 파일 수뿐이고 `quickstart` 는 0 이
+    나온다. 그것은 "읽을 것이 없다"는 뜻이 아니라 **"여기서는 잴 수 없다"**는 뜻이다.
+    두 숫자를 구분하지 않으면 예산이 스스로를 속인다 — `unmeasured` 가 그 구분이다.
+    Quickstart 전체를 포함한 값은 하네스 레포에서 `tests/test_template_tree.py` 가 잰다.
+    """
+    quick, depth = 0, None
+    readme = os.path.join(ctx.root, "README.md")
+    try:
+        with open(readme, "r", encoding="utf-8") as handle:
+            for line in handle.read().splitlines():
+                match = re.match(r"^(#+)\s", line)
+                if match and depth is not None and len(match.group(1)) <= depth:
+                    break
+                if depth is not None:
+                    quick += 1
+                elif match and re.search(r"quickstart|빠른\s*시작", line, re.I):
+                    depth = len(match.group(1))
+    except OSError:
+        pass
+    required = 0
+    docs = os.path.join(ctx.root, "docs")
+    for name in sorted(os.listdir(docs)) if os.path.isdir(docs) else []:
+        if not name.endswith(".md"):
+            continue
+        try:
+            with open(os.path.join(docs, name), "r", encoding="utf-8") as handle:
+                body = handle.read().splitlines()
+        except OSError:
+            continue
+        if any("sdd:required-reading" in ln for ln in body[:20]):
+            required += len(body)
+    cmds = os.path.join(ctx.root, ".claude", "commands", "sdd")
+    n_cmd = len([n for n in os.listdir(cmds) if n.endswith(".md")]) \
+        if os.path.isdir(cmds) else 0
+    unmeasured = []
+    if not quick:
+        unmeasured.append("README Quickstart (하네스 레포에만 있다)")
+    if not os.path.isdir(os.path.join(ctx.root, "docs")):
+        unmeasured.append("docs/ 필독 마커 (하네스 레포에만 있다)")
+    return {"lines": quick + required + n_cmd, "quickstart": quick, "docs": required,
+            "commands": n_cmd, "unmeasured": unmeasured}
+
+
+# ── doctor ──────────────────────────────────────────────────────────────────
+def cmd_doctor(ctx: "Ctx") -> Dict[str, Any]:
+    repair = ctx.flag("repair")
+    checks: List[Dict[str, Any]] = []
+
+    _check(checks, "python", "ok" if sys.version_info >= (3, 9) else "fail",
+           "python %d.%d" % sys.version_info[:2])
+    for tool, level in (("claude", "fail"), ("git", "fail"), ("gh", "warn"), ("docker", "warn")):
+        found = shutil.which(tool)
+        _check(checks, "bin:%s" % tool, "ok" if found else level,
+               "%s %s" % (tool, "있음" if found else "없음 — 관련 기능이 강등된다"), path=found)
+
+    settings = io.read_json(os.path.join(ctx.root, ".claude", "settings.json"), default=None)
+    if not isinstance(settings, dict):
+        _check(checks, "hooks", "fail", ".claude/settings.json 을 읽을 수 없다")
+    else:
+        got = {ev: sum(len(g.get("hooks") or []) for g in groups)
+               for ev, groups in (settings.get("hooks") or {}).items()}
+        bad = [h.get("command") for groups in (settings.get("hooks") or {}).values()
+               for g in groups for h in (g.get("hooks") or [])
+               if not str(h.get("command") or "").startswith(HOOK_CMD_PREFIX)]
+        _check(checks, "hooks", "ok" if got == EXPECTED_HOOKS and not bad else "fail",
+               "훅 배선 %s" % ("정상 9개" if got == EXPECTED_HOOKS else "불일치"),
+               expected=EXPECTED_HOOKS, got=got, bad_commands=bad)
+    for rel, absent in ((".claude/hooks/sdd/sdd-hook.sh", "fail"),
+                        (".claude/hooks/sdd/sdd", "fail"),
+                        # statusline 은 게이팅 경로가 아니다 — 없어도 강제는 계속 동작한다.
+                        (".claude/scripts/sdd-statusline.sh", "warn")):
+        path = os.path.join(ctx.root, rel)
+        if not os.path.exists(path):
+            _check(checks, "exec:%s" % rel, absent, "%s 가 없다" % rel)
+            continue
+        mode = stat.S_IMODE(os.stat(path).st_mode)
+        if mode & 0o111 != 0o111 and repair:
+            os.chmod(path, 0o755)
+            mode = 0o755
+        _check(checks, "exec:%s" % rel, "ok" if mode & 0o111 else "fail",
+               "%s mode %s" % (rel, oct(mode)))
+
+    self_test = _self_test(ctx)
+    _check(checks, "self-test", "ok" if self_test["ok"] else "fail",
+           "합성 자기시험: write-guard 가 %s" % ("deny 를 냈다" if self_test["ok"]
+                                             else "deny 를 내지 못했다"), **self_test)
+
+    try:
+        with open(os.path.join(ctx.root, "CLAUDE.md"), "rb") as handle:
+            n_claude = len(handle.read())
+    except OSError:
+        n_claude = 0
+    n_skill = _desc_bytes(ctx.root, ".claude/skills/sdd", "SKILL.md")
+    n_cmd = _desc_bytes(ctx.root, ".claude/commands/sdd", "*.md")
+    n_agent = _desc_bytes(ctx.root, ".claude/agents/sdd", "*.md")
+    total = n_claude + n_skill + n_cmd + n_agent + SESSION_START_BUDGET
+    _check(checks, "budget:always-loaded", "ok" if total <= ALWAYS_LOADED_MAX else "fail",
+           "항상 로딩 %d B / %d B" % (total, ALWAYS_LOADED_MAX),
+           claude_md=n_claude, skills=n_skill, commands=n_cmd, agents=n_agent,
+           caps={"CLAUDE.md": CLAUDE_MD_MAX, "skills": SKILL_MAX, "commands": CMD_MAX,
+                 "agents": AGENT_MAX})
+    cost = _adoption_cost(ctx)
+    _check(checks, "budget:adoption", "ok" if cost["lines"] <= ADOPTION_COST_MAX else "warn",
+           "채택 비용 %d줄 / %d줄%s" % (cost["lines"], ADOPTION_COST_MAX,
+                                    " — 부분 측정: %s 는 못 셌다" % ", ".join(cost["unmeasured"])
+                                    if cost["unmeasured"] else ""), **cost)
+
+    drift = _manifest_drift(ctx)
+    _check(checks, "manifest", "ok" if drift["ok"] and not drift["modified"] else
+           ("fail" if not drift["ok"] else "warn"),
+           "manifest: 수정 %d건 / 유실 %d건" % (len(drift["modified"]), len(drift["missing"])),
+           **drift)
+
+    backend = (ctx.cfg.get("review") or {}).get("backend")
+    # 탐지는 `lib/project.plannotator` 단일 함수다 — SessionStart 의 caps.json 과 같은 답을 낸다.
+    plannotator = project.plannotator(ctx.root)
+    _check(checks, "plannotator",
+           "warn" if (backend == "plannotator" and not plannotator) else "ok",
+           "review.backend=%s, plannotator %s" % (backend, "탐지됨" if plannotator else "없음"),
+           note="plannotator 백엔드는 프롬프트가 가능한 permission_mode 를 요구한다 — "
+                "bypassPermissions 자식 세션에서는 강등된다")
+
+    ignore = _gitignore_block(ctx, repair)
+    _check(checks, "gitignore", "ok" if ignore["ok"] else "fail",
+           ".gitignore 마커 블록%s" % (" (복구함)" if ignore.get("repaired") else ""), **ignore)
+
+    try:
+        armed = project.armed(ctx.root)
+    except project.EnforceUnreadable as exc:
+        armed, stale = None, None
+        _check(checks, "enforce", "fail", "enforce.json 을 읽을 수 없다: %s" % exc)
+    else:
+        stale = bool(armed and not project.pid_alive(armed.get("pid")))
+        if stale and repair:
+            schedule.disarm(ctx.root, str(armed.get("run_id") or ""))
+        _check(checks, "enforce", "warn" if stale else "ok",
+               "무장 %s%s" % ("있음" if armed else "없음",
+                             " — pid 부재(stale). 복구: `sdd build --abort`" if stale else ""),
+               armed=armed)
+
+    test_lease = io.read_json(project.test_lease_path(ctx.root), default=None)
+    tl_stale = bool(isinstance(test_lease, dict) and io.expired(test_lease.get("expires_at")))
+    if tl_stale and repair:
+        leases.testlease_release(ctx.root, str(test_lease.get("feature") or ""),
+                                 config=ctx.cfg, stale=True)
+    _check(checks, "test-lease", "warn" if tl_stale else "ok",
+           "test-lease %s" % ("stale (만료)" if tl_stale else "정상"), holder=test_lease)
+
+    compose = _compose_orphans(ctx)
+    _check(checks, "compose-orphans", "ok" if compose["ok"] else "warn",
+           "고아 sdd_* compose 스택 %d건" % len(compose.get("orphans") or []), **compose)
+
+    ceil = schedule.ceiling(ctx.root, ctx.cfg)
+    _check(checks, "ceiling", "warn" if ceil["clamped"] else "ok",
+           "nproc %s → CEILING %d (요청 %d, 구속 %s)"
+           % (os.cpu_count(), ceil["value"], ceil["requested"], ",".join(ceil["binding"])),
+           **ceil)
+
+    autonomy = project.autonomy()
+    ask = ((settings or {}).get("permissions") or {}).get("ask") or []
+    _check(checks, "unattended", "warn" if (autonomy == "auto" and ask) else "ok",
+           "SDD_AUTONOMY=%s, ask 규칙 %d건%s"
+           % (autonomy, len(ask),
+              " — 무인 등급에서 프롬프트를 유발할 수 있다" if (autonomy == "auto" and ask) else ""),
+           ask=ask)
+
+    reviews = _native_reviews(ctx)
+    _check(checks, "native-review", "ok" if reviews["ok"] else "info",
+           "네이티브 리뷰 커맨드(/%s): %s"
+           % (", /".join(NATIVE_REVIEW_COMMANDS),
+              "claude CLI 있음" if reviews["cli"] else "claude CLI 없음 — 사용할 수 없다"),
+           **reviews)
+
+    conflict = _name_conflicts(ctx)
+    _check(checks, "name-conflict", "warn" if conflict else "ok",
+           "`sdd` 이름 충돌 %d건" % len(conflict), conflicts=conflict)
+
+    out: Dict[str, Any] = {"ok": True, "root": ctx.root, "checks": checks,
+                           "degradations": ctx.degradations}
+    if ctx.flag("update"):
+        out["update"] = cmd_update(ctx, drift)
+        if not out["update"].get("ok"):
+            _check(checks, "update", "fail", str(out["update"].get("error") or "업데이트 실패"))
+    fails = [c for c in checks if c["level"] == "fail"]
+    warns = [c for c in checks if c["level"] == "warn"]
+    # `info` 는 ok 도 warn 도 아니다. ok 로 세면 "확인했다"는 거짓 주장이 되므로 따로 센다.
+    infos = [c for c in checks if c["level"] == "info"]
+    out["ok"] = not fails
+    out["summary"] = {"fail": len(fails), "warn": len(warns), "info": len(infos),
+                      "ok": len(checks) - len(fails) - len(warns) - len(infos)}
+    out["failures"] = [c["id"] for c in fails]
+    out["warnings"] = [c["id"] for c in warns]
+    out["infos"] = [c["id"] for c in infos]
+    return out
+
+
+# ── doctor --update (D-43) ─────────────────────────────────────────────────
+def cmd_update(ctx: "Ctx", drift: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """`current_sha == deployed_sha` 인 파일만 덮어쓴다. 사용자 수정본은 `.sdd-new` 병기."""
+    info = drift or _manifest_drift(ctx)
+    manifest_path = os.path.join(project.sdd_dir(ctx.root), "manifest.json")
+    doc = io.read_json(manifest_path, default=None)
+    if not isinstance(doc, dict):
+        return {"ok": False, "error": "manifest.json 이 없다 — install.sh 를 먼저 실행하라",
+                "classification": info}
+    src = ctx.opt("from") or os.environ.get("SDD_TEMPLATE_DIR")
+    if not src:
+        return {"ok": False,
+                "error": "템플릿 소스를 모른다 — `--from <하네스 레포>` 또는 $SDD_TEMPLATE_DIR 이 필요하다",
+                "classification": info,
+                "note": "수정본 판별은 이미 끝났다: modified=%d missing=%d"
+                        % (len(info.get("modified") or []), len(info.get("missing") or []))}
+    tpl = src if os.path.isdir(os.path.join(src, ".claude")) else os.path.join(src, "template")
+    if not os.path.isdir(tpl):
+        return {"ok": False, "error": "템플릿 트리를 찾을 수 없다: %s" % tpl,
+                "classification": info}
+    zones = [str(z) for z in (doc.get("user_zones") or [])]
+    updated: List[str] = []
+    sidecars: List[str] = []
+    removed: List[str] = []
+    kept: List[str] = []
+    for entry in doc.get("files") or []:
+        rel = str(entry.get("path") or "")
+        if not rel or entry.get("zone") == "user" or leases.match(rel, zones):
+            kept.append(rel)
+            continue
+        dest = os.path.join(ctx.root, rel)
+        current = _sha256(dest)
+        source = _find_template_file(tpl, rel)
+        mode = int(str(entry.get("mode") or "644"), 8)
+        if source is None:
+            if current is not None and current == entry.get("deployed_sha"):
+                try:
+                    os.unlink(dest)
+                    removed.append(rel)
+                except OSError:
+                    kept.append(rel)
+            else:
+                kept.append(rel)
+            continue
+        tsha = _sha256(source)
+        if current == tsha:
+            os.chmod(dest, mode)
+            entry["template_sha"] = entry["deployed_sha"] = tsha
+            continue
+        if current is not None and current != entry.get("deployed_sha"):
+            shutil.copyfile(source, dest + ".sdd-new")
+            os.chmod(dest + ".sdd-new", mode)
+            sidecars.append(rel)
+            entry["template_sha"] = tsha
+            continue
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        shutil.copyfile(source, dest)
+        os.chmod(dest, mode)
+        entry["template_sha"] = entry["deployed_sha"] = tsha
+        updated.append(rel)
+    doc["updated_at"] = io.now_iso()
+    io.write_json(manifest_path, doc)
+    return {"ok": True, "updated": updated, "sidecars": sidecars, "removed": removed,
+            "kept_user_zone": len(kept), "template": tpl, "classification": info,
+            "note": "사용자 수정본은 덮어쓰지 않고 `<path>.sdd-new` 로 병기했다"}
+
+
+def _find_template_file(tpl: str, rel: str) -> Optional[str]:
+    for candidate in (os.path.join(tpl, rel), os.path.join(tpl, rel + ".tmpl")):
+        if os.path.isfile(candidate):
+            return candidate
+    return None

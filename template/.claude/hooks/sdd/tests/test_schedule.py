@@ -1,0 +1,888 @@
+"""lib/schedule.py — DAG 스케줄러 + 직렬 통합.
+
+**자식 `claude -p` 는 이 파일에서 단 한 번도 뜨지 않는다.** spawn 은 전부 fake 로 갈아끼운다.
+반대로 git 은 진짜다 — 통합 경로(관측 write-set / merge / revert / 충돌)의 값어치는
+실제 git 이 무엇을 보고하는지에 전부 걸려 있어서 fake 로 대체하면 아무것도 증명하지 못한다.
+"""
+
+from __future__ import annotations
+
+import ast
+import os
+import subprocess
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import conftest  # noqa: E402
+from conftest import SddTestCase, git  # noqa: E402
+
+from lib import gitq, io, leases, project, schedule, state  # noqa: E402
+
+FEATURE = "007-demo"
+SCHEDULE_SRC = os.path.join(conftest.HOOKS_DIR, "lib", "schedule.py")
+
+
+def task(tid: str, **over):
+    base = {"tid": tid, "title": "%s 제목" % tid, "phase_label": "Phase 1",
+            "needs": [], "writes": ["src/%s/**" % tid.lower()], "verify": "",
+            "tdd": False, "isolation": "L1", "isolation_source": "declared", "ac": [],
+            "status": "pending", "attempts": 0, "escalated": False, "lease": None,
+            "slot": None, "task_branch": None, "result_ref": None, "merged_sha": None,
+            "skipped_reason": None, "adopted": False, "last_error": None}
+    base.update(over)
+    return base
+
+
+def mkstate(tasks, **over):
+    st = state.new_state(FEATURE, "demo", "데모")
+    st["tasks"] = list(tasks)
+    st["phase"] = "implementing"
+    st["integration_branch"] = "feat/%s" % FEATURE
+    st.update(over)
+    return st
+
+
+def tids(tasks):
+    return [t["tid"] for t in tasks]
+
+
+class FakeProc:
+    """spawn.Proc 흉내. failed/result/record 만 있으면 스케줄러는 만족한다."""
+
+    def __init__(self, key, result=None, failed=False, kind="ok", summary="ok"):
+        self.key = key
+        self.result = result
+        self.kind = kind
+        self.summary = summary
+        self._failed = failed
+
+    @property
+    def failed(self):
+        return self._failed
+
+    def record(self):
+        return {"key": self.key, "kind": self.kind, "failed": self._failed}
+
+
+class FakeSpawn:
+    """`claude` 를 절대 부르지 않는다. 호출 인자만 기록한다."""
+
+    def __init__(self, results=None, failed=()):
+        self.calls = []
+        self.results = dict(results or {})
+        self.failed = set(failed)
+
+    def agent(self, **kwargs):
+        self.calls.append(kwargs)
+        tid = kwargs.get("tid") or kwargs.get("key")
+        return FakeProc(tid, result=self.results.get(tid),
+                        failed=tid in self.failed, kind="ok" if tid not in self.failed
+                        else "nonzero-exit")
+
+    def wait_first(self, active):
+        key = sorted(active)[0]
+        return key, active[key]
+
+
+class FakePool:
+    """슬롯 고정을 관측하기 위한 최소 풀. claim 인자를 통째로 기록한다."""
+
+    def __init__(self, root):
+        self.root = root
+        self.claims = []
+        self.frees = []
+        self.PoolError = schedule.pool.PoolError
+
+    def ensure(self, root, k, base=None, **kw):
+        return {"slots": [os.path.join(root, ".sdd/worktrees/pool-%d" % i)
+                          for i in range(1, k + 1)], "created": [], "degradations": []}
+
+    def claim(self, root, task_dict, base_sha, **kw):
+        self.claims.append({"tid": task_dict.get("tid"), "slot": task_dict.get("slot"),
+                            "base_sha": base_sha})
+        index = 1 + (sum(1 for c in self.claims if c["tid"] != task_dict.get("tid")) % 2)
+        return os.path.join(root, ".sdd/worktrees/pool-%d" % index)
+
+    def free(self, root, tid, **kw):
+        self.frees.append(tid)
+        return None
+
+    def gc(self, root, **kw):
+        return {}
+
+
+class FakeGit:
+    """스케줄링 루프 전용. 통합 경로 테스트는 진짜 git 을 쓴다."""
+
+    GitError = gitq.GitError
+
+    def __init__(self, merge_exit=0, ancestor=False, observed=None):
+        self.merge_exit = merge_exit
+        self.ancestor = ancestor
+        self.observed = observed
+        self.calls = []
+        self._head = "0" * 40
+
+    def _res(self, exit_code=0, out=""):
+        return gitq.GitResult(("git",), exit_code, out.encode(), b"", "/")
+
+    def is_clean(self, root, untracked=False):
+        return True
+
+    def head(self, root, ref="HEAD"):
+        return self._head
+
+    def changed_paths(self, root, base=None, branch=None):
+        return self.observed if self.observed is not None else gitq.ChangeSet(("src/t001/a.py",))
+
+    def commit_all(self, root, message):
+        return self._res()
+
+    def is_ancestor(self, root, a, b):
+        return self.ancestor
+
+    def merge_no_ff(self, root, branch, message=None):
+        self.calls.append(("merge", branch))
+        self._head = "%040d" % (len(self.calls) + 1)
+        return self._res(self.merge_exit)
+
+    def merge_abort(self, root):
+        self.calls.append(("abort", None))
+        return self._res()
+
+    def revert_merge(self, root, sha, mainline=1):
+        self.calls.append(("revert", sha))
+        return self._res()
+
+    def run(self, args, cwd=None, **kw):
+        self.calls.append(("run", tuple(args)))
+        return self._res()
+
+    def bisect_run(self, root, good, bad, cmd, timeout_s=0):
+        return {"ok": False, "sha": None, "reason": "fake"}
+
+
+# ── admission (D-37) ────────────────────────────────────────────────────────
+class TestAdmission(unittest.TestCase):
+    def test_order_is_deterministic_round_then_tid(self):
+        st = mkstate([task("T003"), task("T001"), task("T002")])
+        for _ in range(5):
+            self.assertEqual(tids(schedule.plan_admissions(st, ceiling=9)),
+                             ["T001", "T002", "T003"])
+
+    def test_round_beats_tid(self):
+        st = mkstate([task("T001", attempts=2, status="needs-rebase"), task("T009")])
+        self.assertEqual(tids(schedule.plan_admissions(st, ceiling=9)), ["T009", "T001"])
+
+    def test_ceiling_caps_admissions(self):
+        st = mkstate([task("T00%d" % i) for i in range(1, 6)])
+        self.assertEqual(len(schedule.plan_admissions(st, ceiling=2)), 2)
+        self.assertEqual(len(schedule.plan_admissions(st, ceiling=2,
+                                                      active_iso={"T009": "L1"})), 1)
+
+    def test_overlapping_writes_are_serialized(self):
+        st = mkstate([task("T001", writes=["src/auth/**"]),
+                      task("T002", writes=["src/auth/token.py"])])
+        self.assertEqual(tids(schedule.plan_admissions(st, ceiling=4)), ["T001"])
+
+    def test_held_globs_block_admission(self):
+        st = mkstate([task("T001", writes=["src/auth/**"])])
+        self.assertEqual(schedule.plan_admissions(st, ceiling=4, held=["src/auth/token.py"]), [])
+        self.assertEqual(tids(schedule.plan_admissions(st, ceiling=4, held=["docs/**"])), ["T001"])
+
+    def test_l3_requires_empty_field(self):
+        st = mkstate([task("T001", isolation="L3")])
+        self.assertEqual(schedule.plan_admissions(st, ceiling=4, active_iso={"T009": "L1"}), [])
+        self.assertEqual(tids(schedule.plan_admissions(st, ceiling=4)), ["T001"])
+
+    def test_l3_admitted_alone_and_blocks_the_rest(self):
+        st = mkstate([task("T001", isolation="L3"), task("T002"), task("T003")])
+        self.assertEqual(tids(schedule.plan_admissions(st, ceiling=4)), ["T001"])
+
+    def test_nothing_joins_a_running_l3(self):
+        st = mkstate([task("T002"), task("T003")])
+        self.assertEqual(schedule.plan_admissions(st, ceiling=4,
+                                                  active_iso={"T001": "L3"}), [])
+
+    def test_unmet_deps_are_not_ready(self):
+        st = mkstate([task("T001", status="running"), task("T002", needs=["T001"])])
+        self.assertEqual(schedule.plan_admissions(st, ceiling=4), [])
+        st["tasks"][0]["status"] = "done"
+        self.assertEqual(tids(schedule.plan_admissions(st, ceiling=4)), ["T002"])
+
+    def test_malformed_glob_is_reported_not_admitted(self):
+        bad = task("T001", writes=["src/[abc]/x.py"])
+        self.assertIsNotNone(schedule.glob_error(bad))
+        self.assertIsNone(schedule.glob_error(task("T002")))
+        self.assertEqual(schedule.plan_admissions(mkstate([bad]), ceiling=4), [])
+
+
+# ── requeue 예산 / L3 승격 / 슬롯 고정 ──────────────────────────────────────
+class TestRequeue(unittest.TestCase):
+    def setUp(self):
+        self.st = mkstate([task("T001", slot=".sdd/worktrees/pool-2", status="running")],
+                          integration_sha="beef" * 10)
+
+    def test_budget_then_escalation_then_failure(self):
+        seen = []
+        for _ in range(6):
+            out = schedule.requeue(self.st, "T001", "conflict")
+            seen.append((out["status"], out["attempts"], out["isolation"], out["escalated"]))
+        self.assertEqual([s[0] for s in seen],
+                         ["needs-rebase"] * 2 + ["needs-rebase"] + ["needs-rebase"] * 2 + ["failed"])
+        self.assertEqual(seen[2][1:], (0, "L3", True))    # 3회차 = L3 승격 + 카운터 리셋
+        self.assertEqual(seen[5][2], "L3")
+
+    def test_escalation_happens_exactly_once(self):
+        outs = [schedule.requeue(self.st, "T001", "conflict") for _ in range(6)]
+        self.assertEqual(sum(1 for o in outs if o["escalated_now"]), 1)
+
+    def test_slot_is_pinned_across_every_retry(self):
+        for _ in range(6):
+            out = schedule.requeue(self.st, "T001", "conflict")
+            self.assertEqual(out["slot"], ".sdd/worktrees/pool-2")
+        self.assertEqual(state.get_task(self.st, "T001")["slot"], ".sdd/worktrees/pool-2")
+
+    def test_base_sha_advances_to_integration_head(self):
+        out = schedule.requeue(self.st, "T001", "conflict")
+        self.assertEqual(out["base_sha"], "beef" * 10)
+
+    def test_unknown_tid_raises(self):
+        with self.assertRaises(schedule.ScheduleError):
+            schedule.requeue(self.st, "T404", "conflict")
+
+
+# ── CEILING (D-36) ──────────────────────────────────────────────────────────
+class TestCeiling(SddTestCase):
+    def test_clamp_is_reported(self):
+        root = self.project()
+        out = schedule.ceiling(root, project.load_config(root), requested=8, cpu_count=6)
+        self.assertEqual(out["value"], 4)
+        self.assertTrue(out["clamped"])
+        self.assertIn("nproc-2", out["binding"])
+
+    def test_never_below_one(self):
+        root = self.project()
+        out = schedule.ceiling(root, project.load_config(root), requested=4, cpu_count=2)
+        self.assertEqual(out["value"], 1)
+        self.assertTrue(out["floored"])
+
+    def test_pool_size_binds(self):
+        root = self.project()
+        out = schedule.ceiling(root, project.load_config(root), requested=4,
+                               cpu_count=32, pool_size=2)
+        self.assertEqual(out["value"], 2)
+        self.assertIn("pool.size", out["binding"])
+
+
+# ── 무장 / 해제 ─────────────────────────────────────────────────────────────
+class TestArm(SddTestCase):
+    def test_arm_then_disarm(self):
+        root = self.project()
+        schedule.arm(root, "r_1", os.getpid(), ttl_s=60)
+        self.assertIsNotNone(project.armed(root))
+        self.assertTrue(schedule.disarm(root, "r_1"))
+        self.assertIsNone(project.armed(root))
+
+    def test_disarm_refuses_other_runs(self):
+        root = self.project()
+        schedule.arm(root, "r_other", os.getpid(), ttl_s=60)
+        self.assertFalse(schedule.disarm(root, "r_mine"))
+        self.assertIsNotNone(project.armed(root))
+
+
+# ── verify 실행 ─────────────────────────────────────────────────────────────
+class TestRunVerify(SddTestCase):
+    def tearDown(self):
+        schedule.VERIFY_RUNNER = None
+        super().tearDown()
+
+    def test_exit_code_is_propagated(self):
+        root = self.project()
+        self.assertEqual(schedule.run_verify(root, "exit 0")["exit"], 0)
+        self.assertEqual(schedule.run_verify(root, "exit 3")["exit"], 3)
+
+    def test_timeout_is_a_failure_not_a_pass(self):
+        root = self.project()
+        out = schedule.run_verify(root, "sleep 5", timeout_s=0.3)
+        self.assertEqual(out["exit"], 124)
+
+    def test_injected_runner_exception_fails_closed(self):
+        root = self.project()
+
+        def boom(*a, **kw):
+            raise RuntimeError("터졌다")
+
+        schedule.VERIFY_RUNNER = boom
+        out = schedule.run_verify(root, "exit 0")
+        self.assertNotEqual(out["exit"], 0)
+        self.assertEqual(out["exit"], 125)
+
+    def test_l2_runs_behind_the_single_test_lease(self):
+        root = self.project()
+        cfg = project.load_config(root)
+        cfg["test_lease"] = {"enabled": True, "wait_s": 5, "ttl_s": 60,
+                             "compose_project": "sdd_${feature}",
+                             "teardown_cmd": "touch teardown-${feature}.marker"}
+        out = schedule.run_verify(root, "test -f " + project.test_lease_path(root),
+                                  test_lease=True, feature=FEATURE, config=cfg)
+        self.assertEqual(out["exit"], 0)          # 명령 실행 중에는 리스가 잡혀 있었다
+        self.assertEqual(out["via"], "test-lease")
+        self.assertFalse(os.path.exists(project.test_lease_path(root)))   # finally 해제
+        self.assertTrue(os.path.exists(os.path.join(root, "teardown-%s.marker" % FEATURE)))
+
+
+# ── 통합 (진짜 git) ─────────────────────────────────────────────────────────
+class IntegrateBase(SddTestCase):
+    def setUp(self):
+        super().setUp()
+        if not conftest.shutil.which("git"):
+            self.skipTest("git 이 없다")
+        self.root = self.project()
+        self.slot = conftest.make_worktree(self.root, "pool-1")
+        self.branch = "task/%s/T001" % FEATURE
+        git(self.slot, "checkout", "-B", self.branch, "HEAD")
+        self.base = gitq.head(self.root)
+        self.cfg = project.load_config(self.root)
+        self.st = mkstate([task("T001", writes=["src/t001/**"],
+                                slot=os.path.relpath(self.slot, self.root),
+                                task_branch=self.branch, base_sha=self.base,
+                                status="running")],
+                          integration_sha=self.base, base_sha=self.base)
+        state.save(self.root, self.st, "test")
+        self.sch = schedule.Scheduler(self.root, FEATURE, config=self.cfg,
+                                      run_id="r_test", st=self.st)
+        self.sch.ceiling = 2
+
+    def touch(self, rel, body="x\n", where=None):
+        path = os.path.join(where or self.slot, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(body)
+        return path
+
+    def lease(self, writes=("src/t001/**",), owner=None):
+        path = conftest.make_lease(self.root, FEATURE, "T001", list(writes),
+                                   owner_root=owner or self.slot)
+        state.set_task(self.st, "T001", lease=path)
+        return path
+
+
+class TestIntegrate(IntegrateBase):
+    def test_clean_task_merges_and_advances_integration_sha(self):
+        self.lease()
+        self.touch("src/t001/a.py")
+        state.set_task(self.st, "T001", verify="exit 0")
+        out = self.sch.integrate("T001", {"files_written": ["src/t001/a.py"]})
+        self.assertEqual(out["outcome"], "done")
+        self.assertEqual(state.get_task(self.st, "T001")["status"], "done")
+        self.assertNotEqual(self.st["integration_sha"], self.base)
+        self.assertEqual(self.st["counters"]["merges"], 1)
+        self.assertTrue(gitq.is_ancestor(self.root, self.branch, "HEAD"))
+
+    def test_lease_violation_is_caught_by_observation_not_self_report(self):
+        self.lease(["src/t001/**"])
+        self.touch("src/t001/a.py")
+        self.touch("secrets/leak.txt")            # 신고에는 없지만 git 은 본다 (D-31)
+        out = self.sch.integrate("T001", {"files_written": ["src/t001/a.py"]})
+        self.assertEqual(out["outcome"], "failed")
+        self.assertEqual(out["kind"], "lease-violation")
+        self.assertIn("secrets/leak.txt", out["detail"])
+        self.assertEqual(gitq.head(self.root), self.base)      # 머지하지 않았다
+        self.assertTrue(self.sch.residue)
+
+    def test_readonly_task_with_empty_writes_can_integrate(self):
+        # 회귀: `writes:` 가 빈 태스크(읽기 전용)를 통합에서 하드 실패로 접으면
+        # plan.py(경고만) / write_guard(match(rel,[])=False 로 이미 전면 거부) 와
+        # 계약이 어긋나 그 태스크는 영구히 통합 불가가 된다. 실증에서 예제 plan 이
+        # T001 에서 교착했다.
+        self.lease([])
+        state.set_task(self.st, "T001", writes=[], verify="exit 0")
+        out = self.sch.integrate("T001", {"files_written": []})
+        self.assertEqual(out["outcome"], "done")
+        self.assertEqual(state.get_task(self.st, "T001")["status"], "done")
+
+    def test_readonly_task_that_wrote_anything_still_fails_closed(self):
+        # 위 완화가 게이트를 열어주지 않는다는 반대편 단언.
+        self.lease([])
+        state.set_task(self.st, "T001", writes=[], verify="exit 0")
+        self.touch("src/t001/a.py")
+        out = self.sch.integrate("T001", {"files_written": []})
+        self.assertEqual(out["outcome"], "failed")
+        self.assertEqual(out["kind"], "lease-violation")
+        self.assertEqual(gitq.head(self.root), self.base)
+
+    def test_unbounded_observation_fails_closed(self):
+        self.lease(["**"])
+        observed = gitq.ChangeSet(("src/t001/a.py",), True, ("열거 불가",))
+        self.assertFalse(leases.subset(observed, ["**"]))       # 센티널이 subset 을 깬다
+
+    def test_missing_lease_blocks_the_merge(self):
+        self.touch("src/t001/a.py")
+        out = self.sch.integrate("T001", None)
+        self.assertEqual(out["outcome"], "failed")
+        self.assertEqual(gitq.head(self.root), self.base)
+
+    def test_files_written_mismatch_is_a_finding_not_a_block(self):
+        self.lease()
+        self.touch("src/t001/a.py")
+        out = self.sch.integrate("T001", {"files_written": []})
+        self.assertEqual(out["outcome"], "done-unverified")
+        self.assertEqual(len(self.sch.findings), 1)
+        self.assertEqual(self.sch.findings[0]["kind"], "files_written-mismatch")
+
+    def test_task_without_verify_lands_as_done_unverified(self):
+        """검증 명령이 없으면 `done` 이 아니라 `done-unverified` 다 — 표기를 흐리지 않는다."""
+        self.lease()
+        self.touch("src/t001/a.py")
+        out = self.sch.integrate("T001", None)
+        self.assertEqual(out["outcome"], "done-unverified")
+        self.assertEqual(state.get_task(self.st, "T001")["status"], "done-unverified")
+
+    def test_already_landed_is_observed_before_merging(self):
+        self.lease()
+        self.touch("src/t001/a.py")
+        git(self.slot, "add", "-A")
+        git(self.slot, "commit", "-qm", "T001")
+        git(self.root, "merge", "--no-ff", "--no-edit", "-m", "pre", self.branch)
+        head = gitq.head(self.root)
+        out = self.sch.integrate("T001", None)
+        self.assertTrue(out["already"])
+        self.assertEqual(out["outcome"], "done")
+        self.assertEqual(gitq.head(self.root), head)           # 다시 머지하지 않았다
+
+    def test_conflict_aborts_and_requeues_without_llm_merge(self):
+        self.lease()
+        self.touch("src/t001/a.py", "브랜치 쪽\n")
+        self.touch("src/t001/a.py", "메인 쪽\n", where=self.root)
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-qm", "main-side")
+        self.st["integration_sha"] = gitq.head(self.root)
+        out = self.sch.integrate("T001", None)
+        self.assertEqual(out["status"], "needs-rebase")
+        self.assertEqual(self.st["counters"]["conflicts"], 1)
+        self.assertTrue(gitq.is_clean(self.root))              # merge --abort 로 복구됐다
+        self.assertEqual(state.get_task(self.st, "T001")["base_sha"], self.st["integration_sha"])
+
+    def test_verify_failure_after_merge_is_reverted_never_reset(self):
+        self.lease()
+        self.touch("src/t001/a.py")
+        state.set_task(self.st, "T001", verify="exit 1")
+        out = self.sch.integrate("T001", None)
+        self.assertEqual(out["status"], "needs-rebase")
+        self.assertFalse(os.path.exists(os.path.join(self.root, "src/t001/a.py")))
+        log = subprocess.run(("git", "-C", self.root, "log", "--oneline"),
+                             capture_output=True, text=True).stdout
+        self.assertIn("Revert", log)                           # revert 커밋이 실제로 남는다
+        self.assertEqual(self.st["counters"]["retries"], 1)
+
+    def test_l3_lands_by_committing_on_the_integration_branch(self):
+        """L3 는 메인 체크아웃에서 단독으로 돈다 — 머지할 태스크 브랜치가 애초에 없다."""
+        self.lease(owner=self.root)
+        state.set_task(self.st, "T001", isolation="L3", slot=None, verify="exit 0")
+        self.touch("src/t001/l3.py", where=self.root)
+        out = self.sch.integrate("T001", None)
+        self.assertEqual(out["outcome"], "done")
+        self.assertNotEqual(self.st["integration_sha"], self.base)
+        self.assertTrue(os.path.isfile(os.path.join(self.root, "src/t001/l3.py")))
+
+    def test_l3_verify_failure_is_reverted_not_reset(self):
+        self.lease(owner=self.root)
+        state.set_task(self.st, "T001", isolation="L3", slot=None, verify="exit 1")
+        self.touch("src/t001/l3.py", where=self.root)
+        out = self.sch.integrate("T001", None)
+        self.assertEqual(out["status"], "needs-rebase")
+        self.assertFalse(os.path.exists(os.path.join(self.root, "src/t001/l3.py")))
+        log = subprocess.run(("git", "-C", self.root, "log", "--oneline"),
+                             capture_output=True, text=True).stdout
+        self.assertIn("Revert", log)
+
+    def test_l3_lease_violation_never_commits(self):
+        self.lease(["src/t001/**"], owner=self.root)
+        state.set_task(self.st, "T001", isolation="L3", slot=None)
+        self.touch("src/t001/l3.py", where=self.root)
+        self.touch("secrets/leak.txt", where=self.root)
+        out = self.sch.integrate("T001", None)
+        self.assertEqual(out["kind"], "lease-violation")
+        self.assertEqual(gitq.head(self.root), self.base)
+
+    def test_l2_verify_goes_through_the_test_lease(self):
+        self.lease()
+        self.touch("src/t001/a.py")
+        state.set_task(self.st, "T001", isolation="L2",
+                       verify="test -f " + project.test_lease_path(self.root))
+        self.sch.cfg["test_lease"] = {"enabled": True, "wait_s": 5, "ttl_s": 60,
+                                      "compose_project": "sdd_${feature}", "teardown_cmd": ""}
+        out = self.sch.integrate("T001", None)
+        self.assertEqual(out["outcome"], "done")
+
+
+# ── 루프 / 교착 / 슬롯 고정 ─────────────────────────────────────────────────
+class LoopBase(SddTestCase):
+    def setUp(self):
+        super().setUp()
+        self.root = self.project(git_init=False)
+        self.saved = (schedule.spawn, schedule.pool, schedule.gitq)
+        self.spawn = FakeSpawn()
+        self.pool = FakePool(self.root)
+        self.git = FakeGit()
+        schedule.spawn, schedule.pool, schedule.gitq = self.spawn, self.pool, self.git
+
+    def tearDown(self):
+        schedule.spawn, schedule.pool, schedule.gitq = self.saved
+        super().tearDown()
+
+    def scheduler(self, tasks, **over):
+        st = mkstate(tasks, integration_sha="a" * 40, base_sha="a" * 40, **over)
+        state.save(self.root, st, "test")
+        sch = schedule.Scheduler(self.root, FEATURE, config=project.load_config(self.root),
+                                 run_id="r_loop", st=st)
+        sch.ceiling = 2
+        return sch
+
+
+class TestRunningReclaim(LoopBase):
+    """앞선 런의 `running` 잔재가 영구 교착을 만들면 안 된다.
+
+    실측: `sdd build --abort` 직후 재실행이 즉시
+    "스케줄러 교착: T001 (running) 실행 가능 상태가 아님 (running)" 으로 끝났다.
+    `running` 은 `RUNNABLE_STATES` 에 없고 이것을 되돌리는 코드가 없었다.
+    """
+
+    def test_orphaned_running_is_reclaimed_to_pending(self):
+        sch = self.scheduler([task("T001", status="running", lease=".sdd/leases/gone.json"),
+                              task("T002", status="running")])
+        sch._reclaim_running()
+        self.assertEqual([state.get_task(sch.st, t)["status"] for t in ("T001", "T002")],
+                         ["pending", "pending"])
+        self.assertEqual(sorted(d["kind"] for d in sch.degradations),
+                         ["running-reclaimed", "running-reclaimed"])
+
+    def test_a_live_foreign_lease_is_left_alone(self):
+        path = conftest.make_lease(self.root, FEATURE, "T001", ["src/t001/**"],
+                                   run_id="r_other", expires_at="2099-01-01T00:00:00Z")
+        sch = self.scheduler([task("T001", status="running", lease=path)])
+        sch._reclaim_running()
+        self.assertEqual(state.get_task(sch.st, "T001")["status"], "running")
+        self.assertEqual([d["kind"] for d in sch.degradations], ["running-lease-live"])
+
+    def test_expired_lease_is_residue_not_contention(self):
+        path = conftest.make_lease(self.root, FEATURE, "T001", ["src/t001/**"],
+                                   run_id="r_other", expires_at="2000-01-01T00:00:00Z")
+        sch = self.scheduler([task("T001", status="running", lease=path)])
+        sch._reclaim_running()
+        self.assertEqual(state.get_task(sch.st, "T001")["status"], "pending")
+
+    def test_reclaimed_task_becomes_admissible_again(self):
+        sch = self.scheduler([task("T001", status="running")])
+        self.assertEqual(state.ready_tasks(sch.st), [])
+        sch._reclaim_running()
+        self.assertEqual([t["tid"] for t in state.ready_tasks(sch.st)], ["T001"])
+
+    def test_my_own_run_id_lease_is_also_reclaimed(self):
+        path = conftest.make_lease(self.root, FEATURE, "T001", ["src/t001/**"],
+                                   run_id="r_loop", expires_at="2099-01-01T00:00:00Z")
+        sch = self.scheduler([task("T001", status="running", lease=path)])
+        sch._reclaim_running()
+        self.assertEqual(state.get_task(sch.st, "T001")["status"], "pending")
+
+
+class TestLoop(LoopBase):
+    def test_deadlock_raises_instead_of_silently_succeeding(self):
+        sch = self.scheduler([task("T001", status="blocked"),
+                              task("T002", needs=["T001"])])
+        with self.assertRaises(schedule.SchedulerDeadlock) as ctx:
+            sch.loop()
+        self.assertIn("T001", ctx.exception.blocking)
+        self.assertIn("T002", ctx.exception.blocking)
+        self.assertTrue(sch.residue)
+
+    def test_happy_path_runs_every_task_and_never_calls_claude(self):
+        sch = self.scheduler([task("T001"), task("T002", writes=["src/t002/**"])])
+        self.git.observed = gitq.ChangeSet(())
+        sch.loop()
+        self.assertEqual(sorted(sch.succeeded), ["T001", "T002"])
+        self.assertEqual(len(self.spawn.calls), 2)
+        for call in self.spawn.calls:
+            self.assertEqual(call["type"], "implementer")     # spawn 은 fake — 실제 CLI 없음
+            self.assertIn("prompt", call)
+
+    def test_child_failure_is_not_counted_as_success(self):
+        sch = self.scheduler([task("T001")])
+        self.spawn.failed = {"T001"}
+        sch.loop()
+        self.assertEqual(sch.failed, ["T001"])
+        self.assertEqual(state.get_task(sch.st, "T001")["status"], "failed")
+        self.assertTrue(os.path.isfile(os.path.join(
+            project.run_dir(self.root, "r_loop"), "results", "T001.json")))
+
+    def test_retry_returns_to_the_same_slot(self):
+        sch = self.scheduler([task("T001")])
+        self.git.merge_exit = 1                                # 항상 충돌 → requeue 반복
+        self.git.observed = gitq.ChangeSet(())
+        sch.loop()
+        claimed = [c for c in self.pool.claims if c["tid"] == "T001"]
+        self.assertGreaterEqual(len(claimed), 2)
+        self.assertIsNone(claimed[0]["slot"])
+        pinned = {c["slot"] for c in claimed[1:]}
+        self.assertEqual(len(pinned), 1)                       # 2회차 이후는 늘 같은 슬롯
+        record = state.get_task(sch.st, "T001")
+        self.assertTrue(record["escalated"])                   # 예산 소진 → L3 승격
+        self.assertEqual(record["isolation"], "L3")
+        self.assertEqual(sch.st["counters"]["conflicts"], 3)   # L1 3회 충돌 뒤 승격
+
+    def test_l3_escalation_releases_the_slot_and_runs_in_project_root(self):
+        sch = self.scheduler([task("T001")])
+        self.git.merge_exit = 1
+        self.git.observed = gitq.ChangeSet(())
+        sch.loop()
+        self.assertIn("T001", self.pool.frees)
+        l3_calls = [c for c in self.spawn.calls if c["cwd"] == self.root]
+        self.assertTrue(l3_calls)                              # 승격 후에는 메인 체크아웃
+        self.assertEqual(sch.st["counters"]["l3_escalations"], 1)
+
+    def test_only_filter_leaves_the_rest_pending(self):
+        sch = self.scheduler([task("T001"), task("T002", writes=["src/t002/**"])])
+        sch.only = ("T001",)
+        self.git.observed = gitq.ChangeSet(())
+        sch.loop()
+        self.assertEqual(sch.succeeded, ["T001"])
+        self.assertEqual(state.get_task(sch.st, "T002")["status"], "pending")
+
+
+# ── 부팅부터 보고서까지 (진짜 git + 가짜 자식) ──────────────────────────────
+class WritingSpawn(FakeSpawn):
+    """자식이 '했을 법한 일'만 흉내낸다 — 파일 1개를 슬롯에 쓴다. CLI 는 뜨지 않는다."""
+
+    def __init__(self, files):
+        super().__init__()
+        self.files = dict(files)
+
+    def agent(self, **kwargs):
+        rel = self.files.get(kwargs.get("tid"))
+        if rel:
+            path = os.path.join(kwargs["cwd"], rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("# %s\n" % kwargs.get("tid"))
+        return super().agent(**kwargs)
+
+
+class RealSlotPool(FakePool):
+    """슬롯만 진짜 워크트리로 만든다(부트스트랩·시크릿 복사는 이 테스트의 관심사가 아니다)."""
+
+    def claim(self, root, task_dict, base_sha, **kw):
+        self.claims.append({"tid": task_dict.get("tid"), "slot": task_dict.get("slot"),
+                            "base_sha": base_sha})
+        slot = conftest.make_worktree(root, "pool-%s" % task_dict["tid"][-1])
+        git(slot, "checkout", "-B", task_dict["task_branch"], base_sha)
+        return slot
+
+
+class TestEndToEnd(SddTestCase):
+    def setUp(self):
+        super().setUp()
+        if not conftest.shutil.which("git"):
+            self.skipTest("git 이 없다")
+        self.root = self.project()
+        self.base = gitq.head(self.root)
+        self.saved = (schedule.spawn, schedule.pool)
+        self.spawn = WritingSpawn({"T001": "src/t001/a.py", "T002": "src/t002/b.py"})
+        self.pool = RealSlotPool(self.root)
+        schedule.spawn, schedule.pool = self.spawn, self.pool
+
+    def tearDown(self):
+        schedule.spawn, schedule.pool = self.saved
+        super().tearDown()
+
+    def _state(self, tasks):
+        st = mkstate(tasks, integration_sha=self.base, base_sha=self.base)
+        state.save(self.root, st, "test")
+        return st
+
+    def _config(self, final="exit 0"):
+        """기본 config 는 `verify.final` 을 **가지고 있다**(project.DEFAULT_CONFIG). 그 값은
+        `uv run pytest -q` 라 이 테스트 환경에서 돌릴 수 없으므로 결정적 명령으로 바꾼다.
+        `final=None` 이면 키를 지워 '최종 패스 명령이 없는' 배치를 재현한다."""
+        cfg = project.load_config(self.root)
+        if final is None:
+            cfg.setdefault("verify", {}).pop("final", None)
+        else:
+            cfg.setdefault("verify", {})["final"] = final
+        return cfg
+
+    def test_default_config_carries_a_final_verify_command(self):
+        """기본 설정에서 최종 독립 패스가 조용히 건너뛰어지면 안 된다 (A2/D-32)."""
+        self.assertTrue(str((project.DEFAULT_CONFIG["verify"] or {}).get("final") or "").strip())
+        self.assertTrue(str((project.load_config(self.root).get("verify") or {})
+                            .get("final") or "").strip())
+
+    def test_dag_runs_end_to_end_and_disarms_afterwards(self):
+        st = self._state([task("T001", verify="exit 0"),
+                          task("T002", needs=["T001"], writes=["src/t002/**"],
+                               verify="exit 0")])
+        report = schedule.run(self.root, FEATURE, config=self._config(),
+                              run_id="r_e2e", st=st)
+        self.assertTrue(report["ok"], report.get("error"))
+        self.assertEqual(sorted(report["succeeded"]), ["T001", "T002"])
+        self.assertEqual(report["counters"]["merges"], 2)
+        self.assertNotEqual(report["integration_sha"], self.base)
+        for rel in ("src/t001/a.py", "src/t002/b.py"):
+            self.assertTrue(os.path.isfile(os.path.join(self.root, rel)), rel)
+        self.assertIsNone(project.armed(self.root))            # finally 에서 무장 해제
+        self.assertFalse(leases._lease_files(self.root))       # 리스도 남지 않는다
+
+    def test_missing_final_verify_is_a_reported_degradation(self):
+        st = self._state([task("T001", verify="exit 0")])
+        report = schedule.run(self.root, FEATURE, config=self._config(final=None),
+                              run_id="r_fv", st=st)
+        kinds = [d["kind"] for d in report["degradations"]]
+        self.assertIn("final-verify-skipped", kinds)           # 침묵 강등 금지 (D-04)
+
+    def test_dirty_main_checkout_refuses_to_start(self):
+        with open(os.path.join(self.root, ".gitignore"), "a", encoding="utf-8") as handle:
+            handle.write("# 추적 파일을 더럽힌다\n")
+        st = self._state([task("T001")])
+        report = schedule.run(self.root, FEATURE, config=project.load_config(self.root),
+                              run_id="r_dirty", st=st)
+        self.assertFalse(report["ok"])
+        self.assertIn("clean", report["error"])
+        self.assertIsNone(project.armed(self.root))
+
+    def test_deadlock_is_reported_not_swallowed(self):
+        st = self._state([task("T001", status="blocked"), task("T002", needs=["T001"])])
+        report = schedule.run(self.root, FEATURE, config=project.load_config(self.root),
+                              run_id="r_dead", st=st)
+        self.assertFalse(report["ok"])
+        self.assertIn("T001", report["deadlock"])
+        self.assertTrue(report["residue"])
+
+
+# ── D-16 / D-17 처분 ────────────────────────────────────────────────────────
+class TestDisposition(SddTestCase):
+    def setUp(self):
+        super().setUp()
+        self.root = self.project(git_init=False)
+        self.st = mkstate([task("T001", status="failed", ac=["AC-01"])])
+        self.st["acs"] = [{"id": "AC-01", "title": "무엇", "must_pass": True, "status": "PASS"},
+                          {"id": "AC-02", "title": "남", "must_pass": False, "status": "PASS"}]
+        state.save(self.root, self.st, "test")
+
+    def test_skip_requires_a_reason(self):
+        with self.assertRaises(ValueError):
+            schedule.skip(self.root, self.st, "T001", "   ")
+
+    def test_skip_downgrades_bound_acs_to_unverified(self):
+        out = schedule.skip(self.root, self.st, "T001", "외부 API 미배포")
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["acs_unverified"], ["AC-01"])
+        self.assertEqual(self.st["acs"][0]["status"], "UNVERIFIED")
+        self.assertEqual(self.st["acs"][1]["status"], "PASS")
+        self.assertEqual(state.get_task(self.st, "T001")["skipped_reason"], "외부 API 미배포")
+        self.assertEqual(self.st["counters"]["tasks_skipped"], 1)
+        self.assertIn("PR", out["pr_note"])
+
+    def test_skip_refuses_already_done_tasks(self):
+        state.set_task(self.st, "T001", status="done")
+        self.assertFalse(schedule.skip(self.root, self.st, "T001", "그냥")["ok"])
+
+    def test_adopt_requires_evidence(self):
+        with self.assertRaises(ValueError):
+            schedule.adopt(self.root, self.st, "T001", "")
+
+    def test_adopt_rejects_nonzero_evidence(self):
+        out = schedule.adopt(self.root, self.st, "T001", "exit 7")
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["exit"], 7)
+        self.assertEqual(state.get_task(self.st, "T001")["status"], "failed")
+
+    def test_adopt_accepts_only_exit_zero(self):
+        out = schedule.adopt(self.root, self.st, "T001", "echo 초록 && exit 0")
+        self.assertTrue(out["ok"])
+        record = state.get_task(self.st, "T001")
+        self.assertEqual(record["status"], "adopted")
+        self.assertTrue(record["adopted"])
+        self.assertTrue(record["tdd_exempt"])
+        self.assertEqual(record["adopted_evidence"]["exit"], 0)
+        self.assertIn("PR", out["pr_note"])
+
+    def test_unknown_tid_raises(self):
+        with self.assertRaises(schedule.ScheduleError):
+            schedule.skip(self.root, self.st, "T404", "사유")
+
+
+# ── residue / 강등 ──────────────────────────────────────────────────────────
+class TestResidueAndDegradation(SddTestCase):
+    def test_residue_matches_the_schema(self):
+        root = self.project(git_init=False)
+        path = schedule.write_residue(root, FEATURE, "r_1", "deadlock",
+                                      remaining=[schedule.issue("막힘", "고쳐라")],
+                                      next_actions=["뭔가"])
+        data = io.read_json(path)
+        self.assertEqual(data["exit_kind"], "deadlock")
+        self.assertEqual(data["goal_id"], "r_1")
+        self.assertIsNone(data["consumed_at"])
+        self.assertEqual(data["remaining_issues"][0]["severity"], "blocking")
+
+    def test_degradations_are_never_silent(self):
+        root = self.project(git_init=False)
+        st = mkstate([task("T001")])
+        state.save(root, st, "test")
+        sch = schedule.Scheduler(root, FEATURE, config=project.load_config(root),
+                                 run_id="r_d", st=st)
+        sch._degrade("test", "무언가 강등됐다")
+        self.assertEqual(len(sch.degradations), 1)
+        on_disk = io.read_json(os.path.join(project.run_dir(root, "r_d"), "degradations.json"))
+        self.assertEqual(on_disk[0]["message"], "무언가 강등됐다")
+
+
+# ── 소스 규율 (D-33) ────────────────────────────────────────────────────────
+class TestSourceDiscipline(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with open(SCHEDULE_SRC, "r", encoding="utf-8") as handle:
+            cls.src = handle.read()
+        cls.tree = ast.parse(cls.src)
+
+    def _string_constants(self):
+        return [n.value for n in ast.walk(self.tree)
+                if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+
+    def _called_names(self):
+        names = set()
+        for node in ast.walk(self.tree):
+            if isinstance(node, ast.Call):
+                func = node.func
+                if isinstance(func, ast.Attribute):
+                    names.add(func.attr)
+                elif isinstance(func, ast.Name):
+                    names.add(func.id)
+        return names
+
+    def test_no_git_reset_argv_anywhere(self):
+        """산문의 '금지' 언급이 아니라 **실제 argv 토큰**이 없음을 단언한다 (D-33)."""
+        offenders = [s for s in self._string_constants()
+                     if s == "reset" or s.startswith("reset ") or s.startswith("--hard")]
+        self.assertEqual(offenders, [], "git reset argv 가 소스에 있다: %r" % offenders)
+
+    def test_revert_is_the_only_undo(self):
+        called = self._called_names()
+        self.assertIn("revert_merge", called)
+        self.assertIn("merge_abort", called)
+
+    def test_gitq_exposes_no_hard_reset_helper(self):
+        self.assertFalse([n for n in dir(gitq) if "reset" in n.lower()])
+
+    def test_observation_drives_the_gate_not_self_report(self):
+        called = self._called_names()
+        self.assertIn("changed_paths", called)
+        self.assertIn("subset", called)
+
+    def test_scheduler_never_spawns_a_wave_barrier(self):
+        self.assertIn("wait_first", self._called_names())
+
+
+if __name__ == "__main__":
+    unittest.main()

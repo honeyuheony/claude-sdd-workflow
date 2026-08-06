@@ -337,6 +337,15 @@ class TestCriticPanel(SddTestCase):
         self.assertIn("CRITIC_RESULT", critics[0]["error"])
         self.assertIsNone(aggregate.compute_panel(critics, {})["score"])
 
+    def test_duplicate_dimensions_are_deduped_before_spawning(self):
+        """중복 차원은 `critic-<dim>` key 를 충돌시킨다 — `spawn.parallel` 의 `active`
+        dict 에서 먼저 뜬 자식이 밀려나 영원히 wait 되지 않고 로그도 서로 덮어쓴다."""
+        rec = Recorder(results={"critic-a": critic_result("a", 1.0)})
+        critics = fanout.critic_panel(["a", "a", " ", "a"], ["plan.md"], root=self.root,
+                                      spawn_fn=rec)
+        self.assertEqual(["a"], [c["dimension"] for c in critics])
+        self.assertEqual(["critic-a"], [s["key"] for s in rec.rounds[0]["specs"]])
+
     def test_dimension_authority_is_the_caller_not_the_child(self):
         rec = Recorder(results={"critic-risk": critic_result("내맘대로", 1.0)})
         critics = fanout.critic_panel(["risk"], ["plan.md"], root=self.root, spawn_fn=rec)

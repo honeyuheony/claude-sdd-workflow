@@ -96,7 +96,10 @@ class Proc:
 PID_SUFFIX = ".pid.json"
 # `/proc/<pid>/cmdline` 이 이 토큰을 포함할 때만 죽인다. pid 는 재사용되므로 잔재 pid 파일
 # 하나가 무관한 프로세스를 죽이는 경로를 만들면 안 된다.
-PID_FINGERPRINT = "--agent"
+# ★ `--agent` 만으로는 너무 느슨하다 — 사용자가 손으로 띄운 `claude --agent foo` 나
+#   **다른 런**의 자식까지 매치한다. 우리 자식은 언제나 `--agent sdd-<type>` 이고
+#   환경에 `SDD_RUN_ID` 를 들고 있으므로, 지문은 (1) argv 토큰 + (2) run_id 두 겹이다.
+PID_FINGERPRINT = "--agent sdd-"
 
 
 def pidfile_dir(project_root: str, run_id: str) -> str:
@@ -112,7 +115,8 @@ def _write_pidfile(path: str, proc: "Proc") -> None:
     try:
         with open(path, "w", encoding="utf-8") as handle:
             json.dump({"pid": proc.pid, "key": proc.key, "agent": proc.agent_type,
-                       "cwd": proc.cwd, "started_at": io.now_iso()}, handle)
+                       "cwd": proc.cwd, "run_id": proc.meta.get("run_id"),
+                       "started_at": io.now_iso()}, handle)
     except OSError:
         pass
 
@@ -133,6 +137,32 @@ def _cmdline(pid: int) -> str:
             return handle.read().decode("utf-8", "replace").replace("\0", " ")
     except OSError:
         return ""
+
+
+def _proc_run_id(pid: int) -> Optional[str]:
+    """`/proc/<pid>/environ` 의 SDD_RUN_ID. 읽을 수 없으면 None(판정 보류)."""
+    try:
+        with open("/proc/%d/environ" % pid, "rb") as handle:
+            raw = handle.read().decode("utf-8", "replace")
+    except OSError:
+        return None
+    for item in raw.split("\0"):
+        if item.startswith("SDD_RUN_ID="):
+            return item[len("SDD_RUN_ID="):]
+    return ""
+
+
+def _fingerprint_reason(pid: int, data: Dict[str, Any], run_id: str) -> Optional[str]:
+    """죽여도 되는 자식인가. 돌려주는 문자열이 있으면 **죽이지 않는** 사유다."""
+    cmdline = _cmdline(pid)
+    if not cmdline:
+        return "already-gone"
+    if PID_FINGERPRINT not in cmdline:
+        return "skipped-fingerprint-mismatch"     # pid 재사용. 남의 프로세스를 죽이지 않는다
+    holder = _proc_run_id(pid)
+    if holder is not None and holder and str(holder) != str(run_id):
+        return "skipped-other-run"                # 같은 지문이지만 **다른 런**의 자식이다
+    return None
 
 
 def kill_stray(project_root: str, run_id: str) -> List[Dict[str, Any]]:
@@ -157,17 +187,16 @@ def kill_stray(project_root: str, run_id: str) -> List[Dict[str, Any]]:
         if not isinstance(pid, int) or pid <= 0:
             out.append(dict(record, action="no-pid"))
             continue
-        cmdline = _cmdline(pid)
-        if not cmdline:
-            out.append(dict(record, action="already-gone"))
+        reason = _fingerprint_reason(pid, data, run_id)
+        if reason == "already-gone":
+            out.append(dict(record, action=reason))
             try:
                 os.unlink(path)
             except OSError:
                 pass
             continue
-        if PID_FINGERPRINT not in cmdline:
-            # pid 재사용. 남의 프로세스를 죽이지 않는다.
-            out.append(dict(record, action="skipped-fingerprint-mismatch"))
+        if reason:
+            out.append(dict(record, action=reason))
             continue
         for sig, label in ((signal.SIGTERM, "sigterm"), (signal.SIGKILL, "sigkill")):
             try:
@@ -289,7 +318,7 @@ def agent(type: str, cwd: str, lease: Any = None, prompt: str = "", schema: Any 
     proc = Proc(key=ident, agent_type=type, argv=tuple(argv), cwd=slot,
                 out_path=out_path, err_path=err_path, started_at=time.time(),
                 max_turns=max_turns, max_budget_usd=cap,
-                meta={"max_turns": max_turns, "max_budget_usd": cap})
+                meta={"max_turns": max_turns, "max_budget_usd": cap, "run_id": run_id})
     env = build_env(lease=lease, root=slot, project_root=project_root, run_id=run_id,
                     tid=tid, evidence_dir=evidence_dir)
     try:
@@ -446,22 +475,36 @@ def wait_first(active: Dict[str, Proc]) -> Tuple[str, Proc]:
                 return key, reap(proc, code)
             if proc.deadline and now > proc.deadline:
                 _kill(proc)
+                # 타임아웃은 `reap` 을 타지 않는다 → pid 파일을 여기서 지우지 않으면 잔재가
+                # 남아 다음 `--abort` 가 **재사용된 pid** 를 우리 자식으로 오인한다.
+                _clear_pidfile(proc)
                 return key, _finish(proc, proc.popen.returncode, "timeout",
                                     "타임아웃 %.0fs 초과 후 강제 종료" % proc.elapsed_s)
         time.sleep(POLL_S)
 
 
 def parallel(specs: Sequence[Dict[str, Any]], ceiling: int = 4) -> List[Proc]:
-    """specs 각각을 agent(**spec) 로 띄우고 전부 수확한다. 실패도 결과 목록에 남는다."""
-    queue = list(specs)
+    """specs 각각을 agent(**spec) 로 띄우고 전부 수확한다. 실패도 결과 목록에 남는다.
+
+    key 는 `active` dict 의 유일 키이자 로그 파일 이름이다. 중복을 허용하면 먼저 뜬 자식이
+    dict 에서 밀려나 **영원히 wait 되지 않고**(고아) 로그가 서로 덮어써진다. 스폰 **전에** 막는다.
+    """
+    queue: List[Dict[str, Any]] = []
+    seen: Dict[str, int] = {}
+    for index, raw in enumerate(specs):
+        spec = dict(raw)
+        spec.setdefault("key", spec.get("tid") or "job-%d" % index)
+        key = str(spec["key"])
+        if key in seen:
+            raise ValueError("spawn.parallel 에 중복 key 가 있다: %r (spec #%d 와 #%d)"
+                             % (key, seen[key], index))
+        seen[key] = index
+        queue.append(spec)
     active: Dict[str, Proc] = {}
     done: List[Proc] = []
-    index = 0
     while queue or active:
         while queue and len(active) < max(1, int(ceiling)):
-            spec = dict(queue.pop(0))
-            spec.setdefault("key", spec.get("tid") or "job-%d" % index)
-            index += 1
+            spec = queue.pop(0)
             proc = agent(**spec)
             if proc.done:  # 스폰 실패는 즉시 실패 레코드로 확정된다
                 done.append(proc)

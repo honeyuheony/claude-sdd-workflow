@@ -146,12 +146,51 @@ def check_behind(root: str) -> Dict[str, Any]:
                   branch=branch, upstream=ref, ahead=ahead, behind=behind)
 
 
+def _same_run_other_process(root: str, run_id: Optional[str]) -> List[Dict[str, Any]]:
+    """`run_id` 는 같은데 **보유 프로세스가 나와 다른** 활성 리스.
+
+    `SDD_RUN_ID` 를 손으로 고정한 두 러너(같은 스크립트를 두 번 실행)는 run_id 비교만으로는
+    서로를 외래로 보지 못한다 — 서로의 `running` 태스크를 뺏는다. 소유의 진짜 근거는
+    run_id 가 아니라 **보유 프로세스의 생존**이다.
+
+    (리스에 `pid` 가 없으면 판정할 근거가 없으므로 조용히 통과시킨다 —
+     `lib/leases.py` 가 `write()` 에 `pid` 를 실어 주면 그때부터 이 검사가 살아난다.)
+    """
+    if not run_id:
+        return []
+    mine = os.getpid()
+    out: List[Dict[str, Any]] = []
+    for item in leases.foreign(root, None):        # 만료되지 않은 리스 전부
+        if item.get("malformed") or str(item.get("run_id") or "") != str(run_id):
+            continue
+        try:
+            data = leases.load(str(item.get("path")))
+        except (leases.LeaseError, OSError):
+            continue
+        pid = data.get("pid")
+        if not isinstance(pid, int) or pid <= 0 or pid == mine:
+            continue
+        if project.pid_alive(pid):
+            out.append(dict(item, pid=pid))
+    return out
+
+
 def check_foreign_leases(root: str, run_id: Optional[str]) -> Dict[str, Any]:
     """다른 run_id 의 **활성** 리스. 있으면 다른 세션이 같은 트리를 쓰고 있다는 뜻이다."""
     try:
         found = leases.foreign(root, run_id)
+        twins = _same_run_other_process(root, run_id)
     except leases.LeaseError as exc:
         return _check("foreign-lease", BLOCK, "리스 디렉토리를 스캔할 수 없다: %s" % exc)
+    if twins:
+        names = ["%s(pid=%s)" % (t.get("tid") or t.get("name"), t.get("pid")) for t in twins[:10]]
+        return _check("foreign-lease", BLOCK,
+                      "같은 run_id(%s)를 쓰는 **다른 살아 있는 러너**의 리스 %d건이 있다 (%s)."
+                      " run_id 가 같다는 이유로 서로의 태스크를 회수하면 살아 있는 자식의"
+                      " 작업이 통째로 사라진다 — 보수적으로 시작하지 않는다."
+                      " 한쪽을 끝내거나 `SDD_RUN_ID` 를 다르게 주고 다시 실행하라."
+                      % (run_id, len(twins), ", ".join(names)),
+                      leases=twins[:10])
     if not found:
         return _check("foreign-lease", OK, "외래 리스가 없다")
     names = ["%s(run=%s)" % (item.get("tid") or item.get("name"), item.get("run_id") or "?")

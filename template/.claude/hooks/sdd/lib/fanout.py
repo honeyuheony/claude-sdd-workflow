@@ -291,7 +291,13 @@ def critic_panel(dims: Sequence[str], paths: Sequence[str], *, root: str,
     전순서가 그것을 "판정 없음" 으로 접는다. 도구 실패는 절대 승인이 되지 않는다 (A19).
     """
     where = os.path.abspath(root)
-    names = [str(d) for d in dims if str(d).strip()]
+    # 중복 차원은 `spawn.parallel` 의 key 를 충돌시킨다(`critic-<dim>`) — 첫 자식이 고아가 되고
+    # 로그가 서로 덮어써진다. 순서를 지키며 유일화한다.
+    names: List[str] = []
+    for dim in dims:
+        name = str(dim)
+        if name.strip() and name not in names:
+            names.append(name)
     if not names:
         raise FanoutError("차원이 0개다 — 팬아웃할 것이 없다")
     stop = _budget_stop(ledger, "크리틱")

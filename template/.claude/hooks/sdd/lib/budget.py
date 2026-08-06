@@ -108,16 +108,25 @@ class Ledger:
     def __init__(self, root: str, run_id: str, *, run_usd: Optional[float] = None,
                  child_usd: Optional[float] = None, spent_usd: float = 0.0,
                  children: int = 0, unknown: int = 0,
-                 entries: Optional[List[Dict[str, Any]]] = None) -> None:
+                 entries: Optional[List[Dict[str, Any]]] = None,
+                 assumed_usd: float = 0.0, ceiling: int = 1) -> None:
         self.root = os.path.abspath(root)
         self.run_id = str(run_id or "adhoc")
         self.run_usd = amount(run_usd)
         self.child_usd = amount(child_usd)
         self.spent_usd = max(0.0, float(spent_usd or 0.0))
+        # 보수 계상분(봉투에 비용이 없던 자식)의 **별도 버킷**이다. `spent_usd` 의 부분집합이라
+        # 잔액 계산은 그대로지만, 보고에서 실측 소비와 뒤섞이면 "왜 상한에 닿았는지" 가 사라진다.
+        # (실측: 타임아웃 자식 하나가 1.0/1.0 을 만들었는데 그 1.0 은 아무도 측정한 적이 없다.)
+        self.assumed_usd = max(0.0, float(assumed_usd or 0.0))
         self.children = int(children or 0)
         self.unknown = int(unknown or 0)
         self.entries: List[Dict[str, Any]] = list(entries or [])
         self.reserved: Dict[str, float] = {}
+        #: 예약을 못 잡은(상한 미설정) 자식도 `release` 로 되돌릴 수 있어야 한다.
+        self.pending: set = set()
+        #: 동시 실행 상한. `child_usd` 미설정 시 기본 자식 상한을 `run_usd/ceiling` 으로 유도한다.
+        self.ceiling = max(1, int(ceiling or 1))
 
     # ── 적재 / 저장 ──
     @classmethod
@@ -135,6 +144,7 @@ class Ledger:
                    spent_usd=data.get("spent_usd") or 0.0,
                    children=data.get("children") or 0,
                    unknown=data.get("unknown") or 0,
+                   assumed_usd=data.get("assumed_usd") or 0.0,
                    entries=data.get("entries") if isinstance(data.get("entries"), list) else [])
 
     @property
@@ -160,9 +170,25 @@ class Ledger:
             return None
         return max(0.0, self.run_usd - self.spent_usd - self.reserved_usd)
 
+    def derived_child_usd(self) -> Optional[float]:
+        """`child_usd` 미설정 시 유도되는 기본 자식 상한 = `run_usd / ceiling`.
+
+        이것이 없으면 첫 자식이 **잔액 전부**를 예약해 `available()==0` 을 만들고,
+        `exhausted()` 가 참이 되어 동시 실행이 조용히 1 로 붕괴한다(ceiling 4 여도 1).
+        """
+        if self.child_usd is not None or self.run_usd is None or self.ceiling <= 1:
+            return None
+        return self.run_usd / float(self.ceiling)
+
     def child_cap(self) -> Optional[float]:
-        """이번 자식에게 실을 `--max-budget-usd`. None 이면 플래그를 붙이지 않는다."""
-        caps = [c for c in (self.child_usd, self.available()) if c is not None]
+        """이번 자식에게 실을 `--max-budget-usd`. None 이면 플래그를 붙이지 않는다.
+
+        `min(child_usd 또는 run_usd/ceiling, 잔액)`. 자식 상한이 **설정되어 있으면 그것이
+        정본**이다 — 잔액을 동시 자식 수로 쪼개 설정값보다 작게 주면 자식이 자기 상한에
+        닿아 중도 실패하고 그 돈은 통째로 버려진다. 설정이 없을 때만 몫을 유도한다.
+        """
+        caps = [c for c in (self.child_usd if self.child_usd is not None
+                            else self.derived_child_usd(), self.available()) if c is not None]
         return min(caps) if caps else None
 
     def admits(self) -> bool:
@@ -179,6 +205,7 @@ class Ledger:
         cap = self.child_cap()
         if cap is not None:
             self.reserved[str(key)] = float(cap)
+        self.pending.add(str(key))
         self.children += 1
         self.flush()
         return cap
@@ -187,10 +214,12 @@ class Ledger:
                exhausted: bool = False) -> Dict[str, Any]:
         """자식 1개를 정산한다. `cost is None` 이면 예약분을 전부 쓴 것으로 **보수 계상**한다."""
         held = self.reserved.pop(str(key), 0.0)
+        self.pending.discard(str(key))
         assumed = cost is None
         charged = float(held) if assumed else max(0.0, float(cost))
         if assumed:
             self.unknown += 1
+            self.assumed_usd += charged     # 실측이 아니다 — 소비에 넣되 따로도 센다
         self.spent_usd += charged
         entry = {"key": str(key), "cost_usd": round(charged, 6), "kind": str(kind),
                  "assumed": assumed, "child_exhausted": bool(exhausted),
@@ -202,8 +231,13 @@ class Ledger:
         return entry
 
     def release(self, key: str) -> None:
-        """자식이 뜨지도 못했다 — 예약만 되돌린다(소비 0)."""
-        if self.reserved.pop(str(key), None) is not None:
+        """자식이 뜨지도 못했다 — 예약만 되돌린다(소비 0).
+
+        상한 미설정이면 예약이 없다. 그래도 `children` 은 늘었으므로 되돌려야 한다.
+        """
+        had_reservation = self.reserved.pop(str(key), None) is not None
+        if had_reservation or str(key) in self.pending:
+            self.pending.discard(str(key))
             self.children = max(0, self.children - 1)
             self.flush()
 
@@ -213,6 +247,9 @@ class Ledger:
             "schema": SCHEMA, "run_id": self.run_id,
             "run_usd": self.run_usd, "child_usd": self.child_usd,
             "spent_usd": round(self.spent_usd, 6),
+            "assumed_usd": round(self.assumed_usd, 6),
+            "derived_child_usd": self.derived_child_usd(),
+            "ceiling": self.ceiling,
             "reserved_usd": round(self.reserved_usd, 6),
             "available_usd": None if self.available() is None else round(self.available(), 6),
             "children": self.children, "unknown": self.unknown,
@@ -223,9 +260,11 @@ class Ledger:
         return out
 
     def message(self) -> str:
-        return ("런 비용 상한 $%s 에 도달했다 (소비 $%.4f, 예약 $%.4f, 자식 %d개)"
+        assumed = (", 그중 보수 계상 $%.4f (비용 미상 자식 %d개)"
+                   % (self.assumed_usd, self.unknown)) if self.assumed_usd > 0 else ""
+        return ("런 비용 상한 $%s 에 도달했다 (소비 $%.4f, 예약 $%.4f, 자식 %d개%s)"
                 % (format_usd(self.run_usd) if self.run_usd else "-",
-                   self.spent_usd, self.reserved_usd, self.children))
+                   self.spent_usd, self.reserved_usd, self.children, assumed))
 
 
 # ── 보고용 조회 (`sdd status` / statusline) ─────────────────────────────────
@@ -278,6 +317,7 @@ def status(root: str, run_id: Optional[str] = None,
             "child_usd": (caps["child_usd"] if caps["child_usd"] is not None
                           else data.get("child_usd")),
             "spent_usd": round(float(data.get("spent_usd") or 0.0), 6),
+            "assumed_usd": round(float(data.get("assumed_usd") or 0.0), 6),
             "children": int(data.get("children") or 0),
             "unknown": int(data.get("unknown") or 0),
             "exhausted": bool(data.get("exhausted")),

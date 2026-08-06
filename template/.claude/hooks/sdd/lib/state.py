@@ -169,53 +169,100 @@ def ready_tasks(state: Dict[str, Any], only: Optional[Sequence[str]] = None) -> 
 
 
 def blocking_set(state: Dict[str, Any], only: Optional[Sequence[str]] = None) -> Dict[str, Any]:
-    """왜 아무것도 진행할 수 없는지 — SchedulerDeadlock 의 본문."""
+    """왜 아무것도 진행할 수 없는지 — SchedulerDeadlock 의 본문.
+
+    `--only` 가 선행을 범위 밖으로 밀어낸 교착은 **사용자가 만든 교착**이다. 그 사실을
+    말하지 않으면 "선행 미완" 만 보고 계획을 고치러 간다 — 고칠 것은 명령줄이다.
+    """
+    scope = {str(t) for t in only} if only else None
     status_by_tid = {t.get("tid"): t.get("status") for t in tasks(state)}
     report: Dict[str, Any] = {}
     for task in pending(state, only):
-        unmet = [{"tid": n, "status": status_by_tid.get(n, "unknown")}
-                 for n in (task.get("needs") or [])
-                 if status_by_tid.get(n) not in DONE_STATES]
+        unmet: List[Dict[str, Any]] = []
+        for need in (task.get("needs") or []):
+            if status_by_tid.get(need) in DONE_STATES:
+                continue
+            item = {"tid": need, "status": status_by_tid.get(need, "unknown")}
+            if scope is not None and str(need) not in scope:
+                # 키는 **범위 밖일 때만** 붙인다 — 평시 모양을 바꾸면 이 딕셔너리를 그대로
+                # 비교하는 쪽(테스트·보고)이 조용히 어긋난다.
+                item["scope_excluded"] = True
+            unmet.append(item)
+        excluded = [u["tid"] for u in unmet if u.get("scope_excluded")]
+        if unmet and excluded:
+            reason = ("선행 미완 — %s 가 --only 범위 밖이라 이 런에서는 절대 끝나지 않는다"
+                      % ", ".join(str(t) for t in excluded))
+        elif unmet:
+            reason = "선행 미완"
+        else:
+            reason = "실행 가능 상태가 아님 (%s)" % task.get("status")
         report[str(task.get("tid"))] = {
             "status": task.get("status"), "waiting_on": unmet,
-            "reason": "선행 미완" if unmet else "실행 가능 상태가 아님 (%s)" % task.get("status"),
+            "scope_excluded": bool(excluded), "reason": reason,
             "last_error": task.get("last_error")}
     return report
 
 
 # ── hook-events.jsonl tail-consume (D-07) ──────────────────────────────────
-def _cursor_path(events_path: str) -> str:
-    return events_path + ".cursor"
+def _cursor_slug(feature: str) -> str:
+    return "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in str(feature or "_"))
 
 
-def _read_cursor(events_path: str) -> int:
-    try:
-        with open(_cursor_path(events_path), "r", encoding="utf-8") as handle:
-            return int((handle.read() or "0").strip() or 0)
-    except (OSError, ValueError):
-        return 0
+def _cursor_path(events_path: str, feature: str = "") -> str:
+    """커서는 **feature 별**이다.
+
+    전역 `hook-events.jsonl` 은 여러 feature 가 공유한다. 커서가 하나면 featA 를 소비한
+    러너가 featB 의 이벤트까지 지나쳐 커서를 전진시키고, featB 는 그 이벤트를 **영원히**
+    보지 못한다(실측: featB 이벤트 2건이 그대로 증발했다).
+    """
+    return "%s.cursor-%s" % (events_path, _cursor_slug(feature)) if feature \
+        else events_path + ".cursor"
+
+
+def _read_cursor(events_path: str, feature: str = "") -> int:
+    for candidate in ([_cursor_path(events_path, feature)] +
+                      ([_cursor_path(events_path)] if feature else [])):
+        # 두 번째 후보는 구버전(전역 커서)의 위치다 — 업그레이드 직후 과거를 다시 소비하지
+        # 않도록 씨앗으로만 쓴다.
+        try:
+            with open(candidate, "r", encoding="utf-8") as handle:
+                return int((handle.read() or "0").strip() or 0)
+        except (OSError, ValueError):
+            continue
+    return 0
 
 
 def absorb_hook_events(root: str, state: Dict[str, Any],
-                       run_id: Optional[str] = None) -> Dict[str, Any]:
+                       run_id: Optional[str] = None,
+                       save: Optional[Any] = None) -> Dict[str, Any]:
     """훅이 append 한 이벤트를 state 에 접합한다. 러너만 호출한다.
+
+    `save` 를 주면 **커서를 전진시키기 전에** 그것을 호출한다. 커서만 먼저 전진하면
+    그 사이의 크래시가 이벤트를 통째로 삼킨다 — 재소비(중복)가 유실보다 낫다.
 
     반환: {"applied": n, "skipped": n, "events": [...]} — 소비된 이벤트 요약.
     """
     summary: Dict[str, Any] = {"applied": 0, "skipped": 0, "events": []}
     seen = set()
+    pending_cursors: List[Tuple[str, str, int]] = []
     for path in (project.hook_events_path(root, run_id or os.environ.get("SDD_RUN_ID")),
                  project.hook_events_path(root, None)):
         # 런 스코프 채널과 전역 채널을 **둘 다** 소비한다. 메인 세션 훅은 후자에 쓴다.
         if path in seen or not os.path.isfile(path):
             continue
         seen.add(path)
-        _absorb_one(path, state, summary)
+        _absorb_one(path, state, summary, pending_cursors)
+    if save is not None:
+        save()                      # 실패하면 예외가 올라가고 커서는 그대로 남는다
+    for path, feature, end in pending_cursors:
+        io.atomic_write(_cursor_path(path, feature), str(end))
     return summary
 
 
-def _absorb_one(path: str, state: Dict[str, Any], summary: Dict[str, Any]) -> None:
-    offset = _read_cursor(path)
+def _absorb_one(path: str, state: Dict[str, Any], summary: Dict[str, Any],
+                pending_cursors: List[Tuple[str, str, int]]) -> None:
+    feature = str(state.get("feature") or "")
+    offset = _read_cursor(path, feature)
     with open(path, "rb") as handle:  # tell/seek 를 바이트로 다루려면 바이너리여야 한다
         handle.seek(offset)
         raw = handle.read()
@@ -248,7 +295,7 @@ def _absorb_one(path: str, state: Dict[str, Any], summary: Dict[str, Any]) -> No
             summary["events"].append(event)
         else:
             summary["skipped"] += 1
-    io.atomic_write(_cursor_path(path), str(end))
+    pending_cursors.append((path, feature, end))
 
 
 def _apply_event(state: Dict[str, Any], event: Dict[str, Any]) -> bool:
@@ -272,6 +319,11 @@ def _apply_event(state: Dict[str, Any], event: Dict[str, Any]) -> bool:
     if kind == "phase":
         to = event.get("to")
         if not to:
+            return False
+        if not event.get("feature"):
+            # feature 없는 phase 이벤트는 **어느 feature 의 것인지 알 수 없다**. 현재 feature 에
+            # 무조건 적용하면 남의 세션이 낸 전이가 이 feature 의 페이즈를 옮긴다.
+            io.log("훅 phase 이벤트를 거부했다: feature 가 없다 (%s)" % to)
             return False
         try:
             transition(state, to, event.get("by") or "hook", event.get("at"))

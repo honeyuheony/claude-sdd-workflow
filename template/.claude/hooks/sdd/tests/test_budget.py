@@ -210,6 +210,42 @@ class TestLedger(SddTestCase):
         self.assertEqual(0.0, led.spent_usd)
         self.assertEqual(1.0, led.child_cap())
 
+    def test_release_also_undoes_the_child_count_when_there_is_no_cap(self):
+        """상한이 없으면 예약도 없다. 그래도 `children` 은 늘었으므로 되돌려야 한다 —
+        안 그러면 뜨지도 못한 자식이 보고서에 영원히 1명으로 남는다."""
+        led = self.ledger()
+        self.assertIsNone(led.reserve("a"))
+        led.release("a")
+        self.assertEqual(0, led.children)
+
+    def test_a_run_cap_alone_no_longer_collapses_concurrency_to_one(self):
+        """실측(수정 전): `run_usd` 만 설정하면 첫 자식이 **잔액 전부**를 예약해
+        available()==0 → exhausted() 가 되어 ceiling 4 에서도 동시 실행이 1 이었다.
+        `child_usd` 가 없으면 `run_usd / ceiling` 을 기본 자식 상한으로 유도한다."""
+        led = self.ledger(run_usd=10.0)
+        led.ceiling = 4
+        self.assertEqual(2.5, led.derived_child_usd())
+        caps = [led.reserve("T%d" % i) for i in range(4)]
+        self.assertEqual([2.5, 2.5, 2.5, 2.5], caps)
+        self.assertEqual(0.0, led.available())
+        self.assertTrue(all(c > 0 for c in caps), "상한 0(=무제한) 자식이 떴다")
+
+    def test_an_explicit_child_cap_is_never_shrunk_by_the_derivation(self):
+        led = self.ledger(run_usd=10.0, child_usd=1.0)
+        led.ceiling = 4
+        self.assertIsNone(led.derived_child_usd())
+        self.assertEqual(1.0, led.child_cap())
+
+    def test_assumed_cost_is_reported_separately_from_measured_spend(self):
+        """보수 계상은 상한을 지키기 위해 필요하지만, 실측 소비와 뒤섞이면 '왜 상한에
+        닿았는지' 가 사라진다 (실측: 타임아웃 자식 하나가 1.0/1.0 을 만들었다)."""
+        led = self.ledger(run_usd=1.0, child_usd=0.5)
+        led.reserve("a")
+        led.settle("a", None, kind="timeout")
+        self.assertEqual(0.5, led.assumed_usd)
+        self.assertEqual(0.5, led.snapshot()["assumed_usd"])
+        self.assertIn("보수 계상", led.message())
+
     def test_ledger_is_a_file_so_detached_runs_and_status_agree(self):
         root = self.project(git_init=False)
         led = budget.Ledger.load(root, "r_p", {"budget": {"run_usd": 2.0}})
@@ -343,6 +379,23 @@ class TestSchedulerBudget(SddTestCase):
         self.assertTrue(report["budget_stopped"])
         self.assertEqual(0.5, report["budget"]["run_usd"])
         self.assertGreater(report["budget"]["spent_usd"], 0.0)
+
+    def test_a_run_cap_alone_keeps_the_scheduler_parallel(self):
+        """스케줄러 경로에서도 같은 것을 고정한다 — ceiling 3 이면 자식 3개가 함께 뜬다."""
+        sch = self.scheduler([ts.task("T00%d" % i, writes=["src/t%d/**" % i])
+                              for i in range(1, 4)],
+                             {"run_usd": 9.0, "child_usd": None}, ceiling=3)
+        sch.budget.ceiling = 3
+        self.assertEqual(3, sch._admit())
+        self.assertEqual([3.0, 3.0, 3.0], [sch.budget.reserved[t] for t in
+                                           ("T001", "T002", "T003")])
+
+    def test_budget_squeeze_on_concurrency_is_degraded_not_silent(self):
+        sch = self.scheduler([ts.task("T00%d" % i, writes=["src/t%d/**" % i])
+                              for i in range(1, 4)],
+                             {"run_usd": 0.5, "child_usd": 0.5}, ceiling=3)
+        sch._admit()
+        self.assertIn("budget-concurrency", [d["kind"] for d in sch.degradations])
 
     def test_unknown_cost_is_degraded_not_swallowed(self):
         sch = self.scheduler([ts.task("T001")], {"run_usd": 1.0, "child_usd": 0.5})

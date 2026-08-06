@@ -165,6 +165,28 @@ class TestForeignLeases(PreflightBase):
                             expires_at="2000-01-01T00:00:00Z")
         self.assertTrue(preflight.run(self.root, run_id="r_mine")["ok"])
 
+    def test_a_twin_runner_with_the_same_run_id_is_blocked(self):
+        """`SDD_RUN_ID` 를 손으로 고정한 두 러너는 run_id 비교만으로는 서로를 못 본다 —
+        그러면 서로의 `running` 태스크를 회수해 살아 있는 자식의 작업이 사라진다.
+        소유의 근거는 run_id 가 아니라 **보유 프로세스의 생존**이다."""
+        child = conftest.subprocess.Popen([sys.executable, "-c", "import time;time.sleep(30)"])
+        self.addCleanup(child.kill)
+        conftest.make_lease(self.root, FEATURE, "T001", ["src/**"], run_id="r_mine",
+                            pid=child.pid)
+        result = preflight.run(self.root, run_id="r_mine")
+        self.assertFalse(result["ok"])
+        self.assertIn("run_id", find(result, "foreign-lease")["message"])
+
+    def test_my_own_pid_is_not_a_twin(self):
+        conftest.make_lease(self.root, FEATURE, "T001", ["src/**"], run_id="r_mine",
+                            pid=os.getpid())
+        self.assertTrue(preflight.run(self.root, run_id="r_mine")["ok"])
+
+    def test_a_dead_pid_of_my_run_id_is_not_a_twin(self):
+        conftest.make_lease(self.root, FEATURE, "T001", ["src/**"], run_id="r_mine",
+                            pid=conftest.dead_pid())
+        self.assertTrue(preflight.run(self.root, run_id="r_mine")["ok"])
+
     def test_unreadable_lease_counts_as_foreign(self):
         """'내 것인지 모른다' 는 '내 것' 이 아니다 (fail-closed)."""
         path = os.path.join(self.root, ".sdd", "leases", "%s__T009.json" % FEATURE)

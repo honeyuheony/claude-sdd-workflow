@@ -148,11 +148,17 @@ def revert_merge(root: str, merge_sha: str, mainline: int = 1) -> GitResult:
 # ── 관측 write-set (D-31) ───────────────────────────────────────────────────
 @dataclass(frozen=True)
 class ChangeSet:
-    """git 이 관측한 변경 경로 집합. 에이전트 자기 신고가 아니다."""
+    """git 이 관측한 변경 경로 집합. 에이전트 자기 신고가 아니다.
+
+    `ignored` 는 **게이트 밖**의 별도 관측이다. gitignore 된 경로(`dist/`, `secrets.env`)는
+    리스 부분집합 검사에 넣으면 `.venv/`·`.sdd/` 같은 정상 잔재까지 전부 위반이 되어
+    게이트가 무의미해진다. 그래서 집합에는 넣지 않고 **사유가 다른 관측**으로 따로 보고한다.
+    """
 
     paths: Tuple[str, ...] = ()
     unbounded: bool = False
     reasons: Tuple[str, ...] = ()
+    ignored: Tuple[str, ...] = ()
 
     def __iter__(self) -> Iterator[str]:
         for path in self.paths:
@@ -170,12 +176,38 @@ class ChangeSet:
         return list(self)
 
 
-def _porcelain_paths(root: str) -> Tuple[List[str], List[str]]:
-    """`status --porcelain -uall -z` 를 파싱한다. 디렉토리 엔트리는 열거 불가 사유로 돌려준다."""
-    res = run(["status", "--porcelain", "-uall", "-z"], root, check=True)
+#: gitignore 관측은 보고용이라 무한정 담지 않는다. 잘리면 잘렸다고 말한다.
+MAX_IGNORED = 200
+
+
+def _unreadable(text: str) -> bool:
+    """surrogateescape 로 살아남은 비-UTF8 바이트가 있는가.
+
+    이런 문자열은 `json.dump` 에서 UnicodeEncodeError 로 터진다 — 파일명 하나가
+    스케줄러 전체를 죽이는 경로다. 경로로 취급하지 않고 **열거 불가 사유**로 접는다.
+    """
+    return any("\ud800" <= ch <= "\udfff" for ch in text)
+
+
+def _safe(text: str) -> str:
+    """사유 문자열에 실을 수 있게 이스케이프한다 (JSON 직렬화 가능해야 한다)."""
+    return text.encode("utf-8", "backslashreplace").decode("ascii", "replace")
+
+
+def _porcelain_paths(root: str, *, ignored: bool = False
+                     ) -> Tuple[List[str], List[str], List[str]]:
+    """`status --porcelain -uall -z` 를 파싱한다. 디렉토리 엔트리는 열거 불가 사유로 돌려준다.
+
+    반환은 `(paths, reasons, ignored_paths)`.
+    """
+    argv = ["status", "--porcelain", "-uall", "-z"]
+    if ignored:
+        argv.append("--ignored=matching")
+    res = run(argv, root, check=True)
     fields = res.stdout_bytes.decode("utf-8", "surrogateescape").split("\0")
     paths: List[str] = []
     reasons: List[str] = []
+    ignored_paths: List[str] = []
     index = 0
     while index < len(fields):
         entry = fields[index]
@@ -183,41 +215,65 @@ def _porcelain_paths(root: str) -> Tuple[List[str], List[str]]:
         if not entry:
             continue
         # porcelain v1 은 `XY<space>path` 고정 폭이다. ' M f' 처럼 X 가 공백일 수 있으므로
-        # partition(" ") 로 쪼개면 안 된다.
-        code, path = entry[:2], entry[3:].strip()
+        # partition(" ") 로 쪼개면 안 된다. `-z` 는 인용하지 않으므로 **strip 도 하면 안 된다** —
+        # ' spaced.py' 를 'spaced.py' 로 바꾸면 리스에 없는 파일이 리스 안으로 둔갑한다.
+        code, path = entry[:2], entry[3:]
         if code[:1] in ("R", "C") or code[1:2] in ("R", "C"):
             if index < len(fields) and fields[index]:
-                paths.append(fields[index].strip())  # 원본 경로도 관측 집합이다
+                origin = fields[index]
                 index += 1
+                if _unreadable(origin):
+                    reasons.append("열거 불가한 비-UTF8 경로: %s" % _safe(origin))
+                else:
+                    paths.append(origin)         # 원본 경로도 관측 집합이다
         if not path:
+            continue
+        if _unreadable(path):
+            reasons.append("열거 불가한 비-UTF8 경로: %s" % _safe(path))
+            continue
+        if code == "!!":
+            ignored_paths.append(path)           # 게이트 밖 — 별도 사유로 보고한다
             continue
         if path.endswith("/"):
             # F-19: 중첩 워크트리·비-git 하위트리는 디렉토리 1건으로만 보고된다 → 열거 불가
             reasons.append("열거 불가한 디렉토리 엔트리: %s" % path)
             continue
         paths.append(path)
-    return paths, reasons
+    return paths, reasons, ignored_paths
 
 
 def changed_paths(root: str, base: Optional[str] = None,
-                  branch: Optional[str] = None) -> ChangeSet:
+                  branch: Optional[str] = None, *, ignored: bool = True) -> ChangeSet:
     """관측 write-set = 커밋된 diff ∪ 워킹트리 status (D-31).
 
     자기 신고(`TASK_RESULT.files_written`)를 **대체**한다. 열거 불가 엔트리가 하나라도
     있으면 unbounded 로 표시되어 리스 부분집합 검사가 자동으로 실패한다.
+
+    `--diff-filter` 는 쓰지 않는다 — `ACMRD` 는 `T`(typechange: 파일 → 심링크)를 빠뜨려서
+    자식이 `keep.txt` 를 `/etc/passwd` 심링크로 바꾼 커밋이 **관측 집합에서 사라졌다**(실측).
     """
     paths: List[str] = []
     reasons: List[str] = []
     if base and branch:
-        diff = run(["diff", "--name-only", "--diff-filter=ACMRD", "-z", base, branch], root)
+        diff = run(["diff", "--name-only", "-z", base, branch], root)
         if not diff.ok:
             return ChangeSet((), True, ("diff 실패: " + diff.stderr.strip()[:200],))
-        paths.extend(f.strip() for f in diff.nul_fields())
-    porc, porc_reasons = _porcelain_paths(root)
+        for field in diff.stdout_bytes.decode("utf-8", "surrogateescape").split("\0"):
+            if not field:
+                continue
+            if _unreadable(field):
+                reasons.append("열거 불가한 비-UTF8 경로: %s" % _safe(field))
+                continue
+            paths.append(field)
+    porc, porc_reasons, ignored_paths = _porcelain_paths(root, ignored=ignored)
     paths.extend(porc)
     reasons.extend(porc_reasons)
     unique = tuple(sorted({p.replace("\\", "/") for p in paths if p}))
-    return ChangeSet(unique, bool(reasons), tuple(reasons))
+    seen_ignored = sorted({p.replace("\\", "/") for p in ignored_paths if p})
+    if len(seen_ignored) > MAX_IGNORED:
+        seen_ignored = seen_ignored[:MAX_IGNORED] + ["…(%d건 생략)" % (len(seen_ignored)
+                                                                      - MAX_IGNORED)]
+    return ChangeSet(unique, bool(reasons), tuple(reasons), tuple(seen_ignored))
 
 
 # ── 워크트리 ────────────────────────────────────────────────────────────────

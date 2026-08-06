@@ -441,17 +441,37 @@ class TestIntegrate(IntegrateBase):
         self.assertEqual(out["outcome"], "done-unverified")
         self.assertEqual(state.get_task(self.st, "T001")["status"], "done-unverified")
 
-    def test_already_landed_is_observed_before_merging(self):
+    def _land(self):
+        """T001 의 커밋을 통합 브랜치에 미리 랜딩시킨다 (앞선 런이 머지해 둔 상태)."""
         self.lease()
         self.touch("src/t001/a.py")
         git(self.slot, "add", "-A")
         git(self.slot, "commit", "-qm", "T001")
         git(self.root, "merge", "--no-ff", "--no-edit", "-m", "pre", self.branch)
-        head = gitq.head(self.root)
+        return gitq.head(self.root)
+
+    def test_already_landed_is_observed_before_merging(self):
+        head = self._land()
+        state.set_task(self.st, "T001", verify="exit 0")
         out = self.sch.integrate("T001", None)
         self.assertTrue(out["already"])
         self.assertEqual(out["outcome"], "done")
         self.assertEqual(gitq.head(self.root), head)           # 다시 머지하지 않았다
+
+    def test_already_landed_without_a_verify_command_is_not_a_full_done(self):
+        """already 경로도 검증을 건너뛰지 않는다 — 명령이 없으면 done-unverified 로 낮춘다."""
+        head = self._land()
+        out = self.sch.integrate("T001", None)
+        self.assertTrue(out["already"])
+        self.assertEqual(out["outcome"], "done-unverified")
+        self.assertEqual(gitq.head(self.root), head)
+
+    def test_already_landed_with_a_failing_verify_is_not_done(self):
+        self._land()
+        state.set_task(self.st, "T001", verify="exit 7")
+        out = self.sch.integrate("T001", None)
+        self.assertEqual(out["outcome"], "failed")
+        self.assertEqual(state.get_task(self.st, "T001")["status"], "failed")
 
     def test_conflict_aborts_and_requeues_without_llm_merge(self):
         self.lease()
@@ -836,6 +856,227 @@ class TestResidueAndDegradation(SddTestCase):
         self.assertEqual(len(sch.degradations), 1)
         on_disk = io.read_json(os.path.join(project.run_dir(root, "r_d"), "degradations.json"))
         self.assertEqual(on_disk[0]["message"], "무언가 강등됐다")
+
+
+# ── H1: 아무것도 쓰지 않은 자식 ─────────────────────────────────────────────
+class TestNoOpChild(IntegrateBase):
+    """`checkout -B branch base` 때문에 게으른 자식의 브랜치는 base 그 자체다.
+
+    base 는 언제나 HEAD 의 조상이라 A15 "이미 랜딩했는가" 검사가 **항상 참**이 되고,
+    실측(수정 전)에서 아무 파일도 만들지 않은 자식이 verify 한 번 없이 `done` 이 되어
+    `tasks_done` 를 올렸다. 관측 write-set 도 비어 있어 리스 게이트조차 통과했다.
+    """
+
+    def marker(self):
+        return os.path.join(self.tmpdir, "verify-ran.marker")
+
+    def test_a_child_that_wrote_nothing_fails_and_never_reaches_verify(self):
+        self.lease()
+        state.set_task(self.st, "T001", verify="touch %s; exit 0" % self.marker())
+        out = self.sch.integrate("T001", {"files_written": []})
+        self.assertEqual(out["outcome"], "failed")
+        self.assertEqual(out["kind"], "no-op")
+        self.assertEqual(state.get_task(self.st, "T001")["status"], "failed")
+        self.assertEqual(self.st["counters"].get("tasks_done", 0), 0)
+        self.assertNotIn("T001", self.sch.succeeded)
+        self.assertFalse(os.path.exists(self.marker()), "no-op 인데 verify 를 돌렸다")
+        self.assertTrue(self.sch.residue)
+
+    def test_a_readonly_task_may_legitimately_write_nothing(self):
+        """`writes:` 가 빈 태스크는 아무것도 안 남기는 것이 정상이다 — verify 가 판정한다."""
+        self.lease([])
+        state.set_task(self.st, "T001", writes=[], verify="exit 0")
+        self.assertEqual(self.sch.integrate("T001", None)["outcome"], "done")
+
+    def test_a_child_that_committed_something_is_unaffected(self):
+        self.lease()
+        self.touch("src/t001/a.py")
+        state.set_task(self.st, "T001", verify="exit 0")
+        self.assertEqual(self.sch.integrate("T001", None)["outcome"], "done")
+
+
+# ── H3: 종료 순서 ───────────────────────────────────────────────────────────
+class KillRecorder(FakeSpawn):
+    """`kill_stray` 시점에 무장이 아직 살아 있었는지를 기록한다."""
+
+    def __init__(self, root, survivors=()):
+        super().__init__()
+        self.root = root
+        self.order = []
+        self.survivors = list(survivors)
+
+    def kill_stray(self, project_root, run_id):
+        self.order.append(("kill_stray", project.armed(project_root) is not None))
+        return ([{"file": "T001.pid.json", "key": "T001", "pid": 1, "action": "sigterm"}]
+                + self.survivors)
+
+
+class TestShutdownOrder(LoopBase):
+    def scheduler_with(self, survivors=()):
+        sch = self.scheduler([task("T001")])
+        self.spawn = KillRecorder(self.root, survivors)
+        schedule.spawn = self.spawn
+        sch.armed_path = schedule.arm(self.root, "r_loop", os.getpid(), ttl_s=60)
+        return sch
+
+    def test_children_are_killed_before_the_guard_is_disarmed(self):
+        """실측(수정 전): shutdown 이 disarm → release_all → gc 만 했다. `kill_stray` 는
+        아예 호출되지 않았고, 무장이 먼저 사라져 살아남은 고아 자식이 훅의 fail-open
+        경로로 들어가 **무제한 쓰기 권한**을 얻었다."""
+        sch = self.scheduler_with()
+        sch.shutdown()
+        self.assertEqual([("kill_stray", True)], self.spawn.order,
+                         "자식을 끊기 전에 무장이 이미 해제되어 있었다")
+        self.assertIsNone(project.armed(self.root))            # 자식 확인 후에는 해제한다
+        self.assertIn("child-killed", [d["kind"] for d in sch.degradations])
+
+    def test_a_surviving_child_keeps_the_guard_armed(self):
+        sch = self.scheduler_with(survivors=[{"key": "T002", "pid": 2, "action": "survived"}])
+        sch.shutdown()
+        self.assertIsNotNone(project.armed(self.root), "고아가 살아 있는데 무장을 풀었다")
+        kinds = [d["kind"] for d in sch.degradations]
+        self.assertIn("child-survived", kinds)
+        self.assertIn("armed-kept", kinds)
+
+    def test_shutdown_is_idempotent(self):
+        sch = self.scheduler_with()
+        sch.shutdown()
+        sch.shutdown()
+        self.assertEqual(1, len(self.spawn.order))
+
+    def test_context_manager_cleans_up_on_keyboard_interrupt(self):
+        sch = self.scheduler_with()
+        with self.assertRaises(KeyboardInterrupt):
+            with sch:
+                raise KeyboardInterrupt()
+        self.assertEqual([("kill_stray", True)], self.spawn.order)
+        self.assertIsNone(project.armed(self.root))
+
+    def test_execute_cleans_up_when_the_loop_explodes(self):
+        sch = self.scheduler_with()
+
+        def boom():
+            raise KeyboardInterrupt()
+
+        sch.boot = lambda: None
+        sch.loop = boom
+        with self.assertRaises(KeyboardInterrupt):
+            sch.execute()
+        self.assertEqual([("kill_stray", True)], self.spawn.order)
+
+
+# ── H4: 디스패치 시점 베이스 ────────────────────────────────────────────────
+class TestDispatchBase(LoopBase):
+    def test_base_is_reinterpreted_at_dispatch_not_at_requeue(self):
+        """실측(수정 전): requeue 가 못박아 둔 옛 base 로 재실행하면 그 사이 머지된 남의
+        경로가 `diff base..HEAD` 에 섞여 재시도가 **언제나** lease-violation 이 됐다."""
+        sch = self.scheduler([task("T001", base_sha="0" * 40, status="needs-rebase")])
+        sch.st["integration_sha"] = "b" * 40
+        sch._admit()
+        self.assertEqual("b" * 40, self.pool.claims[-1]["base_sha"])
+        self.assertEqual("b" * 40, state.get_task(sch.st, "T001")["base_sha"])
+
+    def test_l3_pins_its_base_to_the_real_head(self):
+        sch = self.scheduler([task("T001", isolation="L3", base_sha="0" * 40)])
+        sch.st["integration_sha"] = "b" * 40
+        self.git._head = "c" * 40
+        sch._admit()
+        self.assertEqual("c" * 40, state.get_task(sch.st, "T001")["base_sha"])
+
+
+# ── H6: 되돌림 실패가 태스크를 가두지 않는다 ────────────────────────────────
+class TestIntegrationStuck(IntegrateBase):
+    def setUp(self):
+        super().setUp()
+        self.saved_revert = gitq.revert_merge
+        gitq.revert_merge = lambda root, sha, mainline=1: gitq.GitResult(
+            ("git", "revert"), 1, b"", b"simulated revert failure", root)
+        self.addCleanup(lambda: setattr(gitq, "revert_merge", self.saved_revert))
+
+    def test_a_failed_revert_leaves_the_task_runnable_and_records_the_observed_head(self):
+        """`integrating` 인 채로 끝나면 그 태스크는 runnable 도 terminal 도 아니라
+        다음 런이 SchedulerDeadlock 으로 즉사한다 (회복 경로가 손편집뿐이다)."""
+        self.lease()
+        self.touch("src/t001/a.py")
+        state.set_task(self.st, "T001", verify="exit 1")
+        with self.assertRaises(schedule.IntegrationError):
+            self.sch.integrate("T001", None)
+        record = state.get_task(self.st, "T001")
+        self.assertIn(record["status"], state.RUNNABLE_STATES)
+        self.assertEqual(self.st["integration_sha"], gitq.head(self.root),
+                         "되돌리지 못한 머지 이전을 가리키면 재개가 미검증 머지 위에서 돈다")
+        self.assertEqual(record["base_sha"], gitq.head(self.root))
+        self.assertTrue(self.sch.keep_armed)
+        self.assertIn("integration-stuck", [d["kind"] for d in self.sch.degradations])
+        kinds = [io.read_json(p)["exit_kind"] for p in self.sch.residue]
+        self.assertIn("integration_stuck", kinds)
+
+    def test_the_guard_stays_armed_after_such_a_run(self):
+        self.lease()
+        self.touch("src/t001/a.py")
+        state.set_task(self.st, "T001", verify="exit 1")
+        self.sch.armed_path = schedule.arm(self.root, "r_test", os.getpid(), ttl_s=60)
+        with self.assertRaises(schedule.IntegrationError):
+            self.sch.integrate("T001", None)
+        self.sch.shutdown()
+        self.assertIsNotNone(project.armed(self.root),
+                             "미검증 머지가 남았는데 무장을 풀면 다음 세션이 그 위에서 일한다")
+
+
+class TestIntegratingReclaim(LoopBase):
+    def test_an_integrating_leftover_is_reclaimed_like_running(self):
+        sch = self.scheduler([task("T001", status="integrating")])
+        sch._reclaim_running()
+        self.assertEqual("pending", state.get_task(sch.st, "T001")["status"])
+        self.assertIn("running-reclaimed", [d["kind"] for d in sch.degradations])
+
+
+# ── M11 / M13 ───────────────────────────────────────────────────────────────
+class TestStateSanity(LoopBase):
+    def test_duplicate_tids_are_refused_at_boot(self):
+        """중복 TID 는 `set_task` 가 첫 항목만 갱신하므로 두 번째가 영원히 pending 으로
+        남아 **무한 스폰 루프**가 된다 (실측: 120초 타임아웃까지 계속 돌았다)."""
+        sch = self.scheduler([task("T001"), task("T001", writes=["src/x/**"])])
+        with self.assertRaises(schedule.ScheduleError) as caught:
+            sch._assert_unique_tids()
+        self.assertIn("T001", str(caught.exception))
+
+    def test_empty_tid_is_refused(self):
+        sch = self.scheduler([task("")])
+        with self.assertRaises(schedule.ScheduleError):
+            sch._assert_unique_tids()
+
+    def test_the_loop_has_a_hard_round_limit(self):
+        sch = self.scheduler([task("T001")])
+        sch._round_limit = lambda: 2
+        sch._admit = lambda: 1                    # 진행하지 않는 admission 을 흉내낸다
+        with self.assertRaises(schedule.ScheduleError) as caught:
+            sch.loop()
+        self.assertIn("라운드", str(caught.exception))
+
+    def test_a_lease_held_by_a_live_process_is_not_reclaimed_even_with_our_run_id(self):
+        """같은 `SDD_RUN_ID` 를 가진 두 러너가 서로의 running 태스크를 뺏으면 살아 있는
+        자식의 작업이 통째로 사라진다. 소유의 근거는 run_id 가 아니라 **프로세스 생존**이다.
+
+        (리스에 `pid` 를 싣는 것은 `lib/leases.py` 몫이다 — 여기서는 그 필드가 있을 때의
+         판정만 고정한다.)
+        """
+        child = conftest.subprocess.Popen([conftest.sys.executable, "-c",
+                                           "import time;time.sleep(30)"])
+        self.addCleanup(child.kill)
+        path = conftest.make_lease(self.root, FEATURE, "T001", ["src/t001/**"],
+                                   run_id="r_loop", pid=child.pid)
+        sch = self.scheduler([task("T001", status="running", lease=path)])
+        sch._reclaim_running()
+        self.assertEqual("running", state.get_task(sch.st, "T001")["status"])
+        self.assertIn("running-lease-live", [d["kind"] for d in sch.degradations])
+
+    def test_a_lease_of_a_dead_process_is_still_reclaimed(self):
+        path = conftest.make_lease(self.root, FEATURE, "T001", ["src/t001/**"],
+                                   run_id="r_loop", pid=conftest.dead_pid())
+        sch = self.scheduler([task("T001", status="running", lease=path)])
+        sch._reclaim_running()
+        self.assertEqual("pending", state.get_task(sch.st, "T001")["status"])
 
 
 # ── 소스 규율 (D-33) ────────────────────────────────────────────────────────

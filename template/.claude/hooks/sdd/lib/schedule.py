@@ -301,6 +301,10 @@ class Scheduler:
         self.retried: List[Dict[str, Any]] = []
         self.integrated: List[Dict[str, Any]] = []
         self.armed_path: Optional[str] = None
+        self._shutdown_done = False
+        #: 설정되면 shutdown 이 무장을 **해제하지 않는다** (통합 브랜치가 미검증 상태다).
+        self.keep_armed: Optional[str] = None
+        self._budget_squeezed = False
 
     # ── 잡동사니 ──
     @property
@@ -366,8 +370,30 @@ class Scheduler:
         if not result.get("ok"):
             raise ScheduleError(preflight.summary(result))
 
+    def _lease_is_live(self, task: Dict[str, Any]) -> bool:
+        """이 태스크의 리스를 **지금 살아 있는 다른 프로세스**가 쥐고 있는가.
+
+        run_id 비교만으로는 부족하다 — `SDD_RUN_ID` 를 손으로 고정한 두 러너는 run_id 가
+        같아서 서로의 `running` 태스크를 회수해 버린다(실측). 소유의 근거는 보유 프로세스의
+        생존이고, pid 가 없는 리스에 한해서만 run_id 비교로 되돌아간다.
+        """
+        path = task.get("lease")
+        if not path:
+            return False
+        candidate = path if os.path.isabs(path) else os.path.join(self.root, path)
+        try:
+            data = leases.load(candidate)
+        except (leases.LeaseError, OSError):
+            return False
+        if not isinstance(data, dict) or io.expired(data.get("expires_at")):
+            return False
+        pid = data.get("pid")
+        if isinstance(pid, int) and pid > 0:
+            return pid != os.getpid() and project.pid_alive(pid)
+        return str(data.get("run_id") or "") != self.run_id
+
     def _reclaim_running(self) -> None:
-        """이 런에 속하지 않는 `running` 잔재를 `pending` 으로 되돌린다.
+        """이 런에 속하지 않는 `running`/`integrating` 잔재를 `pending` 으로 되돌린다.
 
         `running` 은 `RUNNABLE_STATES` 에 없다. 앞선 런이 abort/crash 로 끊기면 그때
         `running` 이던 태스크는 **영원히** 승인되지 않고 스케줄러는 매번 교착으로 끝난다
@@ -376,31 +402,42 @@ class Scheduler:
         닫혀 있다. 살아 있는 리스가 있으면 손대지 않는다 — 그것은 잔재가 아니라 경합이다.
         """
         for task in state.tasks(self.st):
-            if task.get("status") != "running":
+            status = task.get("status")
+            if status not in ("running", "integrating"):
                 continue
             tid = str(task.get("tid"))
-            path = task.get("lease")
-            live = False
-            if path:
-                candidate = path if os.path.isabs(path) else os.path.join(self.root, path)
-                try:
-                    data = leases.load(candidate)
-                except (leases.LeaseError, OSError):
-                    data = None
-                if isinstance(data, dict) and not io.expired(data.get("expires_at")):
-                    live = str(data.get("run_id") or "") != self.run_id
-            if live:
+            if self._lease_is_live(task):
                 self._degrade("running-lease-live",
-                              "%s 가 running 인데 다른 런의 유효한 리스가 있다 — 건드리지 않는다"
-                              % tid)
+                              "%s 가 %s 인데 살아 있는 다른 프로세스의 리스가 있다 —"
+                              " 건드리지 않는다" % (tid, status))
                 continue
             state.set_task(self.st, tid, status="pending", lease=None,
-                           last_error="이전 런의 running 잔재를 회수했다 (abort/crash)")
+                           last_error="이전 런의 %s 잔재를 회수했다 (abort/crash)" % status)
             self._degrade("running-reclaimed",
-                          "%s 를 running → pending 으로 회수했다 (앞선 런의 잔재)" % tid)
+                          "%s 를 %s → pending 으로 회수했다 (앞선 런의 잔재)" % (tid, status))
+
+    def _assert_unique_tids(self) -> None:
+        """중복 TID 는 **무한 스폰 루프**다.
+
+        `state.set_task` 는 처음 매치한 태스크만 갱신하므로 두 번째 동명 태스크는 영원히
+        `pending` 으로 남고 `_admit` 이 매 라운드 그것을 다시 띄운다. 정상 경로는
+        `plan.py` 가 막지만 state 가 손상되면 무인 실행이 무한히 돈다 — 여기서 즉시 끊는다.
+        """
+        seen: Dict[str, int] = {}
+        for task in state.tasks(self.st):
+            tid = str(task.get("tid") or "")
+            seen[tid] = seen.get(tid, 0) + 1
+        dupes = sorted(tid for tid, n in seen.items() if n > 1)
+        if dupes:
+            raise ScheduleError("state.json 에 중복 TID 가 있다: %s — 계획을 고치거나"
+                                " 중복 항목을 제거한 뒤 다시 실행하라 (무한 스폰 방지)"
+                                % ", ".join(dupes))
+        if "" in seen:
+            raise ScheduleError("TID 가 비어 있는 태스크가 있다 — 계획을 고쳐라")
 
     def boot(self) -> None:
         self._preflight()
+        self._assert_unique_tids()
         self._reclaim_running()
         try:
             base = self.st.get("integration_sha") or self.st.get("base_sha") or gitq.head(self.root)
@@ -414,9 +451,15 @@ class Scheduler:
             raise ScheduleError("워크트리 풀을 준비할 수 없다: %s" % exc) from exc
         for message in ensured.get("degradations") or []:
             self._degrade("bootstrap", str(message))
+        for item in ensured.get("reclaimed_slots") or []:
+            self._degrade("pool-stale-tid",
+                          "앞선 런의 잔재 tid %s 가 pool-%s 를 점유하고 있어 비웠다"
+                          % (item.get("tid"), item.get("slot")), **item)
         final = ceiling(self.root, self.cfg, requested=self.requested_ceiling,
                         pool_size=len(ensured.get("slots") or []))
         self.ceiling = final["value"]
+        # 자식 상한 유도의 근거다 — `child_usd` 가 없으면 `run_usd/ceiling` 이 기본 상한이 된다.
+        self.budget.ceiling = self.ceiling
         if final["clamped"] or final["floored"]:
             self._degrade("ceiling-clamped",
                           "동시 실행 상한이 %d 로 조정되었다 (요청 %d, 구속: %s)"
@@ -425,18 +468,79 @@ class Scheduler:
         self.armed_path = arm(self.root, self.run_id, os.getpid(), config=self.cfg)
 
     def shutdown(self) -> None:
-        if self.armed_path:
-            disarm(self.root, self.run_id)
+        """런 종료 정리. **순서가 곧 안전이다.**
+
+        1. 자식을 먼저 끊는다. 2. 리스를 놓는다. 3. 자식이 정말 죽었을 때만 무장을 해제한다.
+
+        반대 순서(예전 코드: disarm → release_all → pool.gc, `kill_stray` 없음)는 최악이다 —
+        고아 자식이 살아 있는데 `enforce.json` 이 먼저 사라지면 훅이 fail-closed 를 그만두고
+        `_pass()` 로 떨어져 **리스 없는 자식이 무제한 쓰기 권한**을 얻는다. 실측: 런이
+        IntegrationError 로 끝난 뒤에도 `claude -p` 자식과 `sleep 120` 손자가 생존했고
+        `enforce.json` 은 이미 지워져 있었다.
+        """
+        if self._shutdown_done:
+            return                      # 컨텍스트 매니저와 finally 가 겹쳐 들어와도 1회다
+        self._shutdown_done = True
+        survivors: List[Dict[str, Any]] = []
+        try:
+            strays = spawn.kill_stray(self.root, self.run_id)
+        except Exception as exc:
+            strays = []
+            self._degrade("kill-stray", "자식 정리에 실패했다 (고아가 남았을 수 있다): %s" % exc)
+        killed = [s for s in strays if s.get("action") in ("sigterm", "sigkill")]
+        survivors = [s for s in strays if s.get("action") in ("survived",
+                                                              "skipped-fingerprint-mismatch")]
+        if killed:
+            self._degrade("child-killed",
+                          "런 종료 시 살아 있던 자식 %d개를 끊었다: %s"
+                          % (len(killed), ", ".join(str(s.get("key")) for s in killed)),
+                          strays=killed)
+        if survivors:
+            self._degrade("child-survived",
+                          "자식 %d개가 종료 신호에도 살아남았다 — 무장을 유지한 채 끝낸다"
+                          " (리스 없는 쓰기는 훅이 계속 거부한다): %s"
+                          % (len(survivors), ", ".join(str(s.get("key")) for s in survivors)),
+                          strays=survivors)
         try:
             leases.release_all(self.root, self.feature)
         except Exception as exc:  # 정리 실패가 보고를 막으면 안 된다
             self._degrade("lease-release", "리스 정리 실패: %s" % exc)
+        keep = self.keep_armed or ("생존 자식 %d개" % len(survivors) if survivors else None)
+        if self.armed_path and not keep:
+            disarm(self.root, self.run_id)
+        elif self.armed_path:
+            self._degrade("armed-kept",
+                          "무장(enforce.json)을 유지한 채 종료한다: %s. 원인을 처리한 뒤"
+                          " `sdd build --abort` 로 해제하라" % keep)
         try:
             pool.gc(self.root, config=self.cfg)
         except Exception as exc:
             self._degrade("pool-gc", "풀 정리 실패: %s" % exc)
 
+    # 컨텍스트 매니저 — KeyboardInterrupt/SystemExit 에서도 같은 정리 경로를 탄다.
+    def __enter__(self) -> "Scheduler":
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:
+        self.shutdown()
+        return False
+
     # ── admission ──
+    def _degrade_budget_squeeze(self, planned: int, admitted: int) -> None:
+        """예산이 동시성을 깎았다 — 조용히 넘어가면 "왜 1개씩만 도나" 가 미궁이 된다."""
+        if self._budget_squeezed or planned <= 1:
+            return
+        self._budget_squeezed = True
+        snapshot = self.budget.snapshot()
+        self._degrade("budget-concurrency",
+                      "예산 잔액 때문에 이번 라운드 동시 실행이 %d → %d 로 떨어졌다"
+                      " (잔액 $%s, 자식 상한 %s). config.budget.child_usd 를 명시하면"
+                      " 자식마다 몫이 고정된다."
+                      % (planned, admitted,
+                         snapshot.get("available_usd"),
+                         snapshot.get("child_usd") or snapshot.get("derived_child_usd") or "미설정"),
+                      planned=planned, admitted=admitted, **snapshot)
+
     def _admit(self) -> int:
         for task in state.ready_tasks(self.st, self.only):
             reason = glob_error(task)
@@ -448,10 +552,11 @@ class Scheduler:
         # failed 로 종결된다) — 0 을 돌려주면 교착으로 오진한다. 예산으로 멈춘 승인만이
         # 0 을 만들고, 그 0 은 loop 의 예산 종료 경로가 먼저 잡는다.
         attempted = 0
-        for task in planned:
+        for index, task in enumerate(planned):
             # ★ 예산 검사는 **라운드 단위가 아니라 자식 단위**다. 여기서 끊지 않으면
             #   한 라운드에 승인된 N개가 잔액을 나눠 갖다가 상한 0 짜리(=무제한) 자식이 뜬다.
             if self.budget.exhausted():
+                self._degrade_budget_squeeze(len(planned), index)
                 break                     # 남은 승인은 다음 라운드로 미룬다 (순서는 보존된다)
             tid = str(task.get("tid"))
             attempted += 1
@@ -466,15 +571,23 @@ class Scheduler:
     def _dispatch(self, task: Dict[str, Any]) -> None:
         tid = str(task.get("tid"))
         iso = str(task.get("isolation") or "L1")
-        base = task.get("base_sha") or self.st.get("integration_sha") or self.st.get("base_sha")
-        if not base:
-            raise ScheduleError("base_sha 를 알 수 없다: %s" % tid)
+        # ★ 베이스는 **디스패치 시점에** 다시 해석한다. `requeue` 가 못박아 둔 옛 base_sha 를
+        #   그대로 쓰면, 그 사이 다른 태스크가 머지된 경로가 `diff base..HEAD` 에 섞여 들어와
+        #   재시도된 L3 가 **언제나** lease-violation 으로 오판된다(실측: T001 재시도가
+        #   T002 의 b.py 를 자기 변경으로 관측했다). 우선순위를 뒤집는다.
+        base = self.st.get("integration_sha") or task.get("base_sha") or self.st.get("base_sha")
         branch = str(task.get("task_branch") or "task/%s/%s" % (self.feature, tid))
         task["task_branch"] = branch
         if iso == "L3":
             pool.free(self.root, tid, config=self.cfg)   # L3 는 메인 체크아웃에서 단독으로 돈다
             owner = self.root
+            try:
+                base = gitq.head(self.root)   # L3 의 베이스는 기록값이 아니라 **실제 HEAD** 다
+            except gitq.GitError as exc:
+                raise ScheduleError("L3 베이스를 해석할 수 없다 (%s): %s" % (tid, exc)) from exc
         else:
+            if not base:
+                raise ScheduleError("base_sha 를 알 수 없다: %s" % tid)
             owner = pool.claim(self.root, dict(task, feature=self.feature), base,
                                config=self.cfg, feature=self.feature)
         # plan.md 의 「실행 경로 AC」를 리스로 흘린다. 이 인자가 빠지면 `tool_calls_max`/
@@ -561,7 +674,8 @@ class Scheduler:
         self.iso.pop(tid, None)
         self._settle(tid, proc)
         try:
-            state.absorb_hook_events(self.root, self.st, self.run_id)
+            # `save` 를 넘겨 **state 저장이 성공한 뒤에만** 커서를 전진시킨다 (이벤트 유실 방지).
+            state.absorb_hook_events(self.root, self.st, self.run_id, save=self._save)
         except Exception as exc:  # 계측 접합 실패가 통합을 막으면 안 된다
             self._degrade("hook-events", "훅 이벤트 접합 실패: %s" % exc)
         self._ledger(tid, proc)
@@ -673,6 +787,79 @@ class Scheduler:
                           feature=self.feature, config=self.cfg,
                           timeout_s=self.verify_timeout_s)
 
+    def _noop_reason(self, task: Dict[str, Any], branch: str, base: str,
+                     slot: str) -> Optional[str]:
+        """자식이 **아무것도** 남기지 않았는가. 남기지 않았으면 그것은 성공이 아니다.
+
+        단, `writes:` 가 빈 **읽기 전용 태스크**는 아무것도 안 남기는 것이 정상이다 —
+        그쪽은 verify 가 유일한 판정 근거다.
+        """
+        if not writes_of(task):
+            return None
+        tip = gitq.rev_parse(self.root, branch)
+        anchor = gitq.rev_parse(self.root, base) if base else None
+        if not tip or not anchor or tip != anchor:
+            return None
+        try:
+            dirty = not gitq.is_clean(slot, untracked=True)
+        except gitq.GitError:
+            return None                    # 판정 불가면 no-op 로 접지 않는다 (아래 경로가 본다)
+        if dirty:
+            return None
+        return ("자식이 커밋도 편집도 남기지 않았다 (브랜치 %s 가 베이스 %s 그대로다)."
+                " 위임이 죽었거나 편집이 전부 훅에 거부당했다 — 성공으로 세지 않는다"
+                % (branch, anchor[:12]))
+
+    def _report_ignored(self, tid: str, observed: Any, declared: Sequence[str]) -> None:
+        """gitignore 된 경로에 대한 쓰기. 게이트는 아니지만 **말은 한다**.
+
+        게이트에 넣으면 `.venv/`·`.sdd/` 같은 정상 잔재까지 위반이 되어 아무 태스크도 통합되지
+        않는다. 그래서 관측은 하되 사유를 분리해 finding 으로 남긴다 (침묵 금지, D-04).
+        """
+        ignored = [p for p in getattr(observed, "ignored", ()) or ()
+                   if not str(p).startswith(".sdd/") and str(p) != ".sdd/"]
+        if not ignored:
+            return
+        try:
+            stray = [p for p in ignored if not leases.match(str(p).rstrip("/"), list(declared))]
+        except leases.GlobSyntaxError:
+            stray = list(ignored)
+        if not stray:
+            return
+        self.findings.append({"tid": tid, "kind": "ignored-path-written",
+                              "paths": stray[:50], "at": io.now_iso()})
+        self._degrade("ignored-path-written",
+                      "%s 가 gitignore 된 경로에 썼다 — 관측 write-set 에는 잡히지 않는다: %s"
+                      % (tid, ", ".join(stray[:10])), paths=stray[:50])
+
+    def _integration_stuck(self, tid: str, head: str, stderr: str, kind: str) -> IntegrationError:
+        """되돌림 실패. **태스크를 갇힌 상태로 두지 않고** 관측값을 기록한 뒤 중단한다.
+
+        예전에는 `integrating` 인 채로 예외가 올라갔다. `integrating` 은 runnable 도 terminal 도
+        아니라 다음 런이 `SchedulerDeadlock` 으로 즉사했고, 회복 경로가 `state.json` 손편집뿐인데
+        그 경로는 모델에게 닫혀 있다. 게다가 `integration_sha` 가 **되돌리지 못한 머지 이전**을
+        가리켜 재개하면 미검증 머지 위에서 일하게 된다.
+        """
+        try:
+            observed = gitq.head(self.root)
+        except gitq.GitError:
+            observed = head
+        self.st["integration_sha"] = observed      # 되돌리지 못한 머지 '이후' 가 관측값이다
+        message = ("%s %s 를 되돌리지 못했다: %s — 통합 브랜치 상태를 알 수 없어 중단한다."
+                   " (reset --hard 는 쓰지 않는다, D-33)" % (kind, head[:12], stderr[:200]))
+        self._requeue(tid, "revert-failed", evidence={"head": observed, "stderr": stderr[:400]})
+        self.keep_armed = ("통합 브랜치에 미검증 머지 %s 가 남아 있다 (되돌림 실패)"
+                           % observed[:12])
+        self._degrade("integration-stuck", message, head=observed, tid=tid)
+        self._residue("integration_stuck",
+                      remaining=[issue(message,
+                                       "`git log %s` 로 미검증 머지를 확인하고 손으로 되돌린 뒤"
+                                       " 다시 실행하라" % observed[:12])],
+                      next_actions=["되돌림 후 `sdd build` 를 다시 실행하면 %s 부터 재개한다" % tid,
+                                    "무장(enforce.json)은 유지된다 — 정리 후 `sdd build --abort`"])
+        self._save()
+        return IntegrationError(message)
+
     def integrate(self, tid: str, result: Any = None) -> Dict[str, Any]:
         task = state.get_task(self.st, tid)
         if task is None:
@@ -700,6 +887,7 @@ class Scheduler:
             stray = leases.not_covered(observed, declared or []) + list(observed.reasons)
             return self._fail(tid, "lease-violation",
                               "선언되지 않은 경로가 관측되었다 (머지하지 않는다)", stray)
+        self._report_ignored(tid, observed, declared or [])
         if isinstance(result, dict) and "files_written" in result:
             claimed = {str(p) for p in (result.get("files_written") or [])}
             if claimed != set(observed.paths):
@@ -734,7 +922,23 @@ class Scheduler:
         if l3:
             head = gitq.head(self.root)
             if head == before:
-                return self._finish(tid, status="done", merged_sha=head, already=True)
+                # L1 과 같은 규칙이다 — 새 커밋이 하나도 없으면 "이미 랜딩" 이 아니라 no-op 다.
+                try:
+                    clean = gitq.is_clean(self.root, untracked=True)
+                except gitq.GitError:
+                    clean = False
+                if clean and not observed.paths and writes_of(task):
+                    return self._fail(tid, "no-op",
+                                      "L3 자식이 통합 브랜치에 아무 커밋도 남기지 않았다 —"
+                                      " 성공으로 세지 않는다")
+                verdict = self._verify_task(task)
+                if exit_of(verdict) != 0:
+                    return self._fail(tid, "verify-failed",
+                                      "이미 랜딩한 상태에서 검증이 실패했다 (exit %s): %s"
+                                      % (verdict.get("exit"),
+                                         str(verdict.get("tail") or "")[-400:]))
+                return self._finish(tid, status="done-unverified" if verdict.get("unverified")
+                                    else "done", merged_sha=head, already=True)
             verdict = self._verify_task(task)
             if exit_of(verdict) == 0:
                 self.st["integration_sha"] = head
@@ -743,20 +947,32 @@ class Scheduler:
             reverted = gitq.run(["revert", "--no-edit", head], self.root)  # 머지가 아니므로 -m 없음
             if not reverted.ok:
                 gitq.run(["revert", "--abort"], self.root)
-                raise IntegrationError(
-                    "L3 커밋 %s 를 되돌리지 못했다: %s — 통합 브랜치 상태를 알 수 없어 중단한다."
-                    " (reset --hard 는 쓰지 않는다, D-33)"
-                    % (head[:12], reverted.stderr.strip()[:200]))
+                raise self._integration_stuck(tid, head, reverted.stderr.strip(), "L3 커밋")
             self.st["integration_sha"] = gitq.head(self.root)
             return self._requeue(tid, "verify-failed-after-merge", evidence=verdict)
 
         # 1. 이미 랜딩했는지 먼저 관찰한다 (A15)
         try:
-            if gitq.is_ancestor(self.root, branch, "HEAD"):
-                return self._finish(tid, status="done", merged_sha=self.st.get("integration_sha"),
-                                    already=True)
+            landed = gitq.is_ancestor(self.root, branch, "HEAD")
         except gitq.GitError as exc:
             return self._fail(tid, "branch-missing", "태스크 브랜치를 찾을 수 없다: %s" % exc)
+        if landed:
+            # ★ `pool.claim` 이 `checkout -B branch base` 를 하므로 아무것도 안 한 자식의
+            #   브랜치는 base 그 자체다. base 는 언제나 HEAD 의 조상이라 이 검사는 **항상 참**이
+            #   된다 — 게으른 자식(또는 편집이 전부 훅에 거부당한 자식)이 verify 도 없이
+            #   done 이 되어 tasks_done 를 올렸다(실측). "이미 랜딩" 은 브랜치 tip 이 base 보다
+            #   **앞서 있을 때만** 성립한다.
+            noop = self._noop_reason(task, branch, base, slot)
+            if noop:
+                return self._fail(tid, "no-op", noop)
+            verdict = self._verify_task(task)     # already 경로도 검증을 건너뛰지 않는다
+            if exit_of(verdict) != 0:
+                return self._fail(tid, "verify-failed",
+                                  "이미 랜딩한 상태에서 검증이 실패했다 (exit %s): %s"
+                                  % (verdict.get("exit"), str(verdict.get("tail") or "")[-400:]))
+            return self._finish(tid,
+                                status="done-unverified" if verdict.get("unverified") else "done",
+                                merged_sha=self.st.get("integration_sha"), already=True)
 
         # 2. 머지
         merged = gitq.merge_no_ff(self.root, branch,
@@ -772,9 +988,7 @@ class Scheduler:
             reverted = gitq.revert_merge(self.root, head)
             if not reverted.ok:
                 gitq.run(["revert", "--abort"], self.root)
-                raise IntegrationError(
-                    "머지 %s 를 되돌리지 못했다: %s — 통합 브랜치 상태를 알 수 없어 중단한다."
-                    " (reset --hard 는 쓰지 않는다, D-33)" % (head[:12], reverted.stderr.strip()[:200]))
+                raise self._integration_stuck(tid, head, reverted.stderr.strip(), "머지")
             self.st["integration_sha"] = gitq.head(self.root)
             return self._requeue(tid, "verify-failed-after-merge", evidence=verdict)
 
@@ -783,8 +997,31 @@ class Scheduler:
         return self._requeue(tid, "conflict", evidence=merged.stderr.strip()[:400])
 
     # ── 루프 ──
+    def _round_limit(self) -> int:
+        """무인 실행이 무한히 돌지 않게 하는 하드 상한. 정상 실행은 절대 닿지 않는다.
+
+        (중복 TID 같은 state 손상은 `boot()` 가 먼저 잡는다. 이것은 그 그물을 빠져나간
+         모든 '진행 없는 라운드' 에 대한 마지막 방벽이다.)
+        """
+        return 64 + 32 * max(1, len(state.tasks(self.st)))
+
     def loop(self) -> None:
+        rounds = 0
+        limit = self._round_limit()
         while state.pending(self.st, self.only) or self.active:
+            rounds += 1
+            if rounds > limit:
+                blocking = state.blocking_set(self.st, self.only)
+                self._residue("no-progress",
+                              remaining=[issue("라운드 상한 %d 를 넘겼다 — 진행 없는 루프를"
+                                               " 끊는다" % limit,
+                                               "state.json 의 태스크 목록(중복 TID/상태)을"
+                                               " 확인하라")],
+                              next_actions=["`sdd status --why` 로 남은 태스크를 확인한다"])
+                self._save()
+                raise ScheduleError("스케줄러가 %d 라운드를 넘겨도 끝나지 않았다 (진행 없음)."
+                                    " 남은 태스크: %s"
+                                    % (limit, ", ".join(sorted(blocking)) or "(없음)"))
             # 상한에 닿으면 **admission 만** 멈춘다. 진행 중 자식은 아래에서 계속 회수한다.
             stopped = self.budget.exhausted()
             admitted = 0 if stopped else self._admit()
@@ -865,32 +1102,35 @@ class Scheduler:
                 "counters": dict(self.st.get("counters") or {}),
                 "budget": self.budget.snapshot(),
                 "budget_stopped": self.budget_stopped,
+                "keep_armed": self.keep_armed,
                 "preflight": self.preflight,
                 "integration_sha": self.st.get("integration_sha")}
 
     def execute(self) -> Dict[str, Any]:
-        self.boot()
-        try:
-            self.loop()
-            verdict: Optional[Dict[str, Any]] = None
-            for _ in range(FINAL_VERIFY_ROUNDS):
-                verdict = self.final_verify()
-                if not verdict.get("attributed"):
-                    break
-                self.loop()      # 귀속된 태스크가 requeue 되었으니 루프를 재개한다
-            # 상한 도달로 태스크를 남긴 채 끝났으면 그것은 성공이 아니다.
-            report = self.report(ok=not self.failed and not self.budget_stopped
-                                 and (verdict or {}).get("ok") is not False)
-            report["final_verify"] = verdict
-            if self.budget_stopped:
-                report["error"] = self.budget.message()
-            return report
-        finally:
+        # `with` 로 감싼다 — KeyboardInterrupt/SystemExit 로 빠져나가도 자식 정리 → 리스 해제 →
+        # 무장 해제 순서를 똑같이 탄다. boot() 안에서 터져도 마찬가지다.
+        with self:
+            self.boot()
             try:
-                self._save()
-            except Exception as exc:   # 상태 저장 실패가 무장 해제를 막으면 가드가 영구히 남는다
-                io.log("[schedule] 최종 state 저장 실패: %s" % exc, self.root)
-            self.shutdown()
+                self.loop()
+                verdict: Optional[Dict[str, Any]] = None
+                for _ in range(FINAL_VERIFY_ROUNDS):
+                    verdict = self.final_verify()
+                    if not verdict.get("attributed"):
+                        break
+                    self.loop()      # 귀속된 태스크가 requeue 되었으니 루프를 재개한다
+                # 상한 도달로 태스크를 남긴 채 끝났으면 그것은 성공이 아니다.
+                report = self.report(ok=not self.failed and not self.budget_stopped
+                                     and (verdict or {}).get("ok") is not False)
+                report["final_verify"] = verdict
+                if self.budget_stopped:
+                    report["error"] = self.budget.message()
+                return report
+            finally:
+                try:
+                    self._save()
+                except Exception as exc:  # 상태 저장 실패가 정리를 막으면 잔재가 영구히 남는다
+                    io.log("[schedule] 최종 state 저장 실패: %s" % exc, self.root)
 
 
 # ── 막힌 태스크의 합법적 처분 (D-16 / D-17) ────────────────────────────────

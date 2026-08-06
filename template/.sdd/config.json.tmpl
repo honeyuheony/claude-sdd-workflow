@@ -1,0 +1,103 @@
+{
+  "schema": 2,
+  "project": {
+    "default_branch": "main",
+    "pr_base": "develop",
+    "language": "python"
+  },
+  "bootstrap": {
+    "command": "uv sync",
+    "timeout_s": 900
+  },
+  "worktree": {
+    "root": ".sdd/worktrees",
+    "copy_files": [".env", ".env.local", ".env.test"],
+    "preserve": [".venv", ".env", ".env.local", ".env.test", ".pytest_cache"]
+  },
+  "concurrency": {
+    "max": 4,
+    "l0_max": 5,
+    "rate_headroom": 8
+  },
+  "budget": {
+    "run_usd": null,
+    "child_usd": null
+  },
+  "preflight": {
+    "fetch": true,
+    "fetch_timeout_s": 15
+  },
+  "run": {
+    "ttl_s": 21600
+  },
+  "isolation": {
+    "shared_build_paths": [
+      "uv.lock",
+      "pyproject.toml",
+      "alembic/**",
+      ".github/**",
+      "Dockerfile*",
+      "docker-compose*.yml"
+    ],
+    "docker_fixture_names": [
+      "db_session",
+      "engine",
+      "async_engine",
+      "docker_compose",
+      "testcontainer",
+      "postgres",
+      "redis"
+    ],
+    "docker_test_default": "L2",
+    "fixture_scan": true
+  },
+  "test_lease": {
+    "enabled": true,
+    "wait_s": 900,
+    "ttl_s": 3600,
+    "compose_project": "sdd_${feature}",
+    "teardown_cmd": "docker compose -p sdd_${feature} down -v --remove-orphans"
+  },
+  "verify": {
+    "ttl_s": 3600,
+    "scope_markers": ["--staged", "-k ", "--lf", "--ff", "::"],
+    "default_for": {
+      "tests/**": "uv run pytest ${path} -q",
+      "src/**": "uv run pytest -q"
+    },
+    "batch": [
+      { "cmd": "uv run pytest -q", "test_lease": true },
+      { "cmd": "uv run ruff check .", "test_lease": false },
+      { "cmd": "uv run mypy src", "test_lease": false }
+    ],
+    "coverage": {
+      "enabled": false,
+      "cmd": "uv run pytest -q --cov --cov-report=term",
+      "min": 80,
+      "regex": "^TOTAL\\s+.*?(\\d+(?:\\.\\d+)?)%"
+    },
+    "final": "uv run pytest -q"
+  },
+  "review": {
+    "backend": "auto",
+    "cycles": 3,
+    "judges": 3,
+    "lenses": 5
+  },
+  "defaults": {
+    "tdd": true,
+    "budget": { "tool_calls": 120, "edits_per_file": 6 }
+  },
+  "residue": {
+    "inject_k": 5
+  },
+  "goal": {
+    "max_turns": 8,
+    "max_wall_s": 10800,
+    "stagnation_n": 3
+  },
+  "telemetry": {
+    "enabled": true,
+    "dir": ".sdd/telemetry"
+  }
+}

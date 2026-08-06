@@ -1,0 +1,16 @@
+# >>> sdd v2 >>>
+# install.sh 가 관리하는 블록이다. 직접 편집하면 다음 설치에서 덮어써진다.
+# .sdd/ 는 전부 git 비추적이다 — 런타임 상태·리스·워크트리·증거가 여기에 쌓인다.
+# PR 에 남길 스냅샷은 specs/<feature>/state-snapshot.json 이며 그것만 추적된다.
+.sdd/
+
+# 관리 파일이 사용자 수정본과 충돌할 때 install.sh 가 남기는 병기 파일
+*.sdd-new
+
+# 훅과 러너는 `.claude/hooks/sdd/**` 의 python 을 매 호출마다 import 한다 → 추적 트리 안에
+# `__pycache__` 가 생긴다. 한 번이라도 커밋되면 다음 실행이 그것을 수정해 pre-flight 의
+# `worktree-dirty` 가 **영구히** 빌드를 막는다(실측). 하네스가 자기 게이트를 스스로 닫는 경로다.
+.claude/hooks/sdd/**/__pycache__/
+__pycache__/
+*.py[cod]
+# <<< sdd v2 <<<

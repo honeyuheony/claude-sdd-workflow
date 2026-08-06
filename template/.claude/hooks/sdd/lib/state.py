@@ -1,0 +1,282 @@
+"""`.sdd/features/<f>/state.json` — **러너가 유일한 writer** (D-20). 훅은 읽기만 한다."""
+
+from __future__ import annotations
+
+import json
+import os
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+from lib import io, project
+
+SCHEMA = 2
+
+# §5.2 합법 전이표. `* → abandoned` 는 ANY_TO 로 표현한다.
+LEGAL_TRANSITIONS: Dict[str, Tuple[str, ...]] = {
+    "plan": ("planned", "abandoned"),
+    "planned": ("implementing", "plan", "abandoned"),
+    "implementing": ("plan", "verifying", "implementing", "abandoned"),
+    "verifying": ("implementing", "closing", "abandoned"),
+    "closing": ("closed", "abandoned"),
+    "closed": ("abandoned",),
+    "abandoned": (),
+}
+ANY_TO = ("abandoned",)
+PHASES = tuple(LEGAL_TRANSITIONS.keys())
+
+DONE_STATES = ("done", "done-unverified", "skipped", "adopted")
+TERMINAL_STATES = DONE_STATES + ("failed",)
+RUNNABLE_STATES = ("pending", "ready", "needs-rebase")
+
+_MTIMES: Dict[str, float] = {}
+
+
+class StateError(Exception):
+    pass
+
+
+class IllegalTransition(StateError):
+    pass
+
+
+def new_state(feature: str, slug: str = "", title: str = "",
+              autonomy: str = "assist") -> Dict[str, Any]:
+    now = io.now_iso()
+    return {"schema": SCHEMA, "feature": feature, "slug": slug or feature, "title": title,
+            "created_at": now, "updated_at": now, "updated_by": "runner:init",
+            "phase": "plan", "phase_history": [], "autonomy": autonomy,
+            "plan_path": "", "plan_sha256": "",
+            "review": {"backend": "auto", "cycle": 0, "split_regression": False,
+                       "split_reason": None, "parts": {}},
+            "integration_branch": "", "base_sha": "", "integration_sha": "",
+            "adopted_branch": None, "tasks": [], "acs": [],
+            "verify": {"last_run": None},
+            "counters": {"runs": 0, "tasks_done": 0, "tasks_failed": 0, "tasks_skipped": 0,
+                         "retries": 0, "merges": 0, "conflicts": 0, "l3_escalations": 0,
+                         "denied_writes": 0, "denied_bash": 0},
+            "residue": [], "pr": None}
+
+
+# ── load / save ────────────────────────────────────────────────────────────
+def load(root: str, feature: str) -> Dict[str, Any]:
+    path = project.state_path(root, feature)
+    data = io.read_json(path, default=None)
+    if data is None:
+        raise StateError("state.json 이 없다: %s" % path)
+    if not isinstance(data, dict):
+        raise StateError("state.json 이 JSON 객체가 아니다: %s" % path)
+    try:
+        _MTIMES[path] = os.path.getmtime(path)
+    except OSError:
+        pass
+    return data
+
+
+def load_or_none(root: str, feature: str) -> Optional[Dict[str, Any]]:
+    try:
+        return load(root, feature)
+    except StateError:
+        return None
+
+
+def save(root: str, state: Dict[str, Any], updated_by: str = "runner") -> str:
+    feature = state.get("feature")
+    if not feature:
+        raise StateError("state.feature 가 비어 있다")
+    path = project.state_path(root, feature)
+    with io.with_flock(path + ".lock"):
+        seen = _MTIMES.get(path)
+        try:
+            current = os.path.getmtime(path)
+        except OSError:
+            current = None
+        if seen is not None and current is not None and current > seen:
+            # 러너가 유일한 writer 라는 전제가 깨졌다. 덮어쓰되 반드시 남긴다.
+            io.log("state.json 이 외부에서 수정되었다 (mtime %s > %s): %s"
+                   % (current, seen, path), root)
+        state["updated_at"] = io.now_iso()
+        state["updated_by"] = updated_by
+        io.write_json(path, state)
+        try:
+            _MTIMES[path] = os.path.getmtime(path)
+        except OSError:
+            pass
+    return path
+
+
+# ── 전이 ────────────────────────────────────────────────────────────────────
+def assert_transition(frm: str, to: str) -> None:
+    if frm not in LEGAL_TRANSITIONS:
+        raise IllegalTransition("알 수 없는 phase: %s" % frm)
+    if to not in LEGAL_TRANSITIONS:
+        raise IllegalTransition("알 수 없는 목표 phase: %s" % to)
+    if to in ANY_TO:
+        return
+    if to not in LEGAL_TRANSITIONS[frm]:
+        raise IllegalTransition("불법 전이: %s → %s (허용: %s)"
+                                % (frm, to, ", ".join(LEGAL_TRANSITIONS[frm]) or "없음"))
+
+
+def transition(state: Dict[str, Any], to: str, by: str, at: Optional[str] = None) -> Dict[str, Any]:
+    frm = state.get("phase") or "plan"
+    assert_transition(frm, to)
+    state["phase"] = to
+    state.setdefault("phase_history", []).append(
+        {"from": frm, "to": to, "at": at or io.now_iso(), "by": by})
+    return state
+
+
+# ── 태스크 질의 ─────────────────────────────────────────────────────────────
+def tasks(state: Dict[str, Any]) -> List[Dict[str, Any]]:
+    return list(state.get("tasks") or [])
+
+
+def get_task(state: Dict[str, Any], tid: str) -> Optional[Dict[str, Any]]:
+    for task in tasks(state):
+        if task.get("tid") == tid:
+            return task
+    return None
+
+
+def set_task(state: Dict[str, Any], tid: str, **fields: Any) -> Dict[str, Any]:
+    task = get_task(state, tid)
+    if task is None:
+        raise StateError("알 수 없는 TID: %s" % tid)
+    task.update(fields)
+    return task
+
+
+def _selected(task: Dict[str, Any], only: Optional[Sequence[str]]) -> bool:
+    return not only or task.get("tid") in set(only)
+
+
+def pending(state: Dict[str, Any], only: Optional[Sequence[str]] = None) -> List[Dict[str, Any]]:
+    return [t for t in tasks(state)
+            if _selected(t, only) and t.get("status") not in TERMINAL_STATES]
+
+
+def admission_key(task: Dict[str, Any]) -> Tuple[int, str]:
+    """결정적 admission 순서 (round, TID) — round 는 재시도 횟수다 (D-37)."""
+    return (int(task.get("attempts") or 0), str(task.get("tid") or ""))
+
+
+def ready_tasks(state: Dict[str, Any], only: Optional[Sequence[str]] = None) -> List[Dict[str, Any]]:
+    done = {t.get("tid") for t in tasks(state) if t.get("status") in DONE_STATES}
+    ready = [t for t in tasks(state)
+             if _selected(t, only)
+             and t.get("status") in RUNNABLE_STATES
+             and all(need in done for need in (t.get("needs") or []))]
+    return sorted(ready, key=admission_key)
+
+
+def blocking_set(state: Dict[str, Any], only: Optional[Sequence[str]] = None) -> Dict[str, Any]:
+    """왜 아무것도 진행할 수 없는지 — SchedulerDeadlock 의 본문."""
+    status_by_tid = {t.get("tid"): t.get("status") for t in tasks(state)}
+    report: Dict[str, Any] = {}
+    for task in pending(state, only):
+        unmet = [{"tid": n, "status": status_by_tid.get(n, "unknown")}
+                 for n in (task.get("needs") or [])
+                 if status_by_tid.get(n) not in DONE_STATES]
+        report[str(task.get("tid"))] = {
+            "status": task.get("status"), "waiting_on": unmet,
+            "reason": "선행 미완" if unmet else "실행 가능 상태가 아님 (%s)" % task.get("status"),
+            "last_error": task.get("last_error")}
+    return report
+
+
+# ── hook-events.jsonl tail-consume (D-07) ──────────────────────────────────
+def _cursor_path(events_path: str) -> str:
+    return events_path + ".cursor"
+
+
+def _read_cursor(events_path: str) -> int:
+    try:
+        with open(_cursor_path(events_path), "r", encoding="utf-8") as handle:
+            return int((handle.read() or "0").strip() or 0)
+    except (OSError, ValueError):
+        return 0
+
+
+def absorb_hook_events(root: str, state: Dict[str, Any],
+                       run_id: Optional[str] = None) -> Dict[str, Any]:
+    """훅이 append 한 이벤트를 state 에 접합한다. 러너만 호출한다.
+
+    반환: {"applied": n, "skipped": n, "events": [...]} — 소비된 이벤트 요약.
+    """
+    summary: Dict[str, Any] = {"applied": 0, "skipped": 0, "events": []}
+    seen = set()
+    for path in (project.hook_events_path(root, run_id or os.environ.get("SDD_RUN_ID")),
+                 project.hook_events_path(root, None)):
+        # 런 스코프 채널과 전역 채널을 **둘 다** 소비한다. 메인 세션 훅은 후자에 쓴다.
+        if path in seen or not os.path.isfile(path):
+            continue
+        seen.add(path)
+        _absorb_one(path, state, summary)
+    return summary
+
+
+def _absorb_one(path: str, state: Dict[str, Any], summary: Dict[str, Any]) -> None:
+    offset = _read_cursor(path)
+    with open(path, "rb") as handle:  # tell/seek 를 바이트로 다루려면 바이너리여야 한다
+        handle.seek(offset)
+        raw = handle.read()
+    if not raw:
+        return
+    end = offset + len(raw)
+    if not raw.endswith(b"\n"):  # 마지막 줄이 잘렸다 → 다음 패스로 미룬다
+        cut = raw.rfind(b"\n")
+        if cut < 0:
+            return
+        raw = raw[:cut + 1]
+        end = offset + cut + 1
+    for line in raw.decode("utf-8", "replace").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            event = json.loads(line)
+        except Exception:
+            summary["skipped"] += 1
+            continue
+        if not isinstance(event, dict):
+            summary["skipped"] += 1
+            continue
+        if event.get("feature") and event.get("feature") != state.get("feature"):
+            summary["skipped"] += 1
+            continue
+        if _apply_event(state, event):
+            summary["applied"] += 1
+            summary["events"].append(event)
+        else:
+            summary["skipped"] += 1
+    io.atomic_write(_cursor_path(path), str(end))
+
+
+def _apply_event(state: Dict[str, Any], event: Dict[str, Any]) -> bool:
+    kind = event.get("type")
+    counters = state.setdefault("counters", {})
+    if kind == "denied_write":
+        counters["denied_writes"] = int(counters.get("denied_writes", 0)) + 1
+        return True
+    if kind == "denied_bash":
+        counters["denied_bash"] = int(counters.get("denied_bash", 0)) + 1
+        return True
+    if kind == "review":
+        part = str(event.get("part") or "")
+        if not part:
+            return False
+        parts = state.setdefault("review", {}).setdefault("parts", {})
+        parts[part] = {k: event.get(k) for k in
+                       ("status", "record", "approved_sha256", "current_sha256", "at", "rounds")
+                       if event.get(k) is not None}
+        return True
+    if kind == "phase":
+        to = event.get("to")
+        if not to:
+            return False
+        try:
+            transition(state, to, event.get("by") or "hook", event.get("at"))
+        except IllegalTransition as exc:
+            io.log("훅 phase 이벤트를 거부했다: %s" % exc)
+            return False
+        return True
+    return False

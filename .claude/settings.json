@@ -1,0 +1,57 @@
+{
+  "permissions": {
+    "allow": [
+      "Read",
+      "Grep",
+      "Glob",
+      "Edit",
+      "MultiEdit",
+      "Write",
+      "Bash(git status:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)",
+      "Bash(git show:*)",
+      "Bash(git rev-parse:*)",
+      "Bash(git branch:*)",
+      "Bash(git worktree:*)",
+      "Bash(git add:*)",
+      "Bash(git commit:*)",
+      "Bash(git checkout:*)",
+      "Bash(git merge:*)",
+      "Bash(git revert:*)",
+      "Bash(git push:*)",
+      "Bash(uv run:*)",
+      "Bash(uv sync:*)",
+      "Bash(rg:*)",
+      "Bash(ls:*)",
+      "Bash(mkdir:*)",
+      "Bash(cp:*)",
+      "Bash(python3:*)",
+      "Bash(gh pr create:*)",
+      "Bash(gh pr list:*)",
+      "Bash(gh pr view:*)",
+      "Bash(.claude/hooks/sdd/sdd:*)"
+    ],
+    "ask": [
+      "Bash(uv add:*)",
+      "Bash(uv remove:*)",
+      "Bash(alembic:*)",
+      "Bash(docker:*)",
+      "Write(**/.github/**)",
+      "Write(pyproject.toml)",
+      "Write(uv.lock)"
+    ],
+    "deny": [
+      "Read(**/.env*)",
+      "Read(**/id_rsa*)",
+      "Read(**/*.pem)",
+      "Read(**/.ssh/**)",
+      "Read(**/.aws/**)",
+      "Read(**/.kube/**)",
+      "Bash(git push --force:*)",
+      "Bash(git filter-branch:*)",
+      "Bash(rm -rf /*)",
+      "Bash(git clean -xd:*)"
+    ]
+  }
+}

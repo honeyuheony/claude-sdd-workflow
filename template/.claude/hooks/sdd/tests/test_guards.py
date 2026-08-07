@@ -379,6 +379,26 @@ class TestBashGuardAllows(GuardCase):
         self.assertEqual(proc.returncode, 0)
         self.assertEqual(verdict(proc), PASS)
 
+    def test_line_continuations_are_not_a_denial(self):
+        """실측 회귀: 줄 연속(`\\` + 개행)을 쓴 평범한 명령이 전부 DENY 됐다.
+
+        `segments()` 가 개행으로 먼저 쪼개면서 `foo \\` 라는 세그먼트를 만들고, 그 홑
+        역슬래시에서 `shlex` 가 `No escaped character` 로 죽는다. 토큰화 실패는
+        fail-closed 라 DENY 다(D-24) — 즉 여러 줄 명령을 쓰는 순간 하네스가 멈춘다.
+        도그푸딩 첫 세션에서 그대로 재현됐다.
+        """
+        for command in ("git log \\\n  --oneline \\\n  -5",
+                        "printf abc \\\n  | head -c 3",
+                        'grep -rn "x" . \\\n  | head -20'):
+            with self.subTest(command=command):
+                proc = self.b(command)
+                self.assertEqual(verdict(proc), PASS, command + " -> " + reason(proc))
+
+    def test_lone_trailing_backslash_still_fails_closed(self):
+        """줄 연속을 편다고 해서 토큰화 실패 자체를 눈감아 주면 안 된다."""
+        proc = self.b("echo hi \\")
+        self.assertEqual(verdict(proc), DENY, reason(proc))
+
 
 class TestBashGuardArmed(GuardCase):
     def setUp(self):
@@ -783,12 +803,22 @@ class TestBypassM8M9PushJudgement(GuardCase):
     def test_unexpanded_refspec_is_uncheckable(self):
         for command in ("git push origin HEAD:{m,x}ain",
                         "git push origin HEAD:$BR",
-                        "git push origin HEAD:${BR}",
-                        "git push origin HEAD:ma\\\nin"):
+                        "git push origin HEAD:${BR}"):
             with self.subTest(command=command):
                 proc = self.b(command)
                 self.assertEqual(verdict(proc), DENY, command)
                 self.assertIn("검사 불가한 refspec", reason(proc), command)
+
+    def test_line_continuation_inside_refspec_resolves_to_the_real_branch(self):
+        """`HEAD:ma\\<개행>in` 은 셸에서 `HEAD:main` 이다 — 그렇게 판정해야 한다.
+
+        줄 연속을 펴기 전에는 이것이 "검사 불가한 refspec" 으로 거부됐다. 결과는 같은 DENY 라
+        가려져 있었지만, 사유가 틀렸다는 것은 **파서가 명령의 실체를 못 봤다**는 뜻이다.
+        지금은 기본 브랜치 push 로 정확히 잡힌다 — 우회 시도의 정체가 드러난다.
+        """
+        proc = self.b("git push origin HEAD:ma\\\nin")
+        self.assertEqual(verdict(proc), DENY)
+        self.assertIn("기본 브랜치 보호", reason(proc))
 
     def test_plain_feature_refspec_still_passes(self):
         self.assertEqual(verdict(self.b("git push origin HEAD:feat/x")), PASS)

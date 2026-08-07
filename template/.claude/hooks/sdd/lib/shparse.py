@@ -147,17 +147,59 @@ def segments(cmd: str, _depth: int = 0) -> List[str]:
     """`;` `&&` `||` `|` 개행 `$(` 백틱 으로 나눈 실행 단위. `A && B` 은닉을 편다."""
     if _depth > 8:
         raise TokenizeError("명령 치환 중첩이 너무 깊다")
-    raw, inner = _walk(cmd or "")
+    # 줄 연속은 **분할 이전에** 편다. 여기서 개행을 구분자로 쓰기 때문에, 펴지 않으면
+    # `foo \` + 개행 이 `foo \` 라는 세그먼트를 만들고 그 홑 역슬래시에서 shlex 가 죽는다
+    # → 토큰화 실패 → DENY. 줄 연속을 쓴 평범한 명령이 전부 막히는 경로였다(실측).
+    raw, inner = _walk(strip_continuations(cmd or ""))
     out = [s.strip() for s in raw if s.strip()]
     for piece in inner:
         out.extend(segments(piece, _depth + 1))
     return out
 
 
+def strip_continuations(text: str) -> str:
+    """POSIX 줄 연속(`\\` + 개행)을 제거한다. **작은따옴표 안에서는 연속이 아니다.**
+
+    `shlex` 는 줄 연속을 모르고 `No escaped character` 로 죽는다. 그리고 bash-guard 는
+    토큰화 실패를 DENY 로 접으므로(D-24), 이걸 처리하지 않으면 **줄 연속을 쓴 모든 명령이
+    거부된다**. 실측: 도그푸딩 첫 세션에서 평범한 여러 줄 파이프라인이 그대로 막혔다.
+
+    작은따옴표 안을 건드리지 않는 이유는 거기서 `\\`+개행이 **리터럴 두 글자**이기 때문이다.
+    무조건 지우면 인용된 문자열의 내용이 바뀌고, 그 문자열이 경로였다면 가드가 검사하는
+    대상이 실제와 달라진다 — 검사 대상을 조용히 바꾸는 것은 가드에서 가장 나쁜 실패다.
+    """
+    out: List[str] = []
+    index, length = 0, len(text)
+    in_single = in_double = False
+    while index < length:
+        char = text[index]
+        if in_single:
+            in_single = char != "'"
+            out.append(char)
+            index += 1
+            continue
+        if char == "\\" and index + 1 < length:
+            nxt = text[index + 1]
+            if nxt == "\n":
+                index += 2          # 줄 연속 — 두 글자 모두 사라진다
+                continue
+            out.append(char)
+            out.append(nxt)         # 이스케이프된 글자는 따옴표 판정에서 제외한다
+            index += 2
+            continue
+        if char == "'" and not in_double:
+            in_single = True
+        elif char == '"':
+            in_double = not in_double
+        out.append(char)
+        index += 1
+    return "".join(out)
+
+
 def tokens(seg: str) -> List[str]:
     """실패 시 TokenizeError. 호출자는 이것을 DENY 로 접어야 한다 (D-24 2단계)."""
     try:
-        return shlex.split(seg, comments=True, posix=True)
+        return shlex.split(strip_continuations(seg), comments=True, posix=True)
     except ValueError as exc:
         raise TokenizeError("토큰화 실패: %s" % exc) from exc
 

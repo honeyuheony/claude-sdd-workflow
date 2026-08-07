@@ -697,6 +697,34 @@ class Scheduler:
             return
         self.integrate(tid, getattr(proc, "result", None))
 
+    # ── 세션 로그 (D-37 의 사람이 읽는 쪽) ──
+    def _log_line(self, tid: str, outcome: str, detail: str = "") -> None:
+        """`specs/<feature>/session-log.md` 에 태스크 결말을 한 줄 덧붙인다.
+
+        `state.json` 은 `.sdd/` 안이라 git 비추적이고 이 체크아웃에만 있다. 추적되는
+        산출물은 close 때 나오는 state-snapshot 하나뿐이라, **빌드가 중간에 끊기면
+        사람이 읽을 서사가 아무 데도 남지 않았다.** 다음 세션은 `sdd status <TID> --why`
+        를 스스로 떠올려야 알 수 있었고, 아무도 떠올리지 않았다.
+
+        기록 실패는 강등이지 빌드 실패가 아니다 — 로그 때문에 태스크를 죽이지 않는다.
+        """
+        task = state.get_task(self.st, tid) or {}
+        row = "- `%s` **%s** · attempt %s" % (tid, outcome, task.get("attempts") or 0)
+        if detail:
+            row += " · %s" % str(detail).splitlines()[0][:160]
+        try:
+            path = os.path.join(self.root, "specs", str(self.feature), "session-log.md")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            new = not os.path.exists(path)
+            with open(path, "a", encoding="utf-8") as handle:
+                if new:
+                    handle.write("# %s — 세션 로그\n\n"
+                                 "러너가 태스크 결말마다 한 줄씩 덧붙인다. 사람이 지워도 된다.\n\n"
+                                 % self.feature)
+                handle.write(row + "  (" + io.now_iso() + ")\n")
+        except OSError as exc:
+            self._degrade("session-log", "session-log.md 기록 실패: %s" % exc)
+
     # ── 종결 ──
     def _release(self, tid: str) -> None:
         task = state.get_task(self.st, tid)
@@ -722,6 +750,7 @@ class Scheduler:
         self.succeeded.append(tid)
         self.integrated.append({"tid": tid, "status": status, "merged_sha": merged_sha,
                                 "already_landed": already})
+        self._log_line(tid, status, (merged_sha or "")[:12])
         self._save()
         return {"tid": tid, "outcome": status, "merged_sha": merged_sha, "already": already}
 
@@ -734,6 +763,7 @@ class Scheduler:
             pass
         self._counter("tasks_failed")
         self._release(tid)
+        self._log_line(tid, "failed", message)
         if tid not in self.failed:
             self.failed.append(tid)
         violation = kind == "lease-violation"

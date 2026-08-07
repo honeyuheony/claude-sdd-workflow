@@ -20,9 +20,12 @@ TPL = REPO / "template"
 
 CLAUDE_MD_MAX, SKILL_MAX, CMD_MAX, AGENT_MAX = 4_000, 2_000, 1_500, 700
 SESSION_START_BUDGET, ALWAYS_LOADED_MAX, ADOPTION_COST_MAX = 2_000, 10_500, 400
-#: 축소판은 **게이팅 훅만** 배선한다. Stop/Session/PreCompact 는 관측용이었고,
-#: 관측을 위해 훅 5개를 더 등록하는 비용이 값보다 컸다.
-EXPECTED_HOOKS = {"PreToolUse": 3, "PostToolUse": 1}
+#: 게이팅 훅 셋 + 승인 기록 하나 + SessionStart 브리핑 하나.
+#: SessionStart 만 관측용으로 되살렸다 — 기계 재개는 되는데 **재개해야 한다는 사실을 다음
+#: 세션이 몰랐다**는 것이 실사용에서 드러난 구멍이고, 그 한 조각을 메우는 값이 비용보다 컸다.
+#: PreCompact 은 넣지 않았다: 매처는 확인했지만 `additionalContext` 를 받는지 실측하지 못했고,
+#: 계약을 모른 채 등록하면 "배선돼 있는데 아무 일도 안 하는 훅" 이 된다.
+EXPECTED_HOOKS = {"PreToolUse": 3, "PostToolUse": 1, "SessionStart": 1}
 EXACT_MATCH_RE = re.compile(r"^[a-zA-Z0-9_|, -]+$")
 HOOK_CMD_PREFIX = "$CLAUDE_PROJECT_DIR/.claude/hooks/sdd/sdd-hook.sh "
 

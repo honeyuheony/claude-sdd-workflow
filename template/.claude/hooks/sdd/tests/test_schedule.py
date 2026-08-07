@@ -370,6 +370,48 @@ class IntegrateBase(SddTestCase):
         return path
 
 
+class TestSessionLog(IntegrateBase):
+    """빌드가 사람이 읽을 서사를 남기는가 (D-37 의 핸드오프 쪽).
+
+    `state.json` 은 `.sdd/` 안이라 git 비추적이고 이 체크아웃에만 있다. 추적되는 산출물은
+    close 때의 state-snapshot 뿐이라, **빌드가 중간에 끊기면 아무 서사도 남지 않았다.**
+    """
+
+    def logfile(self):
+        return os.path.join(self.root, "specs", FEATURE, "session-log.md")
+
+    def test_finish_appends_a_line(self):
+        self.sch._finish("T001", status="done", merged_sha="abc123def4567")
+        body = open(self.logfile(), encoding="utf-8").read()
+        self.assertIn("`T001`", body)
+        self.assertIn("done", body)
+        self.assertIn("abc123def456", body, "merged_sha 앞자리가 있어야 추적이 된다")
+
+    def test_fail_appends_the_reason(self):
+        self.sch._fail("T001", "verify-fail", "pytest 가 3건 실패했다")
+        body = open(self.logfile(), encoding="utf-8").read()
+        self.assertIn("failed", body)
+        self.assertIn("pytest 가 3건 실패했다", body)
+
+    def test_appends_never_overwrites(self):
+        self.sch._log_line("T001", "done")
+        self.sch._log_line("T002", "failed", "이유")
+        body = open(self.logfile(), encoding="utf-8").read()
+        self.assertIn("`T001`", body)
+        self.assertIn("`T002`", body)
+        self.assertEqual(1, body.count("# %s — 세션 로그" % FEATURE), "머리말은 한 번만")
+
+    def test_write_failure_degrades_not_fails(self):
+        """로그를 못 써서 태스크를 죽이면 안 된다 — 로그는 부수 산출물이다."""
+        path = os.path.join(self.root, "specs", FEATURE)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:   # 디렉토리 자리에 파일 → mkdir 실패
+            handle.write("blocker")
+        self.sch._log_line("T001", "done")
+        kinds = [d.get("kind") for d in self.sch.degradations]
+        self.assertIn("session-log", kinds, "실패가 강등으로 드러나야 한다 (침묵 금지)")
+
+
 class TestIntegrate(IntegrateBase):
     def test_clean_task_merges_and_advances_integration_sha(self):
         self.lease()

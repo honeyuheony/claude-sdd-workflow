@@ -39,8 +39,9 @@ case "$EVENT" in
   bash-guard)    SCRIPT="events/bash_guard.py";  GATING=1; LIMIT=6 ;;
   plan-gate)     SCRIPT="events/plan_gate.py";   GATING=1; LIMIT=20 ;;   # 리뷰 구동 경로가 있다
   plan-record)   SCRIPT="events/plan_record.py"; GATING=0; LIMIT=8 ;;
-  stop|stop-failure)                      SCRIPT="events/stop.py";    GATING=0; LIMIT=110 ;;
-  session-start|session-end|pre-compact)  SCRIPT="events/session.py"; GATING=0; LIMIT=18 ;;
+  # `stop`/`stop-failure` 는 goal 루프와 함께 걷어냈다. 스크립트가 없는 이벤트를 계속
+  # 디스패치하면 GATING=0 이라 조용히 exit 0 하고, "배선돼 있는데 아무 일도 안 하는 훅" 이 된다.
+  session-start)                          SCRIPT="events/session.py"; GATING=0; LIMIT=18 ;;
   *) printf 'sdd-hook: 미지 이벤트 %s\n' "${EVENT:-<없음>}" >&2; exit 0 ;;
 esac
 

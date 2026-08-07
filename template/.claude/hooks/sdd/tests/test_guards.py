@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import ast
+import re
 import json
 import os
 import shutil
@@ -596,13 +597,47 @@ class TestDispatcher(SddTestCase):
             code = [ln for ln in handle if not ln.lstrip().startswith("#")]
         self.assertFalse([ln for ln in code if "jq" in ln], "jq 는 이 환경에 없다")
 
-    def test_all_nine_event_names_are_known(self):
-        script = self._tree(FAKE_PASS)
-        for event in ("write-guard", "bash-guard", "plan-gate", "plan-record", "stop",
-                      "stop-failure", "session-start", "session-end", "pre-compact"):
+    @staticmethod
+    def _dispatch_table():
+        """디스패처 case 문에서 `이벤트 → 스크립트` 를 뽑는다."""
+        with open(DISPATCHER, encoding="utf-8") as handle:
+            source = handle.read()
+        table = {}
+        for names, script in re.findall(
+                r'^\s*([a-z|-]+)\)\s*SCRIPT="([^"]+)"', source, re.M):
+            for name in names.split("|"):
+                table[name] = script
+        return table
+
+    def test_known_events_all_have_a_script(self):
+        """실측 회귀: 디스패처가 `events/stop.py`·`events/session.py` 를 부르는데 **파일이 없었다**.
+
+        관측 이벤트는 GATING=0 이라 스크립트 부재를 조용히 exit 0 으로 넘긴다 —
+        즉 "배선돼 있는데 아무 일도 안 하는 훅" 이 되고 아무도 알아채지 못한다.
+        """
+        table = self._dispatch_table()
+        self.assertTrue(table, "디스패처 case 문을 파싱하지 못했다")
+        for event, script in sorted(table.items()):
             with self.subTest(event=event):
-                proc = run_dispatcher(event, {}, script=script)
-                self.assertNotIn("미지 이벤트", proc.stderr, event)
+                self.assertTrue(os.path.isfile(os.path.join(HOOKS, script)),
+                                "%s → %s 가 없다" % (event, script))
+
+    def test_unknown_event_is_reported_not_swallowed(self):
+        script = self._tree(FAKE_PASS)
+        proc = run_dispatcher("no-such-event", {}, script=script)
+        self.assertIn("미지 이벤트", proc.stderr)
+
+    def test_settings_events_are_all_dispatchable(self):
+        """settings.json.tmpl 이 배선한 이벤트를 디스패처가 모르면 그 훅은 죽은 배선이다."""
+        tmpl = os.path.join(os.path.dirname(os.path.dirname(HOOKS)), "settings.json.tmpl")
+        cfg = json.loads(open(tmpl, encoding="utf-8").read())
+        table = self._dispatch_table()
+        for groups in (cfg.get("hooks") or {}).values():
+            for group in groups:
+                for hook in group.get("hooks", []):
+                    event = str(hook.get("command", "")).rsplit(" ", 1)[-1]
+                    with self.subTest(event=event):
+                        self.assertIn(event, table, "디스패처가 모르는 이벤트다")
 
     def test_dispatcher_is_executable(self):
         self.assertTrue(os.stat(DISPATCHER).st_mode & stat.S_IXUSR)

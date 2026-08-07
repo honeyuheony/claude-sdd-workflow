@@ -24,7 +24,11 @@
 
 ## 명령
 
-`/sdd:` init · plan · review · build · verify · close · fix · goal · status · doctor · session-start · session-end — 사용법은 각 커맨드 파일에 있다.
+`/sdd:` init · plan · review · build · verify · close · status · doctor — 이 여덟이 전부다.
+사용법은 각 커맨드 파일에 있다. 없는 명령을 지어내지 않는다.
+
+세션을 열면 SessionStart 훅이 진행 중인 feature 를 요약해 준다. 요약이 없으면 진행 중인
+작업이 없다는 뜻이다. 더 볼 것이 있으면 `sdd status`.
 
 ---
 
@@ -62,7 +66,7 @@
 
 ## 강제되는 구간
 
-훅이 실제로 막는 곳은 **`/sdd:build`·`/sdd:fix` 실행 중**과 **ExitPlanMode 시점** 두 곳뿐이다.
+훅이 실제로 막는 곳은 **`/sdd:build` 실행 중**과 **ExitPlanMode 시점** 두 곳뿐이다.
 그 밖은 규약이고, 지키는 것은 너의 책임이다.
 
 ## 용어

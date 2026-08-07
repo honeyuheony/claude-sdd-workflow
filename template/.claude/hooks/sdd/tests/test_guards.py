@@ -399,6 +399,38 @@ class TestBashGuardAllows(GuardCase):
         proc = self.b("echo hi \\")
         self.assertEqual(verdict(proc), DENY, reason(proc))
 
+    def test_quoted_heredoc_body_is_literal_data(self):
+        """실측 회귀: 인용 heredoc 본문이 **개별 명령으로 분류**돼 전부 막혔다.
+
+        `<<'EOF'` 본문은 POSIX 상 확장도 명령 치환도 없는 리터럴이다. 그런데 파서가
+        개행으로 세그먼트를 나누므로 본문의 각 줄이 명령이 됐고, 백틱이나 `$(...)` 가
+        들어 있으면 "검사 불가" DENY 였다. 백틱을 쓰는 이 레포의 커밋 관례가
+        `git commit -F - <<'EOF'` 경로에서 그대로 막혔다.
+        """
+        # 본문 파싱만 격리한다 — 실행되는 명령은 전부 무해한 `cat` 이다.
+        # (`git commit ... <<'EOF'` 를 쓰면 테스트 프로젝트의 기본 브랜치 규칙에 걸려
+        #  heredoc 과 무관한 이유로 실패한다. 두 관심사를 한 테스트에 섞지 않는다.)
+        cases = ("cat <<'EOF'\n`segments()` 가 쪼갠다\nEOF",
+                 "cat <<'EOF'\nout=$(python3 -c 'print(1)')\nEOF",
+                 # 본문이 위험 명령이어도 리터럴이다 — 실행되는 것은 `cat` 뿐이다.
+                 "cat <<'EOF'\ngit push --force origin main\nEOF",
+                 "cat <<-'EOF'\n\t본문 `백틱`\n\tEOF")
+        for command in cases:
+            with self.subTest(command=command.splitlines()[0]):
+                proc = self.b(command)
+                self.assertEqual(verdict(proc), PASS, command + " -> " + reason(proc))
+
+    def test_unquoted_heredoc_is_still_scanned(self):
+        """`<<EOF` 본문에서는 `$(...)` 가 **실제로 실행된다** — 눈감으면 우회로가 된다."""
+        proc = self.b("cat <<EOF\nout=$(git push origin main)\nEOF")
+        self.assertEqual(verdict(proc), DENY, reason(proc))
+
+    def test_commands_after_heredoc_are_still_judged(self):
+        """본문을 건너뛰다가 종료자를 놓치면 뒤따르는 명령이 통째로 사라진다."""
+        proc = self.b("cat <<'EOF'\n본문\nEOF\ngit push origin main")
+        self.assertEqual(verdict(proc), DENY, reason(proc))
+        self.assertIn("기본 브랜치 보호", reason(proc))
+
 
 class TestBashGuardArmed(GuardCase):
     def setUp(self):

@@ -147,14 +147,97 @@ def segments(cmd: str, _depth: int = 0) -> List[str]:
     """`;` `&&` `||` `|` 개행 `$(` 백틱 으로 나눈 실행 단위. `A && B` 은닉을 편다."""
     if _depth > 8:
         raise TokenizeError("명령 치환 중첩이 너무 깊다")
-    # 줄 연속은 **분할 이전에** 편다. 여기서 개행을 구분자로 쓰기 때문에, 펴지 않으면
-    # `foo \` + 개행 이 `foo \` 라는 세그먼트를 만들고 그 홑 역슬래시에서 shlex 가 죽는다
-    # → 토큰화 실패 → DENY. 줄 연속을 쓴 평범한 명령이 전부 막히는 경로였다(실측).
-    raw, inner = _walk(strip_continuations(cmd or ""))
+    # 분할 이전에 두 가지를 편다. 둘 다 "개행을 구분자로 쓴다" 는 이 함수의 전제 때문에 생긴다.
+    #   1) 줄 연속 — 펴지 않으면 `foo \` 세그먼트가 생기고 그 홑 역슬래시에서 shlex 가 죽는다
+    #      → 토큰화 실패 → DENY. 줄 연속을 쓴 평범한 명령이 전부 막혔다(실측).
+    #   2) 인용 heredoc 본문 — 리터럴 데이터인데 본문의 모든 줄이 개별 명령으로 분류됐다.
+    #      본문에 백틱이나 `$(...)` 가 있으면 "검사 불가" DENY. 커밋 메시지와 스크립트
+    #      heredoc 이 전부 막혔다(실측). 비인용 heredoc 은 확장되므로 그대로 둔다.
+    raw, inner = _walk(strip_continuations(strip_quoted_heredocs(cmd or "")))
     out = [s.strip() for s in raw if s.strip()]
     for piece in inner:
         out.extend(segments(piece, _depth + 1))
     return out
+
+
+_HEREDOC_RE = re.compile(r"<<-?\s*(?:'([^']*)'|\"([^\"]*)\"|\\(\S+)|([A-Za-z_][A-Za-z0-9_]*))")
+
+
+def _heredoc_ops(line: str) -> List[Tuple[str, bool, bool]]:
+    """한 줄에서 heredoc 연산자를 따옴표 상태를 보며 뽑는다.
+
+    반환: `(delimiter, quoted, dash)` 목록. `<<<`(here-string)은 heredoc 이 아니므로 제외한다.
+    """
+    out: List[Tuple[str, bool, bool]] = []
+    quote: Optional[str] = None
+    index, length = 0, len(line)
+    while index < length:
+        char = line[index]
+        if char == "\\" and quote != "'" and index + 1 < length:
+            index += 2
+            continue
+        if quote:
+            if char == quote:
+                quote = None
+            index += 1
+            continue
+        if char in "'\"":
+            quote = char
+            index += 1
+            continue
+        if char == "<" and line[index + 1:index + 2] == "<":
+            if line[index + 2:index + 3] == "<":      # here-string
+                index += 3
+                continue
+            hit = _HEREDOC_RE.match(line, index)
+            if not hit:
+                index += 2
+                continue
+            delim = next(g for g in hit.groups() if g is not None)
+            # 따옴표나 역슬래시로 감싼 delimiter → 본문에 **어떤 확장도 일어나지 않는다**.
+            quoted = hit.group(4) is None
+            out.append((delim, quoted, line[index:index + 3].endswith("-")))
+            index = hit.end()
+            continue
+        index += 1
+    return out
+
+
+def strip_quoted_heredocs(text: str) -> str:
+    """인용 delimiter 의 heredoc **본문**을 지운다. 명령줄 자체는 그대로 둔다.
+
+    `<<'EOF'` / `<<"EOF"` / `<<\\EOF` 의 본문은 POSIX 상 **리터럴 데이터**다. 확장도
+    명령 치환도 일어나지 않는다. 그런데 파서는 개행으로 세그먼트를 나누므로 본문의 모든 줄이
+    **개별 명령으로 분류**됐고, 본문에 백틱이나 `$(...)` 가 있으면 "검사 불가" DENY 가 났다.
+
+    실측: 백틱을 쓰는 이 레포의 커밋 관례가 `git commit -F - <<'EOF'` 경로에서 그대로 막혔다.
+    스크립트를 heredoc 으로 쓰는 것도 같은 이유로 전부 막혔다.
+
+    **비인용 heredoc(`<<EOF`)은 건드리지 않는다.** 거기서는 `$(...)` 가 실제로 실행되므로
+    계속 검사 대상이어야 한다. 그것이 이 함수가 delimiter 의 인용 여부를 보는 유일한 이유다.
+    """
+    if "<<" not in text:
+        return text
+    lines = text.splitlines(keepends=True)
+    out: List[str] = []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        out.append(line)
+        index += 1
+        for delim, quoted, dash in _heredoc_ops(line):
+            body: List[str] = []
+            while index < len(lines):
+                candidate = lines[index]
+                bare = candidate.rstrip("\n")
+                if (bare.lstrip("\t") if dash else bare) == delim:
+                    index += 1
+                    break
+                body.append(candidate)
+                index += 1
+            if not quoted:
+                out.extend(body)      # 확장이 일어나는 본문은 계속 검사한다
+    return "".join(out)
 
 
 def strip_continuations(text: str) -> str:

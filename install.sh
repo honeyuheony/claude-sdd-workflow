@@ -154,7 +154,7 @@ while IFS= read -r -d '' src; do
   [ "$rel" = ".gitignore.fragment" ] && continue
   dest_rel="${rel%.tmpl}"
   case "$dest_rel" in
-    CLAUDE.md|.sdd/config.json) zone="user" ;;
+    CLAUDE.md|.sdd/config.json|.sdd/glossary.md) zone="user" ;;
     *)                          zone="managed" ;;
   esac
   base="$(basename "$dest_rel")"

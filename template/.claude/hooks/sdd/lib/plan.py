@@ -191,6 +191,36 @@ def parse_parts(md: str) -> Dict[int, str]:
     return _parts_with_lines(md)[0]
 
 
+#: 「한눈에」 — Part 1 맨 앞에 오는 사람이 읽는 요약. 하드 룰 12 가 존재를 강제한다.
+#:
+#: 이 절이 없으면 계획을 리뷰하려고 Part 1~4 전체를 읽어야 하고, 실제로 그러면
+#: 아무도 안 읽는다. 표 세 줄이 「무엇을 한다 / 나란히 한다 / 안 한다」 를 먼저 말하고,
+#: 근거는 뒤에서 필요할 때만 찾게 한다.
+BRIEF_HEADING = "한눈에"
+BRIEF_ROWS = ("한다", "안 한다")
+
+
+def parse_brief(body: str) -> Dict[str, Any]:
+    """Part 1 의 「한눈에」 절. 표 행의 첫 칸을 라벨로 읽는다."""
+    lines = (body or "").split("\n")
+    start = None
+    for i, line in enumerate(lines):
+        if re.match(r"^#{2,4}\s*%s\s*$" % re.escape(BRIEF_HEADING), line.strip()):
+            start = i + 1
+            break
+    if start is None:
+        return {"present": False, "labels": [], "rows": 0}
+    labels = []
+    for line in lines[start:]:
+        if re.match(r"^#{1,4}\s", line):
+            break
+        if line.strip().startswith("|"):
+            cells = [c.strip().strip("*` ") for c in line.strip().strip("|").split("|")]
+            if cells and cells[0] and not set(cells[0]) <= set("-: "):
+                labels.append(cells[0])
+    return {"present": True, "labels": labels, "rows": len(labels)}
+
+
 # ── Part 1: Acceptance Criteria (D-48) ──────────────────────────────────────
 def parse_acs(body: str, base_line: int = 1) -> Tuple[List[Dict[str, Any]], Dict[str, Any],
                                                       List[Dict[str, Any]], List[str]]:
@@ -445,6 +475,16 @@ def compile(md: str, config: Optional[dict] = None) -> Dict[str, Any]:  # noqa: 
     if not tasks:  # rule 1
         errors.append(_err(1, starts.get(3), "", "Part 3 에서 파싱된 태스크가 0개다",
                            "- [ ] [T001] 제목  형태의 줄이 최소 1개"))
+    brief = parse_brief(parts.get(1, ""))
+    if not brief["present"]:  # rule 12
+        errors.append(_err(12, starts.get(1), "",
+                           "Part 1 에 「%s」 절이 없다 — 사람이 먼저 읽을 요약이 없으면 "
+                           "리뷰하려고 계획 전체를 읽어야 한다" % BRIEF_HEADING,
+                           "### %s\n| | 무엇 | 왜 |\n|---|---|---|\n"
+                           "| **한다** | … | … |\n| **안 한다** | … | … |" % BRIEF_HEADING))
+    elif not any(any(k in lab for k in BRIEF_ROWS) for lab in brief["labels"]):
+        warnings.append("「%s」 표에 '한다'/'안 한다' 행이 없다 — 범위와 제외를 먼저 못박아라"
+                        % BRIEF_HEADING)
     if not acs:  # rule 6
         errors.append(_err(6, starts.get(1), "", "Part 1 에서 파싱된 Acceptance Criteria 가 0개다",
                            "#### AC-01: 제목"))

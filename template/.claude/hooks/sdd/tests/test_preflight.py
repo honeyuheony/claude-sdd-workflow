@@ -295,22 +295,3 @@ class TestResidueIsNeverOverwritten(SddTestCase):
         self.assertEqual(3, len(set(paths)), "같은 초의 residue 가 같은 경로에 겹쳤다")
         self.assertEqual(kinds, [io.read_json(p)["exit_kind"] for p in paths])
 
-    def test_goal_residue_is_also_protected(self):
-        from lib import goal  # noqa: PLC0415
-        root = self.project(git_init=False)
-        paths = [goal.write_residue(root, FEATURE, "g_x", k)
-                 for k in ("stagnation", "inconclusive")]
-        self.assertEqual(2, len(set(paths)))
-
-    def test_partial_still_overwrites_its_fixed_path(self):
-        """`partial` 은 고정 경로를 덮어쓰는 것이 계약이다 — 매 턴 쌓이면 안 된다."""
-        from lib import goal  # noqa: PLC0415
-        root = self.project(git_init=False)
-        first = goal.write_partial(root, FEATURE, "g_p")
-        self.assertEqual(first, goal.write_partial(root, FEATURE, "g_p"))
-        self.assertEqual([os.path.basename(first)],
-                         os.listdir(goal.residue_dir(root)))
-
-
-if __name__ == "__main__":
-    unittest.main()

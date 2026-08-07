@@ -20,8 +20,9 @@ TPL = REPO / "template"
 
 CLAUDE_MD_MAX, SKILL_MAX, CMD_MAX, AGENT_MAX = 4_000, 2_000, 1_500, 700
 SESSION_START_BUDGET, ALWAYS_LOADED_MAX, ADOPTION_COST_MAX = 2_000, 10_500, 400
-EXPECTED_HOOKS = {"PreToolUse": 3, "PostToolUse": 1, "Stop": 1, "StopFailure": 1,
-                  "SessionStart": 1, "SessionEnd": 1, "PreCompact": 1}
+#: 축소판은 **게이팅 훅만** 배선한다. Stop/Session/PreCompact 는 관측용이었고,
+#: 관측을 위해 훅 5개를 더 등록하는 비용이 값보다 컸다.
+EXPECTED_HOOKS = {"PreToolUse": 3, "PostToolUse": 1}
 EXACT_MATCH_RE = re.compile(r"^[a-zA-Z0-9_|, -]+$")
 HOOK_CMD_PREFIX = "$CLAUDE_PROJECT_DIR/.claude/hooks/sdd/sdd-hook.sh "
 
@@ -135,10 +136,10 @@ class TemplateTree(unittest.TestCase):
                 self.assertEqual(0o755, mode, f"mode {oct(mode)} — chmod 755 필요")
 
     def test_settings_template(self) -> None:
-        """훅 9개 배선 + 매처 문법 + permissions 앵커. 주석이 있으면 json.loads 가 실패한다."""
+        """훅 4개 배선 + 매처 문법 + permissions 앵커. 주석이 있으면 json.loads 가 실패한다."""
         cfg = json.loads((TPL / ".claude/settings.json.tmpl").read_text(encoding="utf-8"))
         got = {ev: sum(len(g["hooks"]) for g in gs) for ev, gs in cfg["hooks"].items()}
-        self.assertEqual(EXPECTED_HOOKS, got, "훅 배선 9개가 맞지 않는다")
+        self.assertEqual(EXPECTED_HOOKS, got, "게이팅 훅 배선이 맞지 않는다")
         for ev, groups in cfg["hooks"].items():
             for g in groups:
                 m = g.get("matcher")

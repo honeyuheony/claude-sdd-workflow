@@ -1,4 +1,4 @@
-"""G6 — 검증 3레이어 / tree_key 스냅샷 / 순수 집계 테스트.
+"""G6 — 검증 2레이어(명령 실행 / AC 러너) + 순수 집계 테스트.
 
 스냅샷 테스트는 **실제 임시 git 저장소**에서 돈다. 저지 호출만 fake 로 대체한다
 (API 호출 0회). unittest 는 conftest 를 자동 로딩하지 않으므로 명시적으로 import 한다.
@@ -19,7 +19,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from conftest import SddTestCase, git, make_project  # noqa: E402
 
-from lib import aggregate, snapshot, verify  # noqa: E402
+from lib import aggregate, verify  # noqa: E402
 
 HAS_GIT = shutil.which("git") is not None
 
@@ -228,204 +228,8 @@ class TestAggregatePurity(unittest.TestCase):
 
 
 # ════════════════════════════════════════════════════════════════════════════
-# lib/snapshot.py — tree_key (실제 git 저장소)
 # ════════════════════════════════════════════════════════════════════════════
 @unittest.skipUnless(HAS_GIT, "git 없음")
-class TestTreeKey(SddTestCase):
-
-    def repo(self, ignore_sdd: bool = False) -> str:
-        """`.sdd/` 를 **추적 가능**하게 둔 저장소 — 제외 pathspec 을 실제로 시험한다."""
-        root = make_project(self.tmpdir, "proj")
-        if not ignore_sdd:
-            self.write(root, ".gitignore", "")
-            git(root, "add", "-A")
-            git(root, "commit", "-qm", "clear ignore")
-        return root
-
-    def write(self, root: str, rel: str, text: str) -> str:
-        path = os.path.join(root, rel)
-        os.makedirs(os.path.dirname(path) or root, exist_ok=True)
-        with open(path, "w", encoding="utf-8") as handle:
-            handle.write(text)
-        return path
-
-    def test_harness_paths_do_not_move_the_key(self):
-        """B5 회귀: `.sdd/` 와 specs 하네스 경로만 바뀌면 tree_key 는 불변이다."""
-        root = self.repo()
-        base = snapshot.tree_key(root)
-        self.assertFalse(snapshot.is_unbounded(base), base)
-        self.write(root, ".sdd/features/007/state.json", json.dumps({"phase": "implementing"}))
-        self.write(root, ".sdd/run/hook-events.jsonl", '{"type":"phase"}\n')
-        self.write(root, "specs/007/verify/r_1.json", "{}")
-        self.write(root, "specs/007/review/part-1.json", "{}")
-        self.write(root, "specs/007/state-snapshot.json", "{}")
-        self.assertEqual(snapshot.tree_key(root), base)
-
-    def test_normal_file_moves_the_key(self):
-        root = self.repo()
-        base = snapshot.tree_key(root)
-        self.write(root, "src/app.py", "x = 1\n")
-        self.assertNotEqual(snapshot.tree_key(root), base)
-
-    def test_consecutive_edits_to_an_already_dirty_file_change_the_key(self):
-        """D-38: porcelain 은 두 편집에 바이트 동일하다. `git diff HEAD` 레그가 필수다."""
-        root = self.repo()
-        self.write(root, "f.txt", "one\n")
-        git(root, "add", "-A")
-        git(root, "commit", "-qm", "add f")
-        clean = snapshot.tree_key(root)
-        self.write(root, "f.txt", "two\n")
-        first = snapshot.tree_key(root)
-        self.write(root, "f.txt", "three\n")   # 여전히 ' M f.txt' — porcelain 은 동일
-        second = snapshot.tree_key(root)
-        porcelain = subprocess.run(["git", "status", "--porcelain=v2", "-uall"], cwd=root,
-                                   capture_output=True).stdout
-        self.assertIn(b"f.txt", porcelain)
-        self.assertNotEqual(clean, first)
-        self.assertNotEqual(first, second)
-
-    def test_untracked_directory_entry_forces_unbounded(self):
-        """F-19: 중첩 저장소는 디렉토리 1건으로만 보고된다 → 열거 불가 → 캐시 히트 금지."""
-        root = self.repo()
-        nested = os.path.join(root, "nested")
-        os.makedirs(nested)
-        git(nested, "init", "-q")
-        self.write(root, "nested/inner.txt", "x\n")
-        key = snapshot.tree_key(root)
-        self.assertTrue(snapshot.is_unbounded(key), key)
-
-    def test_untracked_file_content_is_hashed(self):
-        root = self.repo()
-        self.write(root, "note.txt", "a\n")
-        first = snapshot.tree_key(root)
-        self.write(root, "note.txt", "b\n")     # porcelain 은 여전히 '? note.txt'
-        self.assertNotEqual(snapshot.tree_key(root), first)
-
-    def test_unbounded_key_is_never_recorded_nor_reused(self):
-        root = self.repo()
-        os.makedirs(os.path.join(root, "nested"))
-        git(os.path.join(root, "nested"), "init", "-q")
-        self.write(root, "nested/inner.txt", "x\n")
-        path, why = snapshot.record(root, "uv run pytest -q", 0)
-        self.assertIsNone(path)
-        self.assertIn("UNBOUNDED", why)
-        self.assertIsNone(snapshot.lookup(root, "uv run pytest -q"))
-
-    def test_excl_version_changes_when_the_list_changes(self):
-        original = snapshot.EXCL
-        first = snapshot.excl_version()
-        try:
-            snapshot.EXCL = original + (":(exclude)tmp",)
-            self.assertNotEqual(snapshot.excl_version(), first)
-        finally:
-            snapshot.EXCL = original
-        self.assertEqual(snapshot.excl_version(), first)
-
-
-@unittest.skipUnless(HAS_GIT, "git 없음")
-class TestSnapshotRecords(SddTestCase):
-
-    def setUp(self):
-        super().setUp()
-        self.root = make_project(self.tmpdir, "proj")
-        self.cmd = "uv run pytest -q"
-
-    def test_record_then_lookup_hits_with_citation(self):
-        path, why = snapshot.record(self.root, self.cmd, 0, tail="1 passed", log_path="/x.log")
-        self.assertIsNotNone(path)
-        self.assertEqual(why, "기록")
-        rec, hit = snapshot.lookup_detail(self.root, self.cmd)
-        self.assertIsNotNone(rec)
-        self.assertEqual(hit, "재사용")
-        cite = snapshot.citation(rec)
-        for token in ("snapshot=", "tree_key=", "cmd=", "exit="):
-            self.assertIn(token, cite)
-
-    def test_lookup_requires_exact_command_bytes(self):
-        snapshot.record(self.root, self.cmd, 0)
-        self.assertIsNone(snapshot.lookup(self.root, self.cmd + " "))
-        self.assertIsNone(snapshot.lookup(self.root, "uv  run pytest -q"))
-
-    def test_ttl_and_key_must_both_hold(self):
-        """신선도는 키 일치 **AND** age ≤ TTL 이다. grace 는 없다."""
-        snapshot.record(self.root, self.cmd, 0)
-        rec, why = snapshot.lookup_detail(self.root, self.cmd, ttl_s=10,
-                                          now=time.time() + 3600)
-        self.assertIsNone(rec)
-        self.assertIn("TTL", why)
-        self.assertIsNotNone(snapshot.lookup(self.root, self.cmd))   # 키는 그대로 맞는다
-
-    def test_key_change_invalidates(self):
-        snapshot.record(self.root, self.cmd, 0)
-        with open(os.path.join(self.root, "new.py"), "w", encoding="utf-8") as handle:
-            handle.write("x\n")
-        self.assertIsNone(snapshot.lookup(self.root, self.cmd))
-
-    def test_fresh_disables_consumption_only(self):
-        snapshot.record(self.root, self.cmd, 0)
-        self.assertIsNone(snapshot.lookup(self.root, self.cmd, fresh=True))
-        os.environ["SDD_FRESH"] = "1"
-        try:
-            rec, why = snapshot.lookup_detail(self.root, self.cmd)
-            self.assertIsNone(rec)
-            self.assertIn("--fresh", why)
-            path, _ = snapshot.record(self.root, self.cmd, 0)
-            self.assertIsNotNone(path)     # 기록은 계속한다
-        finally:
-            os.environ.pop("SDD_FRESH", None)
-
-    def test_excl_version_mismatch_invalidates_record(self):
-        path, _ = snapshot.record(self.root, self.cmd, 0)
-        with open(path, "r", encoding="utf-8") as handle:
-            data = json.load(handle)
-        data["excl_version"] = "e1-deadbeef"
-        with open(path, "w", encoding="utf-8") as handle:
-            json.dump(data, handle)
-        rec, why = snapshot.lookup_detail(self.root, self.cmd)
-        self.assertIsNone(rec)
-        self.assertIn("제외 목록", why)
-
-    def test_malformed_record_is_a_miss_not_a_crash(self):
-        path, _ = snapshot.record(self.root, self.cmd, 0)
-        with open(path, "w", encoding="utf-8") as handle:
-            handle.write("{not json")
-        rec, why = snapshot.lookup_detail(self.root, self.cmd)
-        self.assertIsNone(rec)
-        self.assertIn("파싱 실패", why)
-
-
-class TestScopeDetection(SddTestCase):
-
-    def setUp(self):
-        super().setUp()
-        self.root = make_project(self.tmpdir, "proj")
-
-    def test_scope_markers_are_detected(self):
-        for cmd in ("uv run pytest -k auth", "uv run pytest --lf", "git diff --staged",
-                    "uv run pytest tests/test_a.py::test_x", "uv run pytest --ff"):
-            self.assertIsNotNone(snapshot.is_scoped(cmd), cmd)
-
-    def test_path_argument_is_scope_reduction(self):
-        self.assertIsNotNone(snapshot.is_scoped("uv run pytest tests/unit"))
-        os.makedirs(os.path.join(self.root, "src"), exist_ok=True)
-        self.assertIsNotNone(snapshot.is_scoped("uv run mypy src", root=self.root))
-
-    def test_full_scope_commands_are_not_scoped(self):
-        for cmd in ("uv run pytest -q", "uv run ruff check .", "make test"):
-            self.assertIsNone(snapshot.is_scoped(cmd, root=self.root), cmd)
-
-    @unittest.skipUnless(HAS_GIT, "git 없음")
-    def test_scoped_runs_are_never_recorded(self):
-        path, why = snapshot.record(self.root, "uv run pytest -k auth", 0)
-        self.assertIsNone(path)
-        self.assertIn("스코프 축소", why)
-        self.assertFalse(os.path.isdir(snapshot.verify_dir(self.root))
-                         and os.listdir(snapshot.verify_dir(self.root)))
-
-
-# ════════════════════════════════════════════════════════════════════════════
-# lib/verify.py — 3레이어
-# ════════════════════════════════════════════════════════════════════════════
 class FakeProc:
     """spawn.Proc 의 최소 대역. 저지 호출은 API 를 때리지 않는다."""
 
@@ -441,29 +245,10 @@ class TestVerifyLayers(SddTestCase):
         super().setUp()
         self.root = make_project(self.tmpdir, "proj")
 
-    def test_run_records_then_reuses_with_citation(self):
-        cmd = "printf hello"
-        first = verify.run(cmd, root=self.root, name="t1")
-        self.assertFalse(first["reused"])
-        self.assertEqual(first["exit"], 0)
-        self.assertTrue(os.path.isfile(first["log_path"]))
-        self.assertIsNotNone(first["recorded"])
-        second = verify.run(cmd, root=self.root, name="t1")
-        self.assertTrue(second["reused"])
-        self.assertIn("tree_key=", second["citation"])
-
-    def test_fresh_forbids_consumption_but_still_records(self):
-        cmd = "printf hello"
-        verify.run(cmd, root=self.root, name="t1")
-        again = verify.run(cmd, root=self.root, name="t1", fresh=True)
-        self.assertFalse(again["reused"])
-        self.assertIn("--fresh", again["lookup"])
-        self.assertIsNotNone(again["recorded"])
-
-    def test_timeout_is_not_recorded_as_evidence(self):
+    def test_timeout_is_not_evidence(self):
         res = verify.run("sleep 5", root=self.root, name="slow", timeout_s=0.3)
         self.assertEqual(res["exit"], verify.EXIT_TIMEOUT)
-        self.assertIsNone(res["recorded"])
+        self.assertFalse(res["ran"], "타임아웃은 측정이 아니다 — 증거로 세면 안 된다")
         self.assertTrue(res["degradations"])
 
     def test_batch_runs_every_item_even_after_a_failure(self):
@@ -658,83 +443,6 @@ class TestCoverageGate(SddTestCase):
         self.assertEqual(3, len({r["log_path"] for r in out["results"]}))
 
 
-class TestJudgePanel(SddTestCase):
-
-    def setUp(self):
-        super().setUp()
-        self.root = make_project(self.tmpdir, "proj", git_init=False)
-        self.diff = os.path.join(self.root, ".sdd", "run", "merged.diff")
-        os.makedirs(os.path.dirname(self.diff), exist_ok=True)
-        with open(self.diff, "w", encoding="utf-8") as handle:
-            handle.write("diff --git a/x b/x\n")
-
-    def test_context_isolation_is_enforced_by_capability_removal(self):
-        """저지에게 작성자 서술을 넘길 **인자 자체가 없다** (A10/A12)."""
-        params = set(inspect.signature(verify.judge_panel).parameters)
-        for forbidden in ("narrative", "author", "implementer", "context", "transcript",
-                          "rationale", "result"):
-            self.assertNotIn(forbidden, params)
-
-    def test_prompts_carry_only_paths_and_rubric(self):
-        captured = {}
-
-        def fake(specs, ceiling):
-            captured["specs"] = specs
-            return [FakeProc(s["key"], judge_result("d", 1.0)) for s in specs]
-
-        verify.judge_panel(["correctness"], self.diff, root=self.root, spawn_fn=fake)
-        prompt = captured["specs"][0]["prompt"]
-        self.assertIn("merged.diff", prompt)
-        self.assertNotIn(self.root, prompt)             # 절대경로 누출 금지
-        self.assertIsNone(captured["specs"][0]["lease"])  # L0 — 리스 없음 = 쓰기 불가
-
-    def test_child_failure_becomes_a_null_judge_not_an_approval(self):
-        def fake(specs, ceiling):
-            return [FakeProc(specs[0]["key"], None, failed=True, kind="timeout",
-                             summary="타임아웃"),
-                    FakeProc(specs[1]["key"], judge_result("d2", 1.0))]
-
-        judges = verify.judge_panel(["d1", "d2"], self.diff, root=self.root, spawn_fn=fake)
-        self.assertIsNone(judges[0]["score"])
-        out = aggregate.compute_verdict(judges, [ac("AC-01")], {})
-        self.assertEqual(out["verdict"], aggregate.INCONCLUSIVE)
-        self.assertEqual(out["step"], "null-judge")
-
-    def test_malformed_payload_becomes_a_null_judge(self):
-        def fake(specs, ceiling):
-            return [FakeProc(specs[0]["key"], "그냥 문자열")]
-
-        judges = verify.judge_panel(["d1"], self.diff, root=self.root, spawn_fn=fake)
-        self.assertIsNone(judges[0]["score"])
-        self.assertIn("JUDGE_RESULT", judges[0]["error"])
-
-    def test_results_are_matched_by_key_not_by_position(self):
-        """spawn.parallel 은 **완료 순서**로 돌려준다. 위치로 짝지으면 점수가 뒤바뀐다."""
-        def fake(specs, ceiling):
-            procs = [FakeProc("judge-d1", judge_result("d1", 0.2)),
-                     FakeProc("judge-d2", judge_result("d2", 1.0))]
-            return list(reversed(procs))         # d2 가 먼저 끝났다
-
-        judges = verify.judge_panel(["d1", "d2"], self.diff, root=self.root, spawn_fn=fake)
-        self.assertEqual([j["dimension"] for j in judges], ["d1", "d2"])
-        self.assertEqual([j["score"] for j in judges], [0.2, 1.0])
-
-    def test_missing_child_result_is_a_null_judge(self):
-        judges = verify.judge_panel(["d1"], self.diff, root=self.root,
-                                    spawn_fn=lambda specs, ceiling: [])
-        self.assertIsNone(judges[0]["score"])
-        self.assertIn("회신되지 않았다", judges[0]["error"])
-
-    def test_healthy_panel_aggregates_to_pass(self):
-        def fake(specs, ceiling):
-            return [FakeProc(s["key"], judge_result(s["key"][6:], 0.9)) for s in specs]
-
-        judges = verify.judge_panel(["d1", "d2", "d3"], self.diff, root=self.root, spawn_fn=fake)
-        out = aggregate.compute_verdict(judges, [ac("AC-01")], {})
-        self.assertEqual(out["verdict"], aggregate.PASS)
-        self.assertTrue(aggregate.is_binding(out))
-
-
 class TestVerdictRender(unittest.TestCase):
 
     def verdict(self):
@@ -742,7 +450,7 @@ class TestVerdictRender(unittest.TestCase):
 
     def evidence(self):
         return [{"cmd": "uv run pytest -q", "exit": 0, "path": "/p/pytest.log",
-                 "tail": "12 passed in 1.20s", "reused": False, "citation": ""}]
+                 "tail": "12 passed in 1.20s", "ran": True}]
 
     def test_five_sections_are_present_with_verbatim_tail(self):
         text = verify.render_verdict(self.verdict(), claim="AC-01 을 충족한다",
@@ -811,9 +519,7 @@ class TestFinalPassAttribution(SddTestCase):
     def test_final_pass_is_always_fresh_and_attributes_on_failure(self):
         root, base = self.build()
         cmd = "test ! -f bad.txt"
-        snapshot.record(root, cmd, 0, tail="예전 성공")     # 오염된 캐시
         out = verify.final_pass(cmd, root=root, base_sha=base, tasks=["T042"])
-        self.assertFalse(out["reused"])                    # 자기 증거로 자기를 통과시킬 수 없다
         self.assertFalse(out["ok"])
         self.assertIsNotNone(out["attribution"])
         self.assertEqual(out["attribution"]["tid"], "T042")

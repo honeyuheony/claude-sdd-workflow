@@ -25,6 +25,13 @@ CFG = {"defaults": {"tdd": True, "budget": {"tool_calls": 120, "edits_per_file":
                                   "src/**": "uv run pytest -q"}}}
 
 PART1 = """## Part 1: Context & Requirements
+### 한눈에
+
+| | 무엇 | 왜 |
+|---|---|---|
+| **한다** | 토큰 자동 갱신 | 만료마다 사람이 다시 로그인한다 |
+| **안 한다** | 토큰 폐기 정책 | 갱신이 먼저다 |
+
 ### Acceptance Criteria
 
 #### AC-01: 만료 토큰 자동 갱신
@@ -165,7 +172,7 @@ class TestHardRules(unittest.TestCase):
 
     def test_rule6_zero_acs(self) -> None:
         p3 = "## Part 3: Tasks\n- [ ] [T001] a\n  - writes: a.py\n"
-        result = plan.compile(doc(p3, part1="## Part 1: Context & Requirements\n설명뿐.\n"), CFG)
+        result = plan.compile(doc(p3, part1="## Part 1: Context & Requirements\n### 한눈에\n\n| | 무엇 |\n|---|---|\n| **한다** | x |\n| **안 한다** | y |\n\n설명뿐.\n"), CFG)
         self.assertIn(6, rules(result))
 
     def test_rule7_unparseable_expect_exit(self) -> None:

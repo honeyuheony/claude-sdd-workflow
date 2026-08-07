@@ -63,8 +63,8 @@ class TestArgParser(unittest.TestCase):
         self.assertEqual(["T002"], pos2)
 
     def test_every_manifest_subcommand_is_dispatchable(self) -> None:
-        expected = {"init", "plan-compile", "review", "research", "critique", "build", "watch",
-                    "verify", "close", "fix-compile", "status", "doctor", "goal", "task",
+        expected = {"init", "plan-compile", "review", "build", "watch",
+                    "verify", "close", "status", "doctor", "task",
                     "testlease", "abort", "telemetry"}
         self.assertEqual(expected, set(self.cli.COMMANDS))
         for name, (handler, _detach) in self.cli.COMMANDS.items():
@@ -447,14 +447,6 @@ class TestCliProcess(SddTestCase):
         with self.assertRaises(ValueError):
             json.loads(proc.stdout)
 
-    def test_goal_refuses_to_arm_in_assist_grade(self) -> None:
-        root = self.project()
-        os.makedirs(os.path.join(root, ".sdd", "features", "001-a"))
-        proc = self.run_cli(root, "goal", "--feature", "001-a", "true")
-        self.assertEqual(1, proc.returncode)
-        self.assertIn("SDD_AUTONOMY", json.loads(proc.stdout)["error"])
-        self.assertFalse(os.path.exists(os.path.join(root, ".sdd", "run", "goal.json")))
-
     def test_state_json_writer_is_the_runner(self) -> None:
         """plan-compile 이 state 를 만든다 = 러너가 유일한 writer (D-07)."""
         root = self.project()
@@ -482,6 +474,13 @@ title: 최소 계획
 # X
 
 ## Part 1: Context & Requirements
+
+### 한눈에
+
+| | 무엇 | 왜 |
+|---|---|---|
+| **한다** | 최소 동작 | 테스트 픽스처 |
+| **안 한다** | 그 외 전부 | 최소 계획이다 |
 
 ### Acceptance Criteria
 

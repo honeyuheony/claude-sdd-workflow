@@ -32,8 +32,8 @@ if TYPE_CHECKING:  # 순환 import 방지 — 런타임에는 Ctx 를 duck-typin
 CLAUDE_MD_MAX, SKILL_MAX, CMD_MAX, AGENT_MAX = 4_000, 2_000, 1_500, 700
 SESSION_START_BUDGET, ALWAYS_LOADED_MAX, ADOPTION_COST_MAX = 2_000, 10_500, 400
 
-EXPECTED_HOOKS = {"PreToolUse": 3, "PostToolUse": 1, "Stop": 1, "StopFailure": 1,
-                  "SessionStart": 1, "SessionEnd": 1, "PreCompact": 1}
+#: 축소판은 **게이팅 훅만** 배선한다. 관측용 Stop/Session/PreCompact 는 걷어냈다.
+EXPECTED_HOOKS = {"PreToolUse": 3, "PostToolUse": 1}
 HOOK_CMD_PREFIX = "$CLAUDE_PROJECT_DIR/.claude/hooks/sdd/sdd-hook.sh "
 GITIGNORE_BEGIN, GITIGNORE_END = "# >>> sdd v2 >>>", "# <<< sdd v2 <<<"
 

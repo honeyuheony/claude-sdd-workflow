@@ -43,7 +43,7 @@ python3 하네스**다. 마이그레이션 절차는 [`docs/migration-from-v1.md
 
 ### 추가
 
-- **러너** `.claude/hooks/sdd/sdd` — 서브커맨드 17개. 출력은 항상 JSON 1개(예외: 문서화된 `status --line`).
+- **러너** `.claude/hooks/sdd/sdd` — 서브커맨드 13개. 출력은 항상 JSON 1개(예외: 문서화된 `status --line`).
   exit 0 성공 / 1 실패 / 2 사용법 / 3 PROJECT 미해석, `watch` 만 0=진행중 / 10=완료 / 20=실패.
 - **훅 9개** — write-guard, bash-guard, plan-gate(PreToolUse) / plan-record(PostToolUse) / stop / stop-failure /
   session-start / session-end / pre-compact. 계약은 [`docs/hooks.md`](docs/hooks.md).

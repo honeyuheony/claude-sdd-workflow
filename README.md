@@ -3,8 +3,8 @@
 계획을 사람이 승인하고, 그 계획을 기계가 병렬로 실행하고, 통과 여부를 사람이 아니라 **파일과 exit code** 가 결정하게 하는 하네스다.
 
 - 제어 평면은 **python3 표준 라이브러리 러너 1개**(`.claude/hooks/sdd/sdd`)다. `jq`·`node`·Go 바이너리·컴파일 산출물이 없다.
-- 강제 평면은 **훅 9개**다(이벤트 7종: `PreToolUse` 3 · `PostToolUse` 1 · `Stop` · `StopFailure` ·
-  `SessionStart` · `SessionEnd` · `PreCompact` 각 1). 산문이 아니라 훅이 거부한다.
+- 강제 평면은 **훅 4개**다(`PreToolUse` 3 = write/bash/plan-gate, `PostToolUse` 1 = plan-record).
+  산문이 아니라 훅이 거부한다. 관측용 훅은 두지 않는다 — 값보다 배선 비용이 컸다.
 - 설치 단위는 **프로젝트 스코프 `.claude/`** 다. `~/.claude/` 전역 설치를 전제하지 않는다.
 - 에이전트는 워크트리 슬롯 안에서 도는 **자식 `claude -p` 프로세스**이고, 쓰기 권한은 write-lease 로 제한된다.
 
@@ -14,7 +14,7 @@
 
 ## 무엇을 강제하고, 무엇을 강제하지 않는가
 
-> **강제되는 구간은 `/sdd:build`·`/sdd:fix` 실행 중과 ExitPlanMode 시점 두 곳뿐이다.** (D-09)
+> **강제되는 구간은 `/sdd:build` 실행 중과 ExitPlanMode 시점 두 곳뿐이다.** (D-09)
 
 그 밖의 대화형 편집은 막지 않는다. 아래 흐름도는 **권장 순서**이지 전 구간 강제가 아니다.
 
@@ -25,11 +25,10 @@
    ↓  ■ 강제: ExitPlanMode 시점 — 4파트 승인 레코드 + 해시 일치 (fail-closed)
 /sdd:build                  DAG 스케줄러 (병렬 자식 프로세스 + 직렬 머지)
    ↓  ■ 강제: 실행 중 내내 — write-lease · bash 안전 바닥 · 하네스 자가수정 금지
-/sdd:verify                 결정적 배치 + AC 러너 + 저지 패널 (최종 패스는 항상 --fresh)
+/sdd:verify                 결정적 배치 + AC 러너 → 5섹션 verdict
    ↓  □ 게이트(러너 판정): verdict 가 PASS 가 아니면 close 거부
 /sdd:close                  브랜치 push + PR 생성. 머지하지 않는다.
 
-곁가지: /sdd:fix             계획 사이클 없는 유한 큐 수정 (강제 구간에 포함된다)
 ```
 
 ■ = 훅이 툴 호출을 거부한다. □ = 러너가 커맨드를 거부한다(훅이 아니므로 셸에서 우회 가능하다).
@@ -73,7 +72,7 @@ Claude Code 를 그 레포에서 열고:
 /sdd:doctor
 ```
 
-검사 23건(`bin:` 5종, 훅 배선 9개, 실행 권한, 합성 자기시험, 항상 로딩 예산, 채택 비용, 매니페스트 드리프트,
+검사 23건(`bin:` 5종, 훅 배선 4개, 실행 권한, 합성 자기시험, 항상 로딩 예산, 채택 비용, 매니페스트 드리프트,
 `sdd` 이름 충돌, stale enforce, 고아 compose 스택, CEILING clamp …)을 한 번에 돈다.
 **합성 자기시험**은 실제 payload 를 `sdd-hook.sh write-guard` 의 stdin 에 먹여 deny JSON 이 나오는지 본다 —
 "훅이 등록되어 있다"가 아니라 "훅이 실제로 거부한다"를 확인하는 항목이다.
@@ -91,7 +90,7 @@ Claude Code 를 그 레포에서 열고:
 
 ```
 /sdd:build      # 계획된 태스크를 병렬 실행 → 통합 브랜치에 머지
-/sdd:verify     # 3레이어 독립 검증 → 5섹션 verdict
+/sdd:verify     # 배치 검증 + AC 러너 → 5섹션 verdict
 /sdd:close      # PASS 일 때만. 브랜치 push + PR. 머지는 하지 않는다
 ```
 
@@ -116,7 +115,7 @@ Claude Code 를 그 레포에서 열고:
 
 ---
 
-## 커맨드 12개
+## 커맨드 8개
 
 | 커맨드 | 하는 일 | 게이트 |
 |---|---|---|
@@ -124,14 +123,10 @@ Claude Code 를 그 레포에서 열고:
 | `/sdd:plan` | 리서치 팬아웃 → 리뷰 사이클 → 컴파일. `--adopt-branch` 로 진행 중 브랜치 인수 | ExitPlanMode 훅(fail-closed) |
 | `/sdd:review` | Part N 을 사람에게 제출한다(native 백엔드). **승인 레코드는 훅이 쓴다** | — |
 | `/sdd:build` | DAG 스케줄러. `--only` `--ceiling` `--skip` `--adopt` `--abort` `--resume`(명시적 재개 별칭) | pre-flight 4건(워킹트리 clean · fetch · behind 아님 · 외래 리스 0). `--force` 는 중단을 강등으로 낮출 뿐 끄지 않는다 |
-| `/sdd:verify` | 배치 + AC 러너 + 저지 패널 → 5섹션 verdict | — |
+| `/sdd:verify` | 결정적 배치 + AC 러너 → 5섹션 verdict | — |
 | `/sdd:close` | 문서 정리 → 상태 스냅샷 → push → PR. **머지·main push 없음** | 마지막 verdict == PASS |
-| `/sdd:fix` | 계획 사이클 없는 유한 큐 수정(`--from ruff\|mypy\|pytest`) | 스캔 큐가 비면 즉시 종료 |
-| `/sdd:goal` | Stop 훅 기반 무인 루프 무장/해제 | `SDD_AUTONOMY=auto` 아니면 거부. auto 여도 `budget.run_usd`/`child_usd` 중 하나가 0 초과가 아니면 **무장 거부**(무인 루프는 벽시계·턴 수만으로는 비용이 잠기지 않는다) |
 | `/sdd:status` | 지금 어디에 있는가. `<TID\|AC-id> --why` | — |
 | `/sdd:doctor` | 설치 진단 23건 + `--repair` + `--update`(D-43) | — |
-| `/sdd:session-start` | 진행 중 작업·맥락 복원 | — |
-| `/sdd:session-end` | 상태 동기화 · AC 기반 완료 평가 · 학습 추출 | — |
 
 **재개는 같은 명령을 다시 실행하면 된다.** 완료된 태스크는 건너뛰고 pending 부터 이어간다 —
 재개의 근거는 플래그가 아니라 `.sdd/features/<f>/state.json` 과 `.sdd/residue/*.json` 파일이다(D-37).
@@ -145,7 +140,7 @@ Claude Code 를 그 레포에서 열고:
 
 ## 강제력
 
-훅 9개의 계약·발화 조건·fail 정책은 [`docs/hooks.md`](docs/hooks.md) 에 있다. 요점만:
+훅 4개의 계약·발화 조건·fail 정책은 [`docs/hooks.md`](docs/hooks.md) 에 있다. 요점만:
 
 - **write-guard** — 무장 중 `Write/Edit/MultiEdit/NotebookEdit` 은 리스가 선언한 glob 안에서만 허용된다.
   리스 바인딩 키는 `cwd` 도 `agent_id` 도 아닌 **`SDD_LEASE` 환경변수**다(모델이 셸에서 위조할 수 없다).
@@ -198,8 +193,8 @@ Claude Code 를 그 레포에서 열고:
 | `/moai run` (20 phase) | `/sdd:build` | 번호 파이프라인 폐기. 제어 흐름은 산문이 아니라 러너에 있다 |
 | `/moai sync` (14 phase) | `/sdd:close` | 드래프터 병렬 → 단일 어플라이어 → PR |
 | `/moai gate` | `/sdd:verify` | 스냅샷 재사용 + `--fresh` 최종 패스를 그대로 계승 |
-| `/moai loop`, `/moai goal` | `/sdd:goal` | Stop 훅 기계 판정식. 모델의 완료 문장에는 종료 권한이 없다 |
-| `/moai fix` | `/sdd:fix` | "agentless fixed pipeline" 이라는 판단을 계승. 스캔이 만든 유한 큐만 고친다 |
+| `/moai loop`, `/moai goal` | **없음 (의도적)** | 무인 루프는 값이 증명되기 전에 넣지 않는다. 축소판에서 뺐다 |
+| `/moai fix` | **없음 (의도적)** | 계획 없는 수정 경로는 대화형 편집으로 충분하다. 축소판에서 뺐다 |
 | `/moai review`, `/moai e2e` | 네이티브 `/code-review`, `/security-review` + verify 배치 | 자체 SAST 룰셋을 만들지 않는다. 호출 시점이 커맨드에 배선돼 있다: Phase 완료 시 `/code-review`(`/sdd:verify` §6), close 직전 `/security-review`(`/sdd:close` §1-A) |
 | `/moai mx`, `/moai clean`, `/moai codemaps` | `rg`(또는 `git grep`) | `@DEBT` 만 살아남아 PR 본문에 게재된다 |
 | `moai update` | `/sdd:doctor --update` | 독립 커맨드를 만들지 않고 doctor 에 흡수 |
@@ -227,10 +222,10 @@ Claude Code 를 그 레포에서 열고:
 정직하게 구분해 적는다. "동작한다"는 단정은 실제로 돌려본 것에만 쓴다.
 
 **실행으로 확인됨**
-- 훅 9개의 거부 경로(write-guard / bash-guard / plan-gate), 디스패처의 fail-closed 5분기, 합성 자기시험.
+- 훅 4개의 거부 경로(write-guard / bash-guard / plan-gate / plan-record), 디스패처의 fail-closed 5분기, 합성 자기시험.
 - 리스 바인딩이 `SDD_LEASE` 환경변수라는 것 — 같은 cwd 에서 환경변수 유무만 바꿔 통과/거부가 갈리는 것을 E2E 로 관측.
 - 권위 분리: plan-gate 는 `state.json` 을 읽지도 쓰지도 않고, 전이는 PostToolUse 훅 → `hook-events.jsonl` → 러너 순으로 일어난다.
-- 러너 서브커맨드 17개의 디스패치, `--detach`/`watch` 폴링(0/10/20), `doctor --update` 3분기, `abort` 복구 경로.
+- 러너 서브커맨드 13개의 디스패치, `--detach`/`watch` 폴링(0/10/20), `doctor --update` 3분기, `abort` 복구 경로.
 - **병렬 자식 2개가 실제로 겹쳐 돌았다.** 한 런의 spawn 산출물 타임스탬프로 관측:
   `T001` 10:06:17.14→10:07:33.59, `T002` 10:06:17.20→10:07:37.05 — **겹침 76.4초**.
   `needs:` 가 걸린 `T003` 은 `T001` 종료 1.0초 뒤에 시작했다(슬롯 재사용). 워크트리 슬롯 격리도 같은 런에서 관측.
@@ -262,7 +257,7 @@ Claude Code 를 그 레포에서 열고:
 
 - `sdd build` **성공 완주** — 한 런에서 자식 3개가 전부 성공하고, 3건이 통합 브랜치에 머지되고
   (`merged_sha` 3개), 최종 독립 검증 `python3 -m pytest -q` 가 exit 0 으로 끝나 `report.ok: true` 가 나왔다.
-- `verify` 의 **PASS 경로** — 저지 패널을 실제 자식으로 띄웠다(`claude-opus-5[1m]` 2인, correctness/completeness).
+- `verify` 의 **PASS 경로** — 저지 패널로 관측했다(그 기능은 축소판에서 제거됐고, 지금은 AC 러너가 판정한다).
   집계가 조화평균 0.7500 ≥ 임계 0.7500 으로 `PASS` 를 냈고 `binding: true` 였다.
   단 이 런은 기본 3차원 중 **2차원만** 띄웠다(비용) — 3인 패널 전체는 아직 돌려본 적이 없다.
 
@@ -303,12 +298,12 @@ docs 를 필독으로 승격하려면 그 파일 앞 20줄 안에 마커를 넣�
 
 | 재는 곳 | 값 | 왜 |
 |---|---|---|
-| 하네스 레포 — `tests/test_template_tree.py` | **91줄** (Quickstart 79 + 필독 docs 0 + 커맨드 12) | 여기에는 `README.md`·`docs/` 가 있다. **이것이 예산의 권위 있는 수치**다 |
-| 설치된 타깃 레포 — `/sdd:doctor` | **12줄** (Quickstart 0 + docs 0 + 커맨드 12) | `install.sh` 는 `README.md`·`docs/` 를 벤더링하지 않는다. 못 잰 항목은 doctor 가 `unmeasured` 로 명시한다 |
+| 하네스 레포 — `tests/test_template_tree.py` | **87줄** (Quickstart 79 + 필독 docs 0 + 커맨드 8) | 여기에는 `README.md`·`docs/` 가 있다. **이것이 예산의 권위 있는 수치**다 |
+| 설치된 타깃 레포 — `/sdd:doctor` | **8줄** (Quickstart 0 + docs 0 + 커맨드 8) | `install.sh` 는 `README.md`·`docs/` 를 벤더링하지 않는다. 못 잰 항목은 doctor 가 `unmeasured` 로 명시한다 |
 
 즉 타깃 레포의 `12줄` 은 "읽을 것이 12줄"이 아니라 **"여기서 잴 수 있는 것이 그것뿐"**이다. 오해를 막으려고
 doctor 메시지에 `— 부분 측정: …` 이 붙는다. `커맨드 12` 항은 **파일 개수**이지 줄 수가 아니다 —
-커맨드 본문(합계 1,499줄)은 사람이 아니라 모델이 읽으므로 사람의 읽기 비용에 넣지 않는다.
+커맨드 본문(합계 1,059줄)은 사람이 아니라 모델이 읽으므로 사람의 읽기 비용에 넣지 않는다.
 사람이 실제로 읽는 것은 Quickstart 79줄 + 커맨드 표 1개다.
 
 **항상 로딩 예산(D-46)**: `CLAUDE.md` 2,234 B + 스킬 description 1,153 B + 커맨드 description 689 B +

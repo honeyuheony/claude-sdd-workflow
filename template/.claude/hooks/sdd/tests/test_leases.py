@@ -360,15 +360,13 @@ class TestFindRoot(SddTestCase):
         self.assertTrue(project.load_config(root)["verify"].get("final"))
 
     def test_plannotator_detection_is_a_single_function(self) -> None:
-        """caps.json(events/session.py)과 doctor(lib/doctor.py)가 같은 답을 내야 한다."""
-        from events import session as session_hook
+        """탐지는 lib/project.plannotator 한 곳뿐이다 — 소비자가 각자 판정하면 답이 갈린다."""
         from lib import doctor
 
         root = self.project()
         for value, expected in (("1", True), ("0", False), ("true", True), ("no", False)):
             with isolated_env(SDD_PLANNOTATOR=value):
                 self.assertIs(expected, project.plannotator(root), value)
-                self.assertIs(expected, session_hook.detect_caps(root)["plannotator"], value)
         with isolated_env(SDD_PLANNOTATOR="1"):
             ctx = runner.Ctx(root, {}, [], [])
             found = [c for c in doctor.cmd_doctor(ctx)["checks"] if c["id"] == "plannotator"]

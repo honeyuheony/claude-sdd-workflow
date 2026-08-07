@@ -407,7 +407,7 @@ class TestSchedulerBudget(SddTestCase):
 
 
 # ── 안전 바닥: auto + 상한 미설정이면 goal 무장을 거부한다 ──────────────────
-class TestGoalSafetyFloor(SddTestCase):
+class TestBuildSafetyFloor(SddTestCase):
     def run_cli(self, root, *argv, **env):
         environ = dict(os.environ)
         environ.pop("SDD_PROJECT_DIR", None)
@@ -428,41 +428,40 @@ class TestGoalSafetyFloor(SddTestCase):
     def test_auto_without_a_cap_refuses_to_arm(self):
         root = self.project()
         feat = self._feature(root)
-        proc = self.run_cli(root, "goal", "--feature", feat, "true", SDD_AUTONOMY="auto")
+        proc = self.run_cli(root, "build", "--feature", feat, SDD_AUTONOMY="auto")
         payload = json.loads(proc.stdout)
         self.assertEqual(1, proc.returncode, proc.stdout)
         self.assertFalse(payload["ok"])
         self.assertIn("budget.run_usd", payload["error"])
-        self.assertFalse(os.path.exists(os.path.join(root, ".sdd", "run", "goal.json")),
-                         "무장을 거부했는데 goal.json 이 생겼다")
+        self.assertFalse(os.path.exists(os.path.join(root, ".sdd", "worktrees", "pool-1")),
+                         "거부했는데 워크트리 슬롯이 생겼다")
 
-    def test_auto_with_a_cap_arms(self):
+    def test_auto_with_a_cap_passes_the_floor(self):
+        """상한이 있으면 안전 바닥은 통과한다. 그 뒤 실패는 다른 이유(계획 미승인)여야 한다."""
         root = self.project()
         feat = self._feature(root)
         self._config(root, {"run_usd": 5.0, "child_usd": 0.5})
-        proc = self.run_cli(root, "goal", "--feature", feat, "true", SDD_AUTONOMY="auto")
-        payload = json.loads(proc.stdout)
-        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
-        self.assertTrue(payload["armed"])
+        proc = self.run_cli(root, "build", "--feature", feat, SDD_AUTONOMY="auto")
+        self.assertNotIn("budget.run_usd", proc.stdout)
 
     def test_a_zero_cap_is_not_a_cap(self):
         """`budget.run_usd: 0` 은 CLI 가 거부하는 값이다 — 설정된 것으로 세면 안 된다."""
         root = self.project()
         feat = self._feature(root)
         self._config(root, {"run_usd": 0, "child_usd": 0})
-        proc = self.run_cli(root, "goal", "--feature", feat, "true", SDD_AUTONOMY="auto")
+        proc = self.run_cli(root, "build", "--feature", feat, SDD_AUTONOMY="auto")
         self.assertEqual(1, proc.returncode, proc.stdout)
         self.assertIn("budget.run_usd", json.loads(proc.stdout)["error"])
 
     def test_assist_grade_does_not_require_a_cap(self):
-        """상한 요구는 **무인 실행**의 바닥이다. assist 는 이미 다른 이유로 거부된다."""
+        """상한 요구는 **무인 실행**의 바닥이다. assist 는 사람이 지켜보므로 요구하지 않는다."""
         root = self.project()
-        proc = self.run_cli(root, "goal", "--feature", self._feature(root), "true")
-        self.assertIn("SDD_AUTONOMY", json.loads(proc.stdout)["error"])
+        proc = self.run_cli(root, "build", "--feature", self._feature(root))
+        self.assertNotIn("budget.run_usd", json.loads(proc.stdout).get("error") or "")
 
 
 # ── 노출 (status / statusline) ──────────────────────────────────────────────
-class TestStatusExposure(TestGoalSafetyFloor):
+class TestStatusExposure(TestBuildSafetyFloor):
     def test_status_reports_spend_and_cap(self):
         root = self.project()
         self._config(root, {"run_usd": 4.0, "child_usd": 0.25})

@@ -250,6 +250,18 @@ def exit_of(verdict: Optional[Dict[str, Any]]) -> int:
         return 1
 
 
+
+def pending_residue(root: str) -> "List[Dict[str, Any]]":
+    """미소비 residue 목록. 축소판에는 goal 루프가 없으므로 읽는 쪽은 여기 하나뿐이다."""
+    import glob
+    out: List[Dict[str, Any]] = []
+    for path in sorted(glob.glob(os.path.join(root, ".sdd", "residue", "*.json"))):
+        data = io.read_json(path, default=None)
+        if isinstance(data, dict) and not data.get("consumed_at"):
+            out.append(dict(data, path=project.rel(root, path)))
+    return out
+
+
 def issue(summary: str, action: str, source: str = "integrator") -> Dict[str, Any]:
     """residue `remaining_issues[]` 1건. blocking 만 자동 수정 라우팅 대상이다 (§11.4)."""
     return {"severity": "blocking", "file": None, "line": None,

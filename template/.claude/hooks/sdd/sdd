@@ -52,10 +52,9 @@ COMMANDS = {
     "init": ("init", False), "plan-compile": ("plan_compile", False),
     # `review` 는 verdict 를 만들지 않는다 — plan-record 훅이 소비할 1회용 티켓만 발급한다.
     "review": ("review", False),
-    "research": ("research", True), "critique": ("critique", True),
     "build": ("build", True), "watch": ("watch", False), "verify": ("verify", True),
-    "close": ("close", False), "fix-compile": ("fix_compile", True),
-    "status": ("status", False), "doctor": ("doctor", False), "goal": ("goal", False),
+    "close": ("close", False),
+    "status": ("status", False), "doctor": ("doctor", False),
     "task": ("task", False), "testlease": ("testlease", False), "abort": ("abort", False),
     "telemetry": ("telemetry", False),
 }

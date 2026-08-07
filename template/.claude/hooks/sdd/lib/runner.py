@@ -24,7 +24,7 @@ import sys
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from lib import (aggregate, budget, doctor, fanout, gitq, goal, io, leases, plan, pool,
+from lib import (aggregate, budget, doctor, gitq, io, leases, plan, pool,
                  preflight, project, prompts, schedule, spawn, state, verify)
 
 SCHEMA = 2
@@ -357,7 +357,15 @@ def _final_cmd(ctx: Ctx) -> Optional[str]:
 def cmd_build(ctx: Ctx) -> Dict[str, Any]:
     feat = ctx.feature()
     if ctx.flag("abort"):
-        return cmd_abort(ctx)
+        return cmd_abort(ctx)      # 복구 경로는 예산을 요구하지 않는다
+    # 안전 바닥: 무인 등급에서 비용 상한 없이 자식을 띄우지 않는다.
+    # build 는 자식을 **여러 개 동시에** 띄우므로 상한이 없으면 소진 지점이 없다.
+    # assist 등급은 사람이 지켜보고 있으므로 요구하지 않는다.
+    if project.autonomy() == "auto" and not budget.configured(ctx.cfg):
+        raise RunnerError(
+            "무인 등급(SDD_AUTONOMY=auto)에서는 budget.run_usd 없이 build 할 수 없다.\n"
+            "  자식을 동시에 여러 개 띄우므로 상한이 없으면 멈출 지점이 없다.\n"
+            "  `.sdd/config.json` 의 budget.run_usd 를 정하거나 SDD_AUTONOMY 를 지운다.", 1)
     st, _ = load_state(ctx, feat)
     skip, adopt = ctx.args.get("skip"), ctx.args.get("adopt")
     if skip or adopt:                      # 처분은 스케줄러를 돌리지 않는다 (D-16 / D-17)
@@ -530,7 +538,6 @@ def cmd_close(ctx: Ctx) -> Dict[str, Any]:
     if not allowed:
         out["error"] = "verify 판정이 PASS 가 아니라 close 하지 않는다: %s" % reason
         return out
-    out["drafts"] = _close_drafts(ctx, feat, st, last)
     snapshot_path = os.path.join(ctx.root, "specs", feat, "state-snapshot.json")
     io.write_json(snapshot_path, dict(st, snapshot_at=io.now_iso()))
     out["snapshot"] = project.rel(ctx.root, snapshot_path)
@@ -544,67 +551,6 @@ def cmd_close(ctx: Ctx) -> Dict[str, Any]:
     else:
         ctx.degrade("phase", "phase 가 %s 라 closed 로 전이하지 않았다" % st.get("phase"))
     save_state(ctx, st, "runner:close")
-    return out
-
-
-def _draft_context(feat: str, st: Dict[str, Any], last: Dict[str, Any]) -> str:
-    """드래프터에게 줄 배경. 절대경로·타임스탬프를 넣지 않는다(프롬프트 계약)."""
-    verdict = last.get("verdict") or {}
-    tasks = [t for t in state.tasks(st) if t.get("status") in state.DONE_STATES]
-    acs = [str(a.get("id")) for a in (st.get("acs") or [])
-           if str(a.get("status")) == aggregate.AC_PASS]
-    return "\n".join([
-        "feature: %s — %s" % (feat, st.get("title") or "(제목 없음)"),
-        "판정: %s" % (verdict.get("verdict") or "(없음)"),
-        "완료 태스크: %s" % (", ".join("%s %s" % (t.get("tid"), t.get("title") or "")
-                                   for t in tasks) or "(없음)"),
-        "통과한 AC: %s" % (", ".join(acs) or "(없음)")])
-
-
-def _close_drafts(ctx: Ctx, feat: str, st: Dict[str, Any],
-                  last: Dict[str, Any]) -> Dict[str, Any]:
-    """FO-5 문서 드래프터 팬아웃 → **단일 어플라이어**.
-
-    드래프터는 L0(리스 없음)라 쓰기가 기계적으로 불가능하고, 파일에 닿는 것은
-    `fanout.apply_drafts` 하나다. 여러 드래프터가 같은 대상을 주장하면 양쪽 다 쓰지 않는다.
-    """
-    raw = ctx.args.get("drafts")
-    if not raw:
-        return {"requested": False, "written": [], "skipped": [], "pending": []}
-    kinds = [] if raw is True else [k.strip() for k in str(raw).replace(" ", ",").split(",")
-                                    if k.strip()]
-    try:
-        items = fanout.draft_items(feat, kinds)
-    except fanout.FanoutError as exc:
-        raise RunnerError(str(exc), 2) from exc
-    out: Dict[str, Any] = {"requested": True, "items": [i["kind"] for i in items],
-                           "written": [], "skipped": [], "pending": [], "drafts": []}
-    if not _l0_available(ctx, "문서 드래프터"):
-        return out
-    ledger = budget.Ledger.load(ctx.root, ctx.run_id, ctx.cfg)
-    try:
-        drafts = fanout.draft_panel(items, root=ctx.root,
-                                    context=_draft_context(feat, st, last),
-                                    sources=["specs/%s/plan.md" % feat],
-                                    run_id=ctx.run_id, config=ctx.cfg, ledger=ledger,
-                                    model=ctx.opt("model"), effort=ctx.opt("effort"))
-    except prompts.PromptContractError as exc:
-        ctx.degrade("draft-prompt-rejected", "드래프터 프롬프트가 계약을 위반해 팬아웃을 띄우지 않았다: %s"
-                    % exc)
-        return out
-    except fanout.FanoutError as exc:
-        raise RunnerError(str(exc), 2) from exc
-    for draft in drafts:
-        if draft.get("error"):
-            ctx.degrade("draft-failed", "드래프터 %s 가 결과를 내지 못했다: %s"
-                        % (draft["kind"], draft["error"]), kind=draft["kind"])
-    applied = fanout.apply_drafts(drafts, root=ctx.root)
-    _fanout_degrade(ctx, applied["degradations"])
-    out.update(written=applied["written"], skipped=applied["skipped"],
-               pending=applied["pending"], applier=applied["applier"],
-               budget=ledger.snapshot(),
-               drafts=[{"kind": d["kind"], "target": d["target"], "gaps": d.get("gaps") or "",
-                        "error": d.get("error")} for d in drafts])
     return out
 
 
@@ -633,63 +579,6 @@ def _pr_body(feat: str, st: Dict[str, Any], last: Dict[str, Any],
     return "\n".join(lines)
 
 
-# ── 읽기전용 L0 팬아웃 (FO-1 / FO-2) ────────────────────────────────────────
-def _l0_available(ctx: Ctx, what: str) -> bool:
-    """`claude` 가 없으면 팬아웃은 **띄우지 못한 것**이다. 통과로 접지 않는다 (A19)."""
-    if shutil.which("claude"):
-        return True
-    ctx.degrade("l0-unavailable", "claude 실행파일이 없어 %s 팬아웃을 띄우지 못했다" % what)
-    return False
-
-
-def _fanout_degrade(ctx: Ctx, degradations: Sequence[Dict[str, Any]]) -> None:
-    for item in degradations or ():
-        ctx.degrade(str(item.get("kind") or "fanout"), str(item.get("message") or ""),
-                    **(item.get("detail") or {}))
-
-
-def cmd_research(ctx: Ctx) -> Dict[str, Any]:
-    """FO-1 리서치 렌즈 팬아웃. 렌즈는 읽기 전용(L0, 리스 없음)이고 결과는 스키마 강제다."""
-    feat = ctx.feature()
-    question = " ".join(ctx.rest).strip() or str(ctx.opt("question") or "").strip()
-    if not question:
-        raise RunnerError("`sdd research --feature NNN-slug \"<조사 질문>\"` — "
-                          "질문 없이 렌즈를 띄우지 않는다", 2)
-    lenses = ctx.csv("lenses") or list(fanout.DEFAULT_LENSES)
-    want = int(((ctx.cfg.get("review") or {}).get("lenses")) or len(lenses))
-    lenses = lenses[:max(1, want)]
-    scope = ctx.csv("scope") or []
-    out: Dict[str, Any] = {"ok": False, "feature": feat, "question": question,
-                           "lenses": lenses, "status": fanout.INSUFFICIENT,
-                           "results": [], "failed": list(lenses), "empty": [], "retried": []}
-    if not _l0_available(ctx, "리서치 렌즈"):
-        out["report"] = ("렌즈 %d개를 하나도 띄우지 못했다 — 커버리지 0. "
-                         "추측으로 계획을 세우지 않는다." % len(lenses))
-        out["degradations"] = ctx.degradations
-        return out
-    ledger = budget.Ledger.load(ctx.root, ctx.run_id, ctx.cfg)
-    try:
-        result = fanout.research(lenses, root=ctx.root, question=question, scope=scope,
-                                 run_id=ctx.run_id, config=ctx.cfg, ledger=ledger,
-                                 model=ctx.opt("model"), effort=ctx.opt("effort"))
-    except prompts.PromptContractError as exc:
-        raise RunnerError("리서치 프롬프트가 계약을 위반한다: %s" % exc, 2) from exc
-    except fanout.FanoutError as exc:
-        raise RunnerError(str(exc), 2) from exc
-    _fanout_degrade(ctx, result["degradations"])
-    path = io.write_json(os.path.join(ctx.rundir(), "research.json"), result)
-    out.update(ok=result["status"] == fanout.OK, status=result["status"],
-               results=result["results"], failed=result["failed"], empty=result["empty"],
-               retried=result["retried"], ceiling=result["ceiling"],
-               report=result["report"], path=project.rel(ctx.root, path),
-               budget=ledger.snapshot())
-    if result["status"] != fanout.OK:
-        out["error"] = ("리서치 커버리지가 성립하지 않는다 (%s) — 계속할지 사용자에게 묻는다"
-                        % ", ".join(result["failed"]))
-    out["degradations"] = ctx.degradations
-    return out
-
-
 def _feature_or_none(ctx: Ctx) -> Optional[str]:
     """feature 가 있으면 좋고 없어도 되는 경로용. 모호함을 실패로 올리지 않는다."""
     try:
@@ -713,178 +602,6 @@ def _part_body_path(ctx: Ctx, feat: str, part: int, body: str) -> str:
     path = os.path.join(project.run_dir(ctx.root), "critique", feat, "part-%d.md" % part)
     io.atomic_write(path, body if body.endswith("\n") else body + "\n")
     return path
-
-
-def cmd_critique(ctx: Ctx) -> Dict[str, Any]:
-    """FO-2 크리틱 패널. 결과는 **기계 제안**이며 자동 적용하지 않는다 (`applied: false`).
-
-    대상은 두 가지다: `--part N`(plan.md 의 Part 본문) 또는 `--paths a.py,b.py`
-    (3-failure 상담처럼 현재 파일 상태를 보는 경우). 어느 쪽이든 크리틱이 받는 것은
-    **경로와 루브릭뿐**이다 — 서술을 넘길 인자가 러너에도 프롬프트에도 없다.
-    """
-    explicit = ctx.csv("paths")
-    part: Optional[int] = None
-    if explicit:
-        feat = _feature_or_none(ctx)
-        targets = [_readable_rel(ctx, p) for p in explicit]
-    else:
-        feat = ctx.feature()
-        raw = ctx.opt("part") or (ctx.rest[0] if ctx.rest else None)
-        try:
-            part = int(str(raw))
-        except (TypeError, ValueError) as exc:
-            raise RunnerError("`sdd critique --feature NNN-slug --part <1..4>` 또는 "
-                              "`sdd critique --paths <경로,경로>` 가 필요하다", 2) from exc
-        if part not in plan.PARTS:
-            raise RunnerError("Part 번호는 %s 중 하나여야 한다: %r"
-                              % ("/".join(str(p) for p in plan.PARTS), raw), 2)
-        try:
-            md = plan.read_plan(ctx.root, feat)
-        except plan.PlanError as exc:
-            raise RunnerError(str(exc), 1) from exc
-        body = plan.parse_parts(md).get(part)
-        if not (body or "").strip():
-            raise RunnerError("Part %d 본문이 plan.md 에 없다 — 없는 파트는 크리틱하지 않는다"
-                              % part, 1)
-        targets = [project.rel(ctx.root, _part_body_path(ctx, feat, part, body))]
-    dims = ctx.csv("dims") or list(fanout.DEFAULT_CRITIC_DIMS)
-    out: Dict[str, Any] = {"ok": False, "feature": feat, "part": part, "dims": dims,
-                           "source": targets, "applied": False,
-                           "note": "크리틱 결과는 제안이다. 반영 여부는 사람이 정한다."}
-    if not _l0_available(ctx, "계획 크리틱"):
-        out["panel"] = aggregate.compute_panel([], {})
-        out["critics"] = []
-        out["degradations"] = ctx.degradations
-        return out
-    ledger = budget.Ledger.load(ctx.root, ctx.run_id, ctx.cfg)
-    try:
-        critics = fanout.critic_panel(dims, targets, root=ctx.root, run_id=ctx.run_id,
-                                      config=ctx.cfg, ledger=ledger, model=ctx.opt("model"),
-                                      effort=ctx.opt("effort"))
-    except prompts.PromptContractError as exc:
-        raise RunnerError("크리틱 프롬프트가 계약을 위반한다: %s" % exc, 2) from exc
-    except fanout.FanoutError as exc:
-        raise RunnerError(str(exc), 2) from exc
-    panel = aggregate.compute_panel(critics, {})
-    for null in panel["nulls"]:
-        ctx.degrade("critic-null", "차원 %s 를 판정하지 못했다: %s"
-                    % (null["dimension"], null["reason"]), dimension=null["dimension"])
-    if panel["conflicts"]:
-        ctx.degrade("critic-conflict", "같은 차원에서 상충하는 심각도가 보고됐다: %s"
-                    % ", ".join(panel["conflicts"]), dimensions=panel["conflicts"])
-    name = "critique-part-%d.json" % part if part else "critique.json"
-    path = io.write_json(os.path.join(ctx.rundir(), name),
-                         {"feature": feat, "part": part, "source": targets,
-                          "critics": critics, "panel": panel})
-    out.update(ok=bool([c for c in panel["critics"] if c["score"] is not None]),
-               critics=critics, panel=panel, suggestions=panel["suggestions"],
-               path=project.rel(ctx.root, path), budget=ledger.snapshot())
-    if not out["ok"]:
-        out["error"] = "크리틱이 한 차원도 판정하지 못했다 — 패널 결과가 없다"
-    out["degradations"] = ctx.degradations
-    return out
-
-
-# ── fix-compile ─────────────────────────────────────────────────────────────
-def _scan_cmd(ctx: Ctx, tool: str) -> str:
-    for item in ((ctx.cfg.get("verify") or {}).get("batch") or []):
-        cmd = str(item.get("cmd") if isinstance(item, dict) else item)
-        if re.search(r"\b%s\b" % re.escape(tool), cmd):
-            return cmd
-    return FIX_SCANS.get(tool, tool)
-
-
-def cmd_fix_compile(ctx: Ctx) -> Dict[str, Any]:
-    source = ctx.opt("from")
-    description = " ".join(ctx.rest).strip()
-    if not source and not description:
-        raise RunnerError("`sdd fix-compile \"<설명>\"` 또는 `--from ruff|mypy|pytest` 가 필요하다",
-                          2)
-    feat = ctx.opt("feature") or "fix"
-    queue: List[Dict[str, Any]] = []
-    scan: Dict[str, Any] = {}
-    if source:
-        if source not in FIX_SCANS:
-            raise RunnerError("--from 은 %s 중 하나여야 한다" % "|".join(sorted(FIX_SCANS)), 2)
-        cmd = _scan_cmd(ctx, str(source))
-        res = verify.run(cmd, root=ctx.root, feature=feat, fresh=True, run_id=ctx.run_id,
-                         config=ctx.cfg, name="fix-scan")
-        scan = {"cmd": cmd, "exit": res["exit"], "log_path": res["log_path"],
-                "tail": res["tail"]}
-        body = res["tail"]
-        try:
-            with open(res["log_path"], "r", encoding="utf-8", errors="replace") as handle:
-                body = handle.read()
-        except OSError:
-            ctx.degrade("scan-log-missing", "스캔 로그를 읽지 못해 tail 로만 큐를 만들었다")
-        queue = _parse_diagnostics(body)
-        if res["exit"] == 0 and not queue:
-            return {"ok": True, "empty": True, "feature": feat, "scan": scan, "queue": [],
-                    "message": "스캔이 깨끗하다 — 고칠 것이 없다",
-                    "degradations": ctx.degradations}
-    else:
-        queue = [{"path": p, "line": None, "text": description}
-                 for p in (ctx.csv("writes") or [])] or \
-                [{"path": None, "line": None, "text": description}]
-    paths = sorted({q["path"] for q in queue if q.get("path")})
-    if not paths:
-        raise RunnerError(
-            "리스에 넣을 파일 집합이 비었다 — 빈 writes 리스는 아무것도 쓸 수 없다. "
-            + ("스캔 출력에서 경로를 뽑지 못했다 (exit %s)" % scan.get("exit") if source
-               else "`--writes <경로,경로>` 로 고칠 파일을 고정하거나 `--from ruff|mypy|pytest` 를 쓴다"),
-            1, scan=scan)
-    tid = "TFIX%s" % time.strftime("%H%M%S")
-    task = {"tid": tid, "feature": feat, "title": description or ("%s 스캔 큐 정리" % source),
-            "writes": paths, "needs": [], "isolation": "L1", "tdd": False,
-            "verify": scan.get("cmd") or _final_cmd(ctx), "ac": [], "status": "pending",
-            "kind": "fix",
-            # 훅 강제 (§3.5): 파일 생성 금지 = writes 가 실존 파일 목록으로 고정된다.
-            "forbidden_bash": ["git push", "git commit --amend", "git rebase", "uv add",
-                               "uv remove", "docker"]}
-    try:
-        base = gitq.head(ctx.root)
-    except gitq.GitError as exc:
-        raise RunnerError("HEAD 를 해석할 수 없다: %s" % exc, 1) from exc
-    lease = leases.write(task, ctx.root, base, project_root=ctx.root, feature=feat,
-                         run_id=ctx.run_id, kind="fix", config=ctx.cfg)
-    # 수정 브리프는 기계가 만든다. 큐·리스 범위·증거 규율이 한 곳에서 나오지 않으면
-    # 커맨드 산문과 리스가 갈라지고, 갈라진 쪽은 아무도 강제하지 않는다.
-    brief = ""
-    try:
-        brief = prompts.fix([{"summary": q.get("text"), "file": q.get("path"),
-                              "line": q.get("line")} for q in queue[:FIX_QUEUE_MAX]],
-                            tid=tid, writes=paths,
-                            verify_cmd=str(task.get("verify") or ""), project_root=ctx.root)
-    except prompts.PromptContractError as exc:
-        ctx.degrade("fix-brief-rejected",
-                    "수정 브리프가 프롬프트 계약을 위반해 생성하지 않았다 (큐·리스는 유효하다): %s" % exc)
-    return {"ok": True, "empty": False, "feature": feat, "task": task, "brief": brief,
-            "lease": project.rel(ctx.root, lease.path), "base_sha": base,
-            "queue": queue[:FIX_QUEUE_MAX], "queue_total": len(queue), "scan": scan,
-            "constraints": ["파일 생성 금지 (writes 는 실존 파일 목록으로 고정)",
-                            "specs/** · pyproject.toml · uv.lock 수정 금지",
-                            "브랜치 + PR 은 생략하지 않는다"],
-            "degradations": ctx.degradations}
-
-
-def _parse_diagnostics(body: str) -> List[Dict[str, Any]]:
-    out: List[Dict[str, Any]] = []
-    seen = set()
-    for line in (body or "").splitlines():
-        match = _PYTEST_RE.match(line.strip()) or _DIAG_RE.search(line)
-        if not match:
-            continue
-        path = match.group("path")
-        num = match.groupdict().get("line")
-        key = (path, num)
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append({"path": path, "line": int(num) if num else None,
-                    "text": line.strip()[:300]})
-        if len(out) >= FIX_QUEUE_MAX:
-            break
-    return out
 
 
 # ── review ticket (D-15) ────────────────────────────────────────────────────
@@ -972,7 +689,7 @@ def cmd_status(ctx: Ctx) -> Dict[str, Any]:
         armed = {"unreadable": str(exc)}
         ctx.degrade("enforce-unreadable", str(exc))
     lease_list = _lease_summary(ctx.root)
-    summary = goal.exit_summary(ctx.root)
+    residue = schedule.pending_residue(ctx.root)
     spend = budget.status(ctx.root, ctx.opt("run"), ctx.cfg)
     parts = plan.part_status(ctx.root, feat) if feat else {}
     out: Dict[str, Any] = {
@@ -987,7 +704,7 @@ def cmd_status(ctx: Ctx) -> Dict[str, Any]:
                             "last_error": t.get("last_error")} for t in tasks]},
         "leases": lease_list, "armed": armed,
         "verify": (st or {}).get("verify", {}).get("last_run"),
-        "goal": summary, "residue": summary.get("residue"),
+        "residue": {"pending": len(residue), "list": residue},
         "counters": (st or {}).get("counters") or {},
         "budget": spend,
         "degradations": ctx.degradations}
@@ -999,12 +716,12 @@ def cmd_status(ctx: Ctx) -> Dict[str, Any]:
     target = ctx.opt("target") or (ctx.rest[0] if ctx.rest else None)
     if ctx.flag("why") or target:
         out["why"] = _why(ctx, st, str(target or ""))
-    out["line"] = _status_line(ctx, st, lease_list, summary, spend)
+    out["line"] = _status_line(ctx, st, lease_list, len(residue), spend)
     return out
 
 
 def _status_line(ctx: Ctx, st: Optional[Dict[str, Any]], lease_list: Sequence[Dict[str, Any]],
-                 summary: Dict[str, Any], spend: Optional[Dict[str, Any]] = None) -> str:
+                 residue_n: int = 0, spend: Optional[Dict[str, Any]] = None) -> str:
     tasks = state.tasks(st or {})
     done = len([t for t in tasks if t.get("status") in state.DONE_STATES])
     lease_pct = max([int(item.get("budget_pct") or 0) for item in lease_list] or [0])
@@ -1013,7 +730,7 @@ def _status_line(ctx: Ctx, st: Optional[Dict[str, Any]], lease_list: Sequence[Di
     phase = (st or {}).get("phase") or "-"
     parts = [branch, "%s/%s" % (feat, phase), "tasks %d/%d" % (done, len(tasks)),
              "leases %d" % len(lease_list), "budget %d%%" % lease_pct,
-             "residue %d" % int(summary.get("residue") or 0)]
+             "residue %d" % int(residue_n)]
     # 달러 절은 **상한이 설정됐거나 실제로 돈을 쓴 런에만** 붙는다 — 기본 설치의 한 줄
     # 형식(G8 계약)을 바꾸지 않으면서 무인 실행에서는 소비/상한이 반드시 보이게 한다.
     usd = budget.line_segment(spend or {})
@@ -1052,70 +769,12 @@ def _why(ctx: Ctx, st: Optional[Dict[str, Any]], target: str) -> Dict[str, Any]:
                             continue
         except OSError:
             continue
-    for entry in goal.pending(ctx.root, include_partial=True):
+    for entry in schedule.pending_residue(ctx.root):
         if not target or target in json.dumps(entry, ensure_ascii=False):
             timeline.append({"at": entry.get("created_at") or "", "kind": "residue",
                              "detail": entry})
     timeline.sort(key=lambda item: str(item.get("at") or ""))
     return {"target": target, "found": bool(timeline), "timeline": timeline}
-
-
-# ── goal ────────────────────────────────────────────────────────────────────
-def cmd_goal(ctx: Ctx) -> Dict[str, Any]:
-    if ctx.flag("off"):
-        current = None
-        try:
-            current = goal.load(ctx.root)
-        except goal.GoalError as exc:
-            ctx.degrade("goal-malformed", str(exc))
-            goal.quarantine(ctx.root)
-        if current:
-            current["armed"] = False
-            current["exit_kind"] = "abort"
-            current["ended_at"] = io.now_iso()
-            goal.save(ctx.root, current)
-        return {"ok": True, "armed": False, "goal": current,
-                "degradations": ctx.degradations}
-    if project.autonomy() != "auto":
-        raise RunnerError("SDD_AUTONOMY=%s 에서는 goal 루프를 무장하지 않는다 "
-                          "(settings.json 의 env.SDD_AUTONOMY 를 auto 로 바꿔라)"
-                          % project.autonomy(), 1)
-    # ★ 안전 바닥: 무인 goal 루프 × 병렬 자식에는 **달러 상한이 필수**다. 상한이 없으면
-    #   루프를 끊는 것은 벽시계와 턴 수뿐이고 그 둘은 비용의 대리 지표가 아니다.
-    #   assist 등급은 사람이 루프 안에 있으므로 이 요구가 없다 (auto 에서만 강제).
-    if not budget.configured(ctx.cfg):
-        raise RunnerError(
-            "SDD_AUTONOMY=auto 인데 비용 상한이 없다 — goal 루프를 무장하지 않는다. "
-            "`.sdd/config.json` 의 `budget.run_usd`(런 전체) 와 `budget.child_usd`"
-            "(자식 1개당, `claude -p --max-budget-usd` 로 실린다) 중 최소 하나를 "
-            "0 보다 큰 수로 설정하라.", 1,
-            budget=budget.clause(ctx.cfg), autonomy="auto")
-    feat = ctx.feature()
-    conditions: List[Dict[str, Any]] = []
-    if ctx.flag("from-plan"):
-        st, _ = load_state(ctx, feat)
-        for ac in st.get("acs") or []:
-            if ac.get("verify") and ac.get("must_pass", True):
-                conditions.append({"id": str(ac.get("id")), "kind": "mechanical",
-                                   "cmd": str(ac["verify"]),
-                                   "expect_exit": int(ac.get("expect_exit", 0) or 0)})
-    for index, raw in enumerate(ctx.rest):
-        conditions.append({"id": "C%02d" % (index + 1), "kind": "mechanical",
-                           "cmd": str(raw), "expect_exit": 0})
-    if not conditions:
-        raise RunnerError("조건이 0건이다 — 조건 없는 goal 루프는 무장하지 않는다", 2)
-    turns = goal.effective_turns(ctx.cfg)
-    if turns["mismatch"]:
-        ctx.degrade("goal-cap-mismatch",
-                    "config.goal.max_turns=%d 와 런타임 캡 %d 가 다르다 → 실효 %d회 (source=%s)"
-                    % (turns["config_max"], turns["runtime_cap"], turns["effective"],
-                       turns["source"]), **turns)
-    sid = os.environ.get("SDD_SESSION_ID") or os.environ.get("CLAUDE_SESSION_ID") or ""
-    g = goal.new_goal(feat, conditions, goal_id=ctx.run_id, session_id=sid, config=ctx.cfg)
-    goal.save(ctx.root, g)
-    io.write_json(os.path.join(ctx.rundir(), "degradations.json"), ctx.degradations)
-    return {"ok": True, "armed": True, "goal": g, "effective_turns": turns,
-            "degradations": ctx.degradations}
 
 
 # ── task ────────────────────────────────────────────────────────────────────
@@ -1267,7 +926,7 @@ def cmd_telemetry(ctx: Ctx) -> Dict[str, Any]:
     except OSError:
         events = 0
     return {"ok": True, "enabled": True, "features": features, "runs": len(runs),
-            "events": events, "residue": len(goal.pending(ctx.root)),
+            "events": events, "residue": len(schedule.pending_residue(ctx.root)),
             "path": project.rel(ctx.root, path), "degradations": ctx.degradations}
 
 

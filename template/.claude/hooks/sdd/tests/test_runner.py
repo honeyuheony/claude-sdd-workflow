@@ -512,5 +512,39 @@ title: 최소 계획
 """
 
 
+class TestManifestDriftExcludesUserZones(SddTestCase):
+    """사용자 소유 구역의 편집은 드리프트가 아니다.
+
+    실측 회귀(docparse 설치): `.sdd/config.json` 과 `.sdd/glossary.md` 를 프로젝트에
+    맞게 고치자 doctor 가 그것을 manifest 드리프트로 WARN 했다. 사용자에게 고치라고
+    준 파일을 고쳤다고 경고하면 그 경고는 상시 켜지고, 상시 켜진 경고는 무시된다.
+    """
+
+    def _manifest(self, root, entries, zones):
+        from lib import io as _io
+        _io.write_json(os.path.join(root, ".sdd", "manifest.json"),
+                       {"schema": 2, "harness_version": "t", "files": entries,
+                        "user_zones": zones})
+
+    def test_user_zone_edits_are_reported_separately(self):
+        from lib import doctor as _doctor
+        root = self.project()
+        for rel, body in ((".sdd/config.json", "{}"), (".claude/x.md", "managed")):
+            path = os.path.join(root, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            open(path, "w", encoding="utf-8").write(body)
+        entries = [{"path": ".sdd/config.json", "deployed_sha": "stale", "zone": "user"},
+                   {"path": ".claude/x.md", "deployed_sha": "stale", "zone": "managed"}]
+        self._manifest(root, entries, [".sdd/config.json"])
+        drift = _doctor._manifest_drift(_Ctx(root))
+        self.assertEqual([".claude/x.md"], drift["modified"])
+        self.assertEqual([".sdd/config.json"], drift["user_modified"])
+
+
+class _Ctx:
+    def __init__(self, root):
+        self.root = root
+
+
 if __name__ == "__main__":
     unittest.main()

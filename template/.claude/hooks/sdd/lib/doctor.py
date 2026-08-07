@@ -138,7 +138,9 @@ def _manifest_drift(ctx: "Ctx") -> Dict[str, Any]:
         return {"ok": False, "reason": "manifest.json 이 없거나 비어 있다 (install.sh 를 실행했나?)",
                 "modified": [], "missing": [], "path": project.rel(ctx.root, path)}
     modified: List[str] = []
+    user_modified: List[str] = []
     missing: List[str] = []
+    zones = [str(z) for z in (doc.get("user_zones") or [])]
     for entry in doc.get("files") or []:
         rel = str(entry.get("path") or "")
         if not rel:
@@ -147,8 +149,14 @@ def _manifest_drift(ctx: "Ctx") -> Dict[str, Any]:
         if current is None:
             missing.append(rel)
         elif entry.get("deployed_sha") and current != entry.get("deployed_sha"):
-            modified.append(rel)
-    return {"ok": not missing, "modified": modified, "missing": missing,
+            # 사용자 소유 구역은 **고치라고 준 파일**이다. 그 변경을 드리프트로 세면
+            # 경고가 상시 켜져 있게 되고, 상시 켜진 경고는 곧 무시된다.
+            if entry.get("zone") == "user" or leases.match(rel, zones):
+                user_modified.append(rel)
+            else:
+                modified.append(rel)
+    return {"ok": not missing, "modified": modified, "user_modified": user_modified,
+            "missing": missing,
             "harness_version": doc.get("harness_version"),
             "user_zones": doc.get("user_zones") or [], "count": len(doc.get("files") or []),
             "path": project.rel(ctx.root, path)}
@@ -340,7 +348,9 @@ def cmd_doctor(ctx: "Ctx") -> Dict[str, Any]:
     drift = _manifest_drift(ctx)
     _check(checks, "manifest", "ok" if drift["ok"] and not drift["modified"] else
            ("fail" if not drift["ok"] else "warn"),
-           "manifest: 수정 %d건 / 유실 %d건" % (len(drift["modified"]), len(drift["missing"])),
+           "manifest: 관리 파일 수정 %d건 / 유실 %d건 (사용자 구역 편집 %d건은 정상)"
+           % (len(drift["modified"]), len(drift["missing"]),
+              len(drift.get("user_modified") or [])),
            **drift)
 
     backend = (ctx.cfg.get("review") or {}).get("backend")

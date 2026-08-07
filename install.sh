@@ -229,7 +229,7 @@ doc = {"schema": 2, "harness_version": version, "installed_at": installed_at,
        "template_ref": ref, "files": files,
        "user_zones": [".claude/agents/local/**", ".claude/skills/local/**",
                       ".claude/commands/local/**", ".sdd/config.json",
-                      "specs/**", "CLAUDE.md"]}
+                      ".sdd/glossary.md", "specs/**", "CLAUDE.md"]}
 os.makedirs(os.path.dirname(out), exist_ok=True)
 tmp = out + ".tmp"
 with open(tmp, "w", encoding="utf-8") as fh:

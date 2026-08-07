@@ -327,5 +327,24 @@ class DocumentedNumbers(unittest.TestCase):
         self.assert_documented(readme, r"\*\*([\d,]+)줄\*\* \(Quickstart 0 \+ docs 0", n_cmd)
 
 
+class UserZoneConsistency(unittest.TestCase):
+    """install.sh 의 zone 판정과 manifest 의 user_zones 는 같은 집합이어야 한다.
+
+    실측 회귀: `.sdd/glossary.md` 를 install 쪽에만 사용자 소유로 등록했더니
+    doctor 가 사용자의 정상 편집을 manifest 드리프트로 WARN 했다.
+    """
+
+    def test_install_zone_and_manifest_zones_agree(self) -> None:
+        src = (REPO / "install.sh").read_text(encoding="utf-8")
+        case = re.search(r"^\s*(CLAUDE\.md\|[^)]*)\)\s*zone=\"user\"", src, re.M)
+        self.assertIsNotNone(case, "install.sh 의 user zone case 문을 찾지 못했다")
+        installed = {p.strip() for p in case.group(1).split("|")}
+        zones = re.search(r'"user_zones": \[(.*?)\]', src, re.S)
+        self.assertIsNotNone(zones, "manifest user_zones 를 찾지 못했다")
+        declared = {m for m in re.findall(r'"([^"]+)"', zones.group(1))}
+        missing = {z for z in installed if z not in declared}
+        self.assertFalse(missing, "install 은 사용자 소유로 두는데 user_zones 에 없다: %s" % missing)
+
+
 if __name__ == "__main__":
     unittest.main()

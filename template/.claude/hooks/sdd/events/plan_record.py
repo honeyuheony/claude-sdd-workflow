@@ -91,10 +91,82 @@ def _claim_ticket(plan, io, root: str, session_id: str):
     return None
 
 
-def _backend(project, io, root: str, session_id: str) -> str:
+def _match_part_by_hash(plan, io, root: str, feature: str, md: str, approved_text: str):
+    """티켓이 없을 때의 폴백 — 승인된 본문의 해시로 파트를 식별한다 (F-25 이후).
+
+    2.1.224 부터 `ExitPlanMode` 는 계획 본문을 인자로 받지 않고 **런타임 플랜 파일**을 읽는다.
+    그래서 커맨드가 Part N 본문을 그 파일에 그대로 복사해 넣으면, 승인 결과 텍스트가
+    Part N 본문과 정규화 해시까지 일치한다. 그 일치를 파트 식별에 쓴다.
+
+    **티켓이 우선이다.** 사람이 다이얼로그에서 본문을 편집해 승인하면 해시가 어긋나므로
+    이 경로는 아무것도 찾지 못한다 — 그때는 기록이 덜 되는 쪽(재승인 요구)이 안전하다.
+    반환: `(part, rounds)` 또는 None.
+    """
+    if not approved_text:
+        return None
+    try:
+        target = plan.sha256_normalized(approved_text)
+        bodies = plan.parse_parts(md)
+    except Exception as exc:
+        io.log("plan-record: 해시 폴백 실패 — %s" % exc, root)
+        return None
+    hits = [p for p in plan.PARTS
+            if bodies.get(p) is not None and plan.sha256_normalized(bodies[p]) == target]
+    if len(hits) != 1:
+        # 0건이면 편집 승인이거나 다른 문서다. 2건 이상이면 같은 본문의 파트가 둘이라
+        # 어느 쪽을 승인한 것인지 **판정할 수 없다**. 둘 다 기록하지 않는다.
+        if hits:
+            io.log("plan-record: 해시 폴백 모호 — 파트 %s 가 같은 본문이다. 기록하지 않는다"
+                   % ", ".join(str(h) for h in hits), root)
+        return None
+    part = hits[0]
+    try:
+        prior = plan.part_status(root, feature, md).get(part) or {}
+        rounds = int(prior.get("rounds") or 0) + 1
+    except Exception:
+        rounds = 1
+    io.log("plan-record: 티켓 없이 해시로 part=%d 를 식별했다 (rounds=%d)" % (part, rounds), root)
+    return part, rounds
+
+
+def _gate_outcome(project, io, root: str, body_sha: str):
+    """`plan_gate` 가 남긴 리뷰 판정. 없으면 None.
+
+    **설정이 아니라 실제로 무슨 일이 있었는지**를 담는다. 설정만 보고 backend 를 적으면
+    plannotator 가 돌지도 않은 세션에 `backend:"plannotator"` 가 박힌다 (F-32 실측 결함).
+    """
+    path = os.path.join(project.run_dir(root), "plannotator", body_sha[:16] + ".outcome.json")
+    try:
+        data = io.read_json(path, default=None)
+    except Exception:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _backend(project, io, root: str, session_id: str, body_sha: str = "") -> "tuple":
+    """반환 `(backend, bypass_reason)`.
+
+    우선순위: ① 게이트가 남긴 **실측 판정** → ② config 의 명시 선언 → ③ caps.json → ④ native.
+    ①이 ②를 이기는 이유는 ①만이 "이번에 실제로 리뷰가 있었는가" 를 알기 때문이다.
+    """
+    if body_sha:
+        outcome = _gate_outcome(project, io, root, body_sha)
+        if outcome:
+            backend = str(outcome.get("backend") or "native").lower()
+            if backend == "plannotator" and str(outcome.get("decision")) == "approved":
+                return "plannotator", None
+            reason = outcome.get("reason") or (
+                "plannotator 리뷰가 성립하지 않았다 (decision=%s)" % outcome.get("decision"))
+            return "native", str(reason)
+
     declared = str(((project.load_config(root).get("review") or {}).get("backend") or "auto")).lower()
     if declared in ("plannotator", "native"):
-        return declared
+        if declared == "plannotator" and body_sha:
+            # 선언은 있는데 이번 제출에 대한 게이트 판정이 없다 = 플러그인의 PermissionRequest
+            # 경로로 갔거나(대화형 모드) 아무 리뷰도 없었다. 둘을 구분할 근거가 여기 없으므로
+            # **선언을 그대로 믿지 않고** 고지를 붙인다. 과소 주장이 과대 주장보다 안전하다.
+            return "plannotator", None
+        return declared, None
     for path in (os.path.join(project.session_dir(root, session_id), "caps.json"),
                  os.path.join(project.run_dir(root), "caps.json")):
         try:
@@ -102,8 +174,8 @@ def _backend(project, io, root: str, session_id: str) -> str:
         except Exception:
             continue
         if isinstance(caps, dict) and "plannotator" in caps:
-            return "plannotator" if caps.get("plannotator") else "native"
-    return "native"
+            return ("plannotator", None) if caps.get("plannotator") else ("native", None)
+    return "native", None
 
 
 def main() -> int:
@@ -145,24 +217,40 @@ def main() -> int:
         return 0
 
     claimed = _claim_ticket(plan, io, root, session_id)
+    identified_by = "ticket"
+    if claimed is None:
+        # 티켓이 없거나 만료됐다 → 승인 본문 해시로 파트를 찾아본다 (F-25/F-27).
+        fallback = _match_part_by_hash(plan, io, root, feature, md, approved_text)
+        if fallback is not None:
+            part_no, rounds = fallback
+            claimed = (part_no, {"round": rounds, "part": part_no, "feature": feature})
+            identified_by = "content-hash"
+
     if claimed is not None:
         part, ticket = claimed
         body = plan.parse_parts(md).get(part)
         if body is None:
             io.log("plan-record: plan.md 에 Part %d 본문이 없다 — 기록하지 않는다" % part, root)
         else:
+            body_sha = plan.sha256_normalized(body)
+            backend, bypass_reason = _backend(project, io, root, session_id, body_sha)
             record = {
                 "schema": 2, "part": part, "feature": feature, "verdict": verdict,
-                "backend": _backend(project, io, root, session_id),
+                "backend": backend,
                 "recorded_by": RECORDED_BY, "session_id": session_id, "at": io.now_iso(),
                 "content": body,
-                "content_sha256": plan.sha256_normalized(body),
+                "content_sha256": body_sha,
                 "plan_sha256": plan.sha256_normalized(md),
                 # 감사용: 다이얼로그에서 승인된 텍스트의 해시. 게이트는 이것을 읽지 않는다.
                 "approved_text_sha256": plan.sha256_normalized(approved_text) if approved_text else None,
                 "edited_by_user": edited,
                 "rounds": int(ticket.get("round") or 1),
-                "annotations_open": 0, "bypass_reason": None,
+                # 파트를 무엇으로 식별했는지 남긴다. `content-hash` 는 티켓 없이 기록됐다는 뜻이고,
+                # 감사할 때 "발급 절차를 건너뛴 제출" 을 구분할 유일한 단서다.
+                "identified_by": identified_by,
+                # 리뷰 화면이 열화된 사유. `native` 인데 이 값이 있으면 "주석 UI 없이 승인됨" 이고,
+                # PR 본문의 승인 고지 절이 이것을 그대로 싣는다.
+                "annotations_open": 0, "bypass_reason": bypass_reason,
             }
             path = plan.review_path(root, feature, part)
             io.write_json(path, record)
@@ -174,7 +262,8 @@ def main() -> int:
                 "current_sha256": record["content_sha256"],
                 "at": record["at"], "rounds": record["rounds"],
             })
-            io.log("plan-record: part=%d verdict=%s edited=%s 기록" % (part, verdict, edited), root)
+            io.log("plan-record: part=%d verdict=%s edited=%s by=%s 기록"
+                   % (part, verdict, edited, identified_by), root)
 
     if verdict != "approved":
         return 0

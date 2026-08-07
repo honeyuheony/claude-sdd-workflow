@@ -349,6 +349,12 @@ def armed(root: str) -> Optional[dict]:
 
 
 def active_feature(root: str, session_id: Optional[str]) -> Optional[str]:
+    """이 세션이 작업 중인 feature. **없으면 `plan_gate`/`plan_record` 는 아무것도 하지 않는다.**
+
+    즉 이 파일이 없으면 계획 승인 게이트 전체가 비활성이다. 실측 회귀: 프로덕션에
+    이것을 쓰는 코드가 없어서(테스트만 있었다) 기본 설치에서 게이트가 통째로 잠들어 있었다.
+    유일한 writer 는 `set_active_feature` 이고 호출처는 `runner.cmd_review` 다.
+    """
     if not root or not session_id:
         return None
     path = os.path.join(session_dir(root, session_id), "active-feature")
@@ -358,6 +364,19 @@ def active_feature(root: str, session_id: Optional[str]) -> Optional[str]:
     except OSError:
         return None
     return value or None
+
+
+def set_active_feature(root: str, session_id: str, feature: str) -> str:
+    """러너 전용. **추측하지 않는다** — 호출자가 `--feature` 로 이미 확정한 값만 받는다.
+
+    세션별 파일이므로 병렬 세션이 서로 다른 feature 를 봐도 섞이지 않는다.
+    """
+    if not (root and session_id and feature):
+        raise ProjectError("active-feature 에는 root·session_id·feature 가 모두 필요하다")
+    path = os.path.join(session_dir(root, session_id), "active-feature")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    io.atomic_write(path, str(feature).strip() + "\n")
+    return path
 
 
 def autonomy() -> str:

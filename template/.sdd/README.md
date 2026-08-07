@@ -3,14 +3,17 @@
 **이 디렉토리는 전부 git 비추적이다.** `.gitignore` 의 `# >>> sdd v2 >>>` 블록이 `.sdd/` 한 줄로 제외한다.
 PR 에 남는 산출물은 `specs/<feature>/state-snapshot.json` 이며 그것만 추적된다.
 
-**손으로 편집하지 않는다.** 유일한 writer 는 러너(`.claude/hooks/sdd/sdd`)와 훅이다.
+**손으로 편집하지 않는다.** 유일한 writer 는 러너(`~/.claude/hooks/sdd/sdd`)와 훅이다.
 막혔을 때 고치는 방법은 `sdd:troubleshooting` 스킬과 `/sdd:doctor` 에 있다.
+
+하네스 자체(커맨드·스킬·에이전트·훅·러너)는 **`~/.claude/` 에 유저 레벨로 한 번** 설치된다.
+이 디렉토리는 그 하네스가 **이 레포에 대해** 쌓는 상태일 뿐이다. 설치 기록은
+`~/.claude/hooks/sdd/manifest.json` 에 있다.
 
 | 경로 | 내용 |
 |---|---|
 | `.root` | PROJECT 마커. 절대경로 1줄. 워크트리 슬롯에는 복제되지 않는다 |
-| `config.json` | 프로젝트 정책. **사용자 소유** — 업데이트가 덮어쓰지 않는다 |
-| `manifest.json` | 설치 파일 소유권·sha·mode 기록. `install.sh` 가 생성 |
+| `config.json` | 프로젝트 정책. **사용자 소유** — `sdd init` 이 없을 때만 만들고 이후 덮어쓰지 않는다 |
 | `features/<feature>/state.json` | 기능별 상태. 러너가 유일한 writer |
 | `run/enforce.json` | 존재하면 무장 상태. `{run_id,pid,started_at,expires_at}` |
 | `run/pool/<i>.json` | 워크트리 슬롯 등록부 |

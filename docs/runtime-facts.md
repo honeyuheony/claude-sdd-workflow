@@ -1,11 +1,14 @@
-# 런타임 실측 사실 (F-01 ~ F-23)
+# 런타임 실측 사실 (F-01 ~ F-34)
 
 SDD v2 설계의 **기반 사실**을 재현 명령과 함께 보존한다. `docs/architecture.md` 의 D-nn 결정 중 절반 이상이
 여기 적힌 관측값 위에 서 있다. **근거 없이 되돌리지 말 것** — 되돌리려면 아래 명령을 다시 실행해
 반대 결과를 이 문서에 기록하라.
 
-- 재확인: 2026-08-06 / `claude 2.1.222` / `python3 3.10.12` / `git 2.34.1` / `nproc=6` / WSL2
-- 이 머신에 **없는 것**: `jq`, `rg`, `gh`, `uv` → 하네스 코드는 이들에 의존하지 않는다(python3 표준 라이브러리만).
+- 재확인: 2026-08-08 / `claude 2.1.224` / `python3 3.10.12` / `git 2.34.1` / `nproc=6` / WSL2
+  (F-01 ~ F-23 은 2026-08-06 / `claude 2.1.222` 에서 관측했고, F-24 이후가 2.1.224 관측이다.
+  2.1.222 → 2.1.224 사이에 **ExitPlanMode 의 계약이 바뀌었다** — F-21 의 경고와 F-25 를 함께 읽어라.)
+- 이 머신에 **없는 것**: `jq`, `rg`, `uv` → 하네스 코드는 이들에 의존하지 않는다(python3 표준 라이브러리만).
+  `gh` 는 2.4.0 이 있으나 `gh attestation verify`(2.49+) 는 없다.
 - 아래 모든 명령은 이 머신에서 **그대로 실행해 통과시킨 것**이다. 복사해 붙여넣으면 재현된다.
 - 커밋 sha·md5 는 실행마다 다르다. 고정된 것은 **패턴**이다. 관측 출력의 절대경로는 명령의 `$P`/`$G`
   값(`/tmp/sdd-probe`, `/tmp/sdd-gitfacts`)에 맞춰 치환했다 — 원 캡처는 다른 스크래치 경로에서 이뤄졌다.
@@ -15,7 +18,7 @@ SDD v2 설계의 **기반 사실**을 재현 명령과 함께 보존한다. `doc
 `exceeds complexity limits` 로 죽고, 바이너리는 1바이트 문자열과 UTF-16LE 문자열을 섞어 담고 있다.
 
 ```bash
-BIN=/home/kwh1019/.local/share/claude/versions/2.1.222   # 단일 파일, 289 MB
+BIN=/home/kwh1019/.local/share/claude/versions/2.1.224   # 단일 파일, 295,676,936 B
 S(){ python3 -c "
 import re,sys
 d=open('$BIN','rb').read()
@@ -410,6 +413,10 @@ ExitPlanMode approved but tool_result has no "## Approved Plan:" marker — remo
 마지막 줄이 중요하다 — **런타임 자신도 이 마커의 존재 여부로 승인을 판정한다.**
 → PostToolUse 훅이 `tool_response` 에서 기계적으로 판정할 수 있다. **D-12**, **D-22**
 
+> ⚠ **2.1.224 에서 마커는 그대로지만 마커 뒤에 오는 본문의 출처가 바뀌었다.**
+> 예전에는 `ExitPlanMode` 인자로 넘긴 계획 본문이었고, 지금은 **런타임이 지정한 플랜 파일의 내용**이다.
+> `classify()` 는 계속 유효하나 `approved_text` 의 의미가 다르다. F-25 · F-26 을 반드시 함께 읽어라.
+
 ### F-22 PreToolUse 에서 exit 1 / 127 / 타임아웃은 **비차단**이다
 훅이 크래시하면 그 쓰기는 그냥 통과한다 → 디스패처가 하드 deny 를 스스로 합성해야 한다.
 
@@ -486,6 +493,273 @@ False False
 지금은 전부 **"러너가 파싱 후 검증한다"** 로 통일되어 있다. 되돌리지 마라.
 ---
 
+## 7. 플랜모드·권한모드·사고강도 (F-24 ~ F-34) — `claude 2.1.224`, 2026-08-08
+
+이 절은 **2.1.222 → 2.1.224 사이의 변경**과 그때까지 조사되지 않았던 것을 담는다.
+F-25 는 하네스의 제출 절차를 무효화한 변경이므로 이 절에서 가장 먼저 읽어야 한다.
+
+### F-24 `EnterPlanMode` 툴이 실재한다 — 모델이 스스로 플랜모드에 들어갈 수 있다
+
+툴 스키마에 파라미터가 없고(`properties: {}`), 설명에 이렇게 적혀 있다:
+
+```
+This tool transitions you into plan mode …
+This tool REQUIRES user approval - they must consent to entering plan mode
+```
+
+관측 방법은 바이너리가 아니라 **툴 목록 자체**다(이 하네스에서 `ToolSearch("select:EnterPlanMode")`).
+
+→ 사용자가 Shift+Tab 으로 직접 모드를 바꿀 필요가 없다. 커맨드가 호출하면 된다.
+현재 `template/` 전체에 이 툴 언급이 **0건**이라 매 리뷰 사이클마다 수동 전환을 전제하고 있다.
+
+### F-25 ★ `ExitPlanMode` 는 계획 본문을 인자로 받지 않는다 (계약 변경)
+
+툴 설명 원문:
+
+```
+You should have already written your plan to the plan file specified in the plan mode system message
+This tool does NOT take the plan content as a parameter - it will read the plan from the file you wrote
+```
+
+파라미터는 deprecated 된 `allowedPrompts` 하나뿐이다.
+
+→ `commands/sdd/review.md` §5 의 **"계획 본문으로 Part N 본문 그대로를 넘긴다"** 는 넘길 자리가 없다.
+Part N 본문은 **플랜 파일에 써야** 승인 대상이 된다. 제출 절차 전체가 이 사실 위에서 다시 쓰여야 한다.
+
+### F-26 플랜 파일 — 위치는 `plansDirectory` 로 바꿀 수 있고, 플랜모드에서 편집 가능한 유일한 파일이다
+
+```console
+$ S 'plansDirectory:.\(\).optional\(\).describe\([ -~]{0,120}'
+plansDirectory:$().optional().describe("Custom directory for plan files, relative to project
+root. If not set, defaults to ~/.claude/plans/")
+
+$ S 'No plan file exists yet[ -~]{0,80}'
+No plan file exists yet. You should create your plan at ${e.planFilePath}
+```
+
+플랜모드 시스템 메시지에서 관측한 실제 값(2026-08-08 세션):
+
+```
+/home/kwh1019/.claude/plans/nested-sparking-manatee.md
+```
+
+파일명은 **런타임이 정하는 무작위 세 단어 슬러그**다. 그리고 같은 메시지가 이렇게 못박는다:
+
+```
+NOTE that this is the only file you are allowed to edit -
+other than this you are only allowed to take READ-ONLY actions.
+```
+
+→ 두 가지가 따라온다.
+1. **`/sdd:plan` 의 P0 이 `specs/NNN-slug/plan.md` 를 쓰는 것은 플랜모드 안에서 불가능하다.**
+   즉 하네스는 플랜모드를 "계획을 세우는 공간" 으로 쓰지 않으며, 쓸 수도 없다.
+   플랜모드는 **승인 신호 전송로**로만 쓰인다. 문서가 그렇게 읽히도록 고쳐야 한다.
+2. `plansDirectory` 를 프로젝트 상대 경로로 지정할 수 있으나 **파일명은 여전히 런타임 소유**다.
+   따라서 플랜 파일을 `specs/NNN-slug/plan.md` 자체로 만들 수는 없다.
+
+### F-27 PostToolUse(ExitPlanMode) 의 `tool_response` — 실측
+
+2026-08-08 세션에서 실제로 승인해 관측한 모양:
+
+```
+User has approved your plan. You can now start coding. …
+Your plan has been saved to: /home/kwh1019/.claude/plans/nested-sparking-manatee.md
+…
+## Approved Plan:
+<플랜 파일의 전체 내용이 그대로>
+```
+
+거부 시에는 툴 호출이 오류로 끝나고 PostToolUse 가 발화하지 않는다(D-12 의 전제 유지).
+
+→ `events/plan_record.py` 의 `classify()` 는 **그대로 유효하다**. 다만 `approved_text` 는
+플랜 파일 내용이므로, `content_sha256`(plan.md 의 Part N 본문 해시)과 일치시키려면
+**Part N 본문을 플랜 파일에 그대로 복사해 넣어야 한다.**
+
+### F-28 plannotator 0.26.2 의 훅 등록 지점 — `PermissionRequest`
+
+`~/.claude/plugins/cache/plannotator/plannotator/0.26.2/hooks/hooks.json`:
+
+```json
+{"hooks":{
+  "PreToolUse":       [{"matcher":"EnterPlanMode","hooks":[{"type":"command","command":"plannotator improve-context","timeout":5}]}],
+  "PermissionRequest":[{"matcher":"ExitPlanMode", "hooks":[{"type":"command","command":"plannotator","timeout":345600}]}]}}
+```
+
+`PermissionRequest` 는 이 런타임이 지원하는 훅 이벤트다(바이너리에 `PermissionRequestHooks` 실재).
+훅 페이로드에 `{planFilePath, planContent, requestId}` 가 들어간다.
+
+→ 두 가지가 따라온다.
+1. plannotator 의 플랜 리뷰 UI 로 들어가는 입구는 **`ExitPlanMode` 하나뿐**이다.
+   플랜모드를 버리면 이 화면도 함께 사라진다. `/plannotator-annotate` 는 대체재가 아니다 —
+   그쪽은 결과가 대화로 돌아오므로 승인 신호가 **모델을 경유한다**(위조 불가능성이 사라진다).
+2. `PermissionRequest` 훅은 **권한 요청이 실제로 발생할 때만** 발화한다.
+   `plan_gate.py` 의 `NO_PROMPT_MODES` 판정(`bypassPermissions` 에서 plannotator 백엔드 거부)은
+   이 성질에 대한 올바른 대응이다.
+
+**미결(2026-08-08)**: 플러그인이 로드된 세션(`.in_use` 마커로 확인)에서 ExitPlanMode 를 승인했는데도
+plannotator 가 뜨지 않았다. `plannotator sessions` 도 "No active sessions" 였다 —
+**훅이 실행조차 되지 않았다.** 바이너리 자체는 정상이다(`plannotator annotate <file> --hook` 은
+서버를 띄우고 블록한다). 후보는 ① 세션의 권한 모드 ② 훅 실행 셸의 PATH 에 `~/.local/bin` 부재.
+가려지기 전까지 **plannotator 백엔드를 전제한 설계를 확정하지 마라.**
+
+### F-29 사고 확장 키워드 — `megathink` 는 존재하지 않는다
+
+```console
+$ S 'function oyu\(e\)\{return [ -~]{0,40}'
+function oyu(e){return /\bultrathink\b/i.test(e)}
+
+$ S 'The user included the keyword \\"ultrathink\\"[ -~]{0,90}'
+The user included the keyword "ultrathink", requesting deeper reasoning on this turn.
+Reason as thoroughly as the task warrants.
+
+$ S 'The user included the keyword \\"ultracode\\"[ -~]{0,90}'
+The user included the keyword "ultracode", opting this turn into multi-agent orchestration
+— use the Workflow tool to fulfill the request.
+```
+
+`strings` 덤프에서의 출현 횟수: `ultrathink` 18 / `ultracode` 54 / `ultraplan` 109 / `ultrareview` 113 /
+**`megathink` 0**.
+
+부가: `/effort` 레벨에 `ultracode` 가 있고 "xhigh + dynamic workflow orchestration (this session only)" 이다.
+상태 토큰 `ultrathink-active`("Deeper reasoning requested for this turn"), 텔레메트리 `tengu_ultrathink`.
+
+### F-30 `ultracode`/`ultraplan`/`ultrareview` 는 **슬래시로 시작하는 입력에서 발화하지 않는다**
+
+세 키워드는 공통 탐지 함수 `qaa(e,t)` 를 쓰고 그 앞머리에 가드가 있다:
+
+```console
+$ S 'function qaa\(e,t\)\{[ -~]{0,80}'
+function qaa(e,t){if(!new RegExp(t,"i").test(e))return[];if(e.startsWith("/"))return[];
+```
+
+`ultrathink` 의 탐지(`oyu`/`arn`)에는 이 가드가 **없다**.
+
+→ `/sdd:plan ultracode …` 처럼 슬래시 커맨드로 시작하는 입력에서는 `ultracode` 가 무효다.
+그리고 탐지 대상이 **사용자가 친 입력**이므로, 커맨드 마크다운 본문에 키워드를 박아 넣는 것으로
+런타임 효과를 얻으려 하지 마라. 발화하더라도 주입되는 것은 위 한 문장뿐이다.
+자식 프로세스의 강도를 올리려면 F-31 의 플래그를 쓴다.
+
+### F-31 `claude -p --effort <level>` 는 실재하고 `-p` 와 함께 동작한다
+
+```console
+$ claude --help | grep -A1 -- --effort
+  --effort <level>    Effort level for the current session
+                      (low, medium, high, xhigh, max)
+
+$ timeout 90 claude -p --effort high --max-turns 1 'Reply with exactly: OK'
+OK
+$ echo $?
+0
+```
+
+→ `lib/spawn.py:263` 의 `build_argv` 에 붙이면 자식(`sdd-implementer` 등)의 추론 강도를
+**기계로** 조절할 수 있다. 프롬프트 본문에 단어를 넣는 것보다 확실하고 태스크별 차등이 가능하다.
+
+### F-32 ★ 권한 모드가 6종으로 늘었고, 프롬프트가 사람에게 가지 않는 모드가 셋이다
+
+```console
+$ S '"acceptEdits","auto"[ -~]{0,120}'
+"acceptEdits","auto","bypassPermissions","default","dontAsk","plan"]…
+Cannot set permission mode: must be one of …
+
+$ S "'acceptEdits' - Auto-accept[ -~]{0,340}"
+'acceptEdits' - Auto-accept file edit operations.
+'bypassPermissions' - Bypass all permission checks (requires allowDangerouslySkipPermissions).
+'plan' - Planning mode, no actual tool execution.
+'dontAsk' - Don't prompt for permissions, deny if not pre-approved.
+'auto' - Use a model classifier to approve/deny permission prompts.
+```
+
+`claude --permission-mode` 의 CLI 표기는 `default` 대신 `manual` 을 쓴다(같은 것으로 보인다).
+
+2.1.222 기준으로 적힌 `events/plan_gate.py:25` 의 주석 —
+"실측 모드명: default/acceptEdits/plan/bypassPermissions" — 은 **낡았다.** `auto` 와 `dontAsk` 가 빠져 있다.
+
+**실측(2026-08-08)**: `auto` 모드 세션에서 plannotator 플러그인이 로드된 상태로(`/hooks` 에 표시됨)
+ExitPlanMode 를 승인했으나 **plannotator 는 실행되지 않았다**(`plannotator sessions` = "No active sessions",
+승인 응답도 즉시 반환 — 4일 타임아웃 훅이 돌았다면 블록됐어야 한다).
+`auto` 는 모델 분류기가 판정하므로 **사람에게 가는 권한 프롬프트가 존재하지 않고**,
+`PermissionRequest` 훅이 붙을 지점도 없다.
+
+→ **`plan_gate.NO_PROMPT_MODES = ("bypassPermissions",)` 는 불충분하다.**
+최소한 `auto` 와 `dontAsk` 를 포함해야 한다. 지금 배선에서는 `auto` 모드 + `backend:"plannotator"` 조합이
+게이트를 **통과**하고, 승인 레코드에 `backend:"plannotator"` 가 박힌다 —
+**plannotator 가 돌지도 않았는데 돌았다고 기록하는 것**이며, D-12 가 막으려는 거짓 보증 그 자체다.
+
+이 사실은 백엔드 판정 전반에도 걸린다: `project.plannotator()` 는 **설치 여부**만 본다.
+설치돼 있어도 현재 세션의 권한 모드에서 **발화하지 않을 수 있다**는 것이 여기서 처음 관측됐다.
+탐지는 "설치됨 ∧ 프롬프트가 사람에게 감" 두 조건이어야 한다.
+
+### F-33 ★ `plannotator annotate --gate --json --require-approval` 이 모드 독립 리뷰 경로다
+
+`PermissionRequest` 가 죽는 모드(F-32)에서도 리뷰를 성립시킬 유일한 방법이다.
+`PreToolUse` 는 모든 권한 모드에서 발화하므로(F-10), SDD 의 `plan_gate` 가 plannotator 를
+**직접 호출**하면 된다. CLI 계약을 실측했다:
+
+```console
+$ plannotator annotate --help
+  --gate              Add an Approve button (review-gate UX)
+  --json              Emit a structured decision JSON on stdout
+  --require-approval  Exit 1 unless the reviewer approves (requires --gate --json;
+                      usage/startup errors exit 2)
+  --result-file <path>  Atomically publish the stdout JSON (requires --gate --json)
+
+$ plannotator annotate <plan.md> --gate --json --require-approval --result-file R.json
+  … (사람이 브라우저에서 Approve) …
+$ echo $?
+0
+$ cat R.json
+{"decision":"approved"}
+```
+
+승인 시 exit 0 / stdout·result-file 모두 `{"decision":"approved"}`.
+**미검증**: 거부 경로(exit 1 과 그때의 `decision` 값), 주석이 붙었을 때의 JSON 모양.
+
+**이 머신에서 브라우저는 자동으로 열리지 않는다.** WSL interop 이 꺼져 있어
+`explorer.exe`·`powershell.exe`·`wslview`·`xdg-open` 이 전부 없고 `WSL_INTEROP` 도 없다.
+plannotator 는 이를 원격 환경으로 자동판정해 **브라우저 대신 stderr 로 URL 을 출력한다**:
+
+```
+Plannotator session ready — open on your local machine (forward port 19432 if needed):
+  http://localhost:19432
+```
+
+원격 모드는 **고정 포트(19432)** 를 쓴다 → 동시 리뷰 두 건은 충돌한다.
+
+→ **설계 제약 둘.**
+1. 훅 안에서 동기 호출하면 안 된다. 훅의 stderr 는 사용자에게 보이지 않으므로
+   URL 이 증발하고 세션이 타임아웃까지 조용히 멈춘다. **detach 후 URL 을 deny 메시지에 실어야 한다** —
+   deny 메시지는 사용자에게 보이는 유일한 채널이다.
+2. 고정 포트 탓에 리뷰는 한 번에 하나다. 병렬 feature 리뷰를 설계에 넣지 마라.
+
+### F-34 승인 신호와 리뷰 화면은 다른 층이다 — 열화하는 것은 화면뿐이다
+
+**실측(2026-08-08, `auto` 모드)**: `ExitPlanMode` 호출에 대해 사람이 **거부 1회 → 승인 1회** 했고,
+거부에서는 툴이 오류로 끝나 PostToolUse 가 발화하지 않았으며 승인에서만 `## Approved Plan:` 이 왔다.
+
+→ `auto` 모드가 없앤 것은 **권한 프롬프트**(= plannotator 의 `PermissionRequest` 진입점)이지
+**플랜 승인 다이얼로그가 아니다.** 따라서 **D-12 의 위조 불가능성은 `auto`·원격·Remote Control 에서
+모두 그대로 성립한다.** 잃는 것은 주석 UI 하나뿐이다.
+
+리뷰 화면의 열화 사다리:
+
+| 단 | 화면 | 승인 신호 | 가능 조건 |
+|---|---|---|---|
+| 1 | plannotator 주석 UI | PostToolUse | 브라우저가 `localhost:19432` 에 닿음(로컬·포트포워딩·WSL) |
+| 2 | Artifact 한 장 | PostToolUse | claude.ai 가 렌더 — **Remote Control·폰에서도 열린다** |
+| 3 | 터미널 렌더 | PostToolUse | 언제나 |
+
+plannotator 는 원격 판정 시 `https://share.plannotator.ai/#<압축된 문서>` 링크도 함께 출력한다.
+문서가 URL fragment 에 들어가므로 서버로 나가지 않고 폰에서도 열린다. 다만 **결정이 자동으로
+돌아오지 않아** 사람이 주석을 옮겨야 하고 그러면 모델 경유가 된다 → 사다리에 넣지 말고 읽기 보조로만 쓴다.
+
+→ `plan_gate` 는 plannotator 를 **요구하지 않고 탐침한다.** 닿으면 1단, 아니면
+`backend:"native"` + `bypass_reason` 을 레코드에 박고 2/3단으로 진행하며 `degradations[]` 에 남긴다.
+**plannotator 가 뜨지 않았는데 `backend:"plannotator"` 로 기록하는 것이 F-32 에서 발견한 결함이고,
+이 배선이 그것을 닫는다.**
+
+---
+
 ## 재확인 체크리스트
 
 되돌리기 전에 최소한 이 넷은 직접 실행하라. 실패하면 설계가 아니라 이 문서가 틀린 것이다.
@@ -496,3 +770,5 @@ False False
 | F-09 | 자식의 `CLAUDE_PROJECT_DIR` 가 슬롯인가 | PROJECT 해석 (D-18) |
 | F-10 | `bypassPermissions` 에서 deny 가 먹는가 | 무인 실행 전제 (D-03) |
 | F-22 | exit 1 이 쓰기를 통과시키는가 | 디스패처 fail-closed 설계 (D-08) |
+| F-25 | `ExitPlanMode` 가 계획 본문을 인자로 받는가 (받지 **않아야** 한다) | 리뷰 제출 절차 전체 (D-12, D-15) |
+| F-32 | `auto` 모드에서 plannotator 가 실제로 뜨는가 (**뜨지 않아야** 한다) | 백엔드 판정과 승인 고지의 정직성 (D-12) |

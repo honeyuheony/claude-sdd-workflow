@@ -37,7 +37,7 @@ hard_deny() {
 case "$EVENT" in
   write-guard)   SCRIPT="events/write_guard.py"; GATING=1; LIMIT=6 ;;
   bash-guard)    SCRIPT="events/bash_guard.py";  GATING=1; LIMIT=6 ;;
-  plan-gate)     SCRIPT="events/plan_gate.py";   GATING=1; LIMIT=8 ;;
+  plan-gate)     SCRIPT="events/plan_gate.py";   GATING=1; LIMIT=20 ;;   # 리뷰 구동 경로가 있다
   plan-record)   SCRIPT="events/plan_record.py"; GATING=0; LIMIT=8 ;;
   stop|stop-failure)                      SCRIPT="events/stop.py";    GATING=0; LIMIT=110 ;;
   session-start|session-end|pre-compact)  SCRIPT="events/session.py"; GATING=0; LIMIT=18 ;;

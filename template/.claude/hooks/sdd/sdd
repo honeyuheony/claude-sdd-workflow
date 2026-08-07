@@ -119,10 +119,12 @@ def main(argv) -> "None":
     if args.get("resume") and name not in RESUME_COMMANDS:
         fail("`--resume` 은 %s 전용이다 — `%s` 에는 재개할 대상이 없다"
              % (", ".join("`sdd %s`" % c for c in sorted(RESUME_COMMANDS)), name), 2)
-    if name == "init":
-        if positional[:1] != ["detect"]:
-            fail("`sdd init detect` 만 지원한다", 2)
+    # `sdd init`        → 이 레포를 SDD 프로젝트로 준비한다 (PROJECT 마커를 **만든다**)
+    # `sdd init detect` → 스택을 탐지해 config 값을 제안만 한다 (아무것도 쓰지 않는다)
+    if name == "init" and positional[:1] == ["detect"]:
         handler, positional = "detect", positional[1:]
+    elif name == "init" and positional:
+        fail("`sdd init` 또는 `sdd init detect` 만 지원한다", 2, given=positional)
 
     try:
         from lib import project, runner
@@ -131,9 +133,20 @@ def main(argv) -> "None":
 
     root = os.environ.get("SDD_PROJECT_DIR") or ""
     root = root if root and os.path.isdir(root) else (project.find_root(os.getcwd()) or "")
+    if not root and handler == "init":
+        # `init` 은 마커를 **만드는** 명령이라 마커를 요구할 수 없다(닭과 달걀).
+        # 대신 git 최상위로 해석하고, git 레포가 아니면 cmd_init 이 사유를 붙여 끊는다.
+        try:
+            import subprocess
+            top = subprocess.run(["git", "rev-parse", "--show-toplevel"],
+                                 cwd=os.getcwd(), capture_output=True, text=True, timeout=10)
+            root = top.stdout.strip() if top.returncode == 0 else os.getcwd()
+        except Exception:
+            root = os.getcwd()
     if not root:
         fail("PROJECT 루트를 해석하지 못했다 — $SDD_PROJECT_DIR 또는 `.sdd/.root` 가 필요하다. "
-             "설치하려면 install.sh 를 실행한다.", 3, cwd=os.getcwd())
+             "이 레포를 준비하려면 `sdd init` 을, 하네스를 설치하려면 install.sh 를 실행한다.",
+             3, cwd=os.getcwd())
 
     ctx = runner.Ctx(root, args, list(positional) + list(rest), argv)
     os.environ.setdefault("SDD_PROJECT_DIR", ctx.root)

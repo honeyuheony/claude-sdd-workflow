@@ -327,23 +327,60 @@ class DocumentedNumbers(unittest.TestCase):
         self.assert_documented(readme, r"\*\*([\d,]+)줄\*\* \(Quickstart 0 \+ docs 0", n_cmd)
 
 
-class UserZoneConsistency(unittest.TestCase):
-    """install.sh 의 zone 판정과 manifest 의 user_zones 는 같은 집합이어야 한다.
+class UserLevelInstall(unittest.TestCase):
+    """설치는 `~/.claude/` 유저 레벨, 레포 준비는 `sdd init` — 둘의 계약을 고정한다.
 
     실측 회귀: `.sdd/glossary.md` 를 install 쪽에만 사용자 소유로 등록했더니
-    doctor 가 사용자의 정상 편집을 manifest 드리프트로 WARN 했다.
+    doctor 가 사용자의 정상 편집을 manifest 드리프트로 WARN 했다. 그래서 "레포에
+    사용자 소유로 놓는 파일" 과 "manifest 가 선언한 repo_user_zones" 는 여전히 같아야 한다.
     """
 
-    def test_install_zone_and_manifest_zones_agree(self) -> None:
-        src = (REPO / "install.sh").read_text(encoding="utf-8")
-        case = re.search(r"^\s*(CLAUDE\.md\|[^)]*)\)\s*zone=\"user\"", src, re.M)
-        self.assertIsNotNone(case, "install.sh 의 user zone case 문을 찾지 못했다")
-        installed = {p.strip() for p in case.group(1).split("|")}
-        zones = re.search(r'"user_zones": \[(.*?)\]', src, re.S)
-        self.assertIsNotNone(zones, "manifest user_zones 를 찾지 못했다")
-        declared = {m for m in re.findall(r'"([^"]+)"', zones.group(1))}
-        missing = {z for z in installed if z not in declared}
-        self.assertFalse(missing, "install 은 사용자 소유로 두는데 user_zones 에 없다: %s" % missing)
+    INSTALL = REPO / "install.sh"
+    RUNNER = TPL / ".claude/hooks/sdd/lib/runner.py"
+
+    def test_installer_writes_only_to_config_dir(self) -> None:
+        """레포에 한 글자도 쓰지 않는다 — 그것이 유저 레벨 설치의 정의다."""
+        src = self.INSTALL.read_text(encoding="utf-8")
+        self.assertIn('CFG="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"', src,
+                      "설치 대상이 유저 config 디렉토리가 아니다")
+        self.assertNotIn("rev-parse --show-toplevel", src,
+                         "설치기가 아직 git 레포를 요구한다 — 유저 레벨 설치와 모순이다")
+        for repo_only in ("$ROOT/.sdd/run", "$ROOT/specs", "$ROOT/.gitignore"):
+            self.assertNotIn(repo_only, src,
+                             "설치기가 레포 경로에 쓴다: %s (그 일은 `sdd init` 의 몫이다)" % repo_only)
+
+    def test_installer_rewrites_hook_paths(self) -> None:
+        """템플릿의 `$CLAUDE_PROJECT_DIR/.claude` 를 실제 config 경로로 바꿔야 한다.
+
+        바꾸지 않으면 유저 레벨 훅이 **프로젝트 안의 없는 경로**를 가리키고, 게이팅 훅은
+        스크립트 부재를 하드 deny 로 접으므로 모든 세션이 통째로 막힌다.
+        """
+        src = self.INSTALL.read_text(encoding="utf-8")
+        self.assertIn('"$CLAUDE_PROJECT_DIR/.claude", cfg', src,
+                      "설치기가 훅 명령 경로를 config 디렉토리로 치환하지 않는다")
+
+    def test_repo_user_zones_cover_what_init_places(self) -> None:
+        src = self.INSTALL.read_text(encoding="utf-8")
+        zones = re.search(r'"repo_user_zones": \[(.*?)\]', src, re.S)
+        self.assertIsNotNone(zones, "manifest repo_user_zones 를 찾지 못했다")
+        declared = set(re.findall(r'"([^"]+)"', zones.group(1)))
+
+        runner = self.RUNNER.read_text(encoding="utf-8")
+        placed = set(re.findall(r'_place_repo_file\(root, "[^"]+", "([^"]+)"', runner))
+        self.assertTrue(placed, "cmd_init 의 _place_repo_file 호출을 찾지 못했다")
+        placed.add(".claude/settings.json")   # _merge_repo_settings 가 놓는 것
+
+        missing = {p for p in placed if p not in declared}
+        self.assertFalse(missing,
+                         "`sdd init` 은 사용자 소유로 놓는데 repo_user_zones 에 없다: %s" % missing)
+
+    def test_permissions_have_a_single_source(self) -> None:
+        """권한 목록이 러너에 복제되면 템플릿과 갈라지고 doctor 가 그것을 못 잡는다."""
+        runner = self.RUNNER.read_text(encoding="utf-8")
+        self.assertNotIn("INIT_PERMISSIONS: Dict", runner,
+                         "권한 목록이 러너에 복제돼 있다 — settings.json.tmpl 하나여야 한다")
+        self.assertIn('os.path.join(REPO_TEMPLATE, "settings.json")', runner,
+                      "러너가 permissions 를 레포 템플릿에서 읽지 않는다")
 
 
 if __name__ == "__main__":

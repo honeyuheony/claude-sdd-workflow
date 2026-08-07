@@ -227,6 +227,136 @@ def _docker_fixture_scan(ctx: Ctx, limit: int = 600) -> Dict[str, Any]:
             "truncated": truncated, "docker_suite": bool(hits)}
 
 
+# ── init (레포 준비) ────────────────────────────────────────────────────────
+#: `install.sh` 가 유저 레벨에 배치해 둔 레포용 원본. 설치기는 레포를 모르므로
+#: 원본을 여기 보관하고, 레포에 푸는 것은 이 커맨드의 몫이다.
+REPO_TEMPLATE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                             "repo-template")
+GITIGNORE_BEGIN = "# >>> sdd v2 >>>"
+GITIGNORE_END = "# <<< sdd v2 <<<"
+def _init_permissions() -> Dict[str, Any]:
+    """레포에 넣을 `permissions` 절. **단일 소스는 `settings.json.tmpl` 하나다.**
+
+    여기에 목록을 복제하면 템플릿과 갈라진다 — 그 드리프트는 doctor 가 잡지 못한다.
+    유저 전역에는 넣지 않는다: `uv`/`pytest` 허용은 프로젝트 사정이지 사용자 사정이 아니다.
+    """
+    path = os.path.join(REPO_TEMPLATE, "settings.json")
+    data = io.read_json(path, default=None)
+    if not isinstance(data, dict) or not isinstance(data.get("permissions"), dict):
+        raise RunnerError("레포용 settings 템플릿에서 permissions 를 읽을 수 없다: %s\n"
+                          "install.sh 를 다시 실행하라." % path, 1)
+    return json.loads(json.dumps(data["permissions"]))
+
+
+def _merge_gitignore(root: str) -> str:
+    """마커 블록을 멱등 병합한다. 반환: `created` / `updated` / `current` / `manual`."""
+    frag_path = os.path.join(REPO_TEMPLATE, "gitignore.fragment")
+    try:
+        with open(frag_path, "r", encoding="utf-8") as handle:
+            frag = handle.read().rstrip("\n") + "\n"
+    except OSError as exc:
+        raise RunnerError("레포용 템플릿을 찾을 수 없다: %s (%s)\n"
+                          "install.sh 를 다시 실행하라." % (frag_path, exc), 1) from exc
+    target = os.path.join(root, ".gitignore")
+    old = ""
+    if os.path.exists(target):
+        with open(target, "r", encoding="utf-8") as handle:
+            old = handle.read()
+    lines = old.splitlines(keepends=True)
+    begin = end = -1
+    for index, line in enumerate(lines):
+        stripped = line.rstrip("\n")
+        if stripped == GITIGNORE_BEGIN and begin < 0:
+            begin = index
+        elif stripped == GITIGNORE_END and begin >= 0:
+            end = index
+            break
+    if begin >= 0 and end > begin:
+        new = "".join(lines[:begin]) + frag + "".join(lines[end + 1:])
+    elif begin >= 0:
+        return "manual"        # 시작 마커만 있다 — 조용히 고치지 않는다
+    else:
+        sep = "" if (not old or old.endswith("\n")) else "\n"
+        new = old + sep + ("\n" if old else "") + frag
+    if new == old:
+        return "current"
+    io.atomic_write(target, new)
+    return "created" if not old else "updated"
+
+
+def _place_repo_file(root: str, template_name: str, dest_rel: str,
+                     written: List[str], kept: List[str]) -> None:
+    """사용자 소유 파일은 **있으면 절대 덮지 않는다**(manifest.repo_user_zones)."""
+    dest = os.path.join(root, dest_rel)
+    if os.path.exists(dest):
+        kept.append(dest_rel)
+        return
+    src = os.path.join(REPO_TEMPLATE, template_name)
+    try:
+        with open(src, "r", encoding="utf-8") as handle:
+            body = handle.read()
+    except OSError as exc:
+        raise RunnerError("레포용 템플릿을 찾을 수 없다: %s (%s)\n"
+                          "install.sh 를 다시 실행하라." % (src, exc), 1) from exc
+    io.atomic_write(dest, body)
+    written.append(dest_rel)
+
+
+def _merge_repo_settings(root: str, written: List[str], kept: List[str]) -> None:
+    """레포 `.claude/settings.json` 에 permissions 만 넣는다. 훅은 유저 레벨에 있다."""
+    path = os.path.join(root, ".claude", "settings.json")
+    current: Dict[str, Any] = {}
+    if os.path.exists(path):
+        current = io.read_json(path, default=None)
+        if not isinstance(current, dict):
+            raise RunnerError(".claude/settings.json 이 JSON 객체가 아니다: %s" % path, 1)
+        if current.get("permissions"):
+            kept.append(".claude/settings.json")
+            return
+    current["permissions"] = _init_permissions()
+    io.write_json(path, current)
+    written.append(".claude/settings.json")
+
+
+def cmd_init(ctx: Ctx) -> Dict[str, Any]:
+    """`sdd init` — 이 레포를 SDD 프로젝트로 준비한다 (D-18 의 PROJECT 마커 생성).
+
+    `install.sh` 는 `~/.claude/` 만 건드리므로 레포 쪽 준비는 전부 여기서 한다.
+    **멱등이고, 사용자 소유 파일은 이미 있으면 손대지 않는다.**
+    """
+    probe = gitq.run(["rev-parse", "--show-toplevel"], ctx.root)
+    if not probe.ok:
+        raise RunnerError("git 레포가 아니다: %s  (먼저 `git init` 을 실행하라)" % ctx.root, 1)
+    top = os.path.realpath(probe.stdout.strip())
+    if top != os.path.realpath(ctx.root):
+        raise RunnerError("레포 최상위에서 실행하라. 최상위=%s, 현재=%s" % (top, ctx.root), 2)
+    root = top
+
+    for rel in (".sdd/run", ".sdd/logs", ".sdd/leases", ".sdd/features", ".sdd/evidence",
+                ".sdd/verify", ".sdd/worktrees", "specs/_memory"):
+        os.makedirs(os.path.join(root, rel), exist_ok=True)
+
+    marker = os.path.join(root, project.ROOT_MARKER)
+    io.atomic_write(marker, root + "\n")
+
+    written: List[str] = []
+    kept: List[str] = []
+    _place_repo_file(root, "config.json", ".sdd/config.json", written, kept)
+    _place_repo_file(root, "glossary.md", ".sdd/glossary.md", written, kept)
+    _place_repo_file(root, "sdd-README.md", ".sdd/README.md", written, kept)
+    _place_repo_file(root, "CLAUDE.md", "CLAUDE.md", written, kept)
+    _merge_repo_settings(root, written, kept)
+    gitignore = _merge_gitignore(root)
+    if gitignore == "manual":
+        ctx.degrade("gitignore-manual",
+                    ".gitignore 에 시작 마커만 있고 종료 마커가 없다 — 손으로 고쳐라")
+
+    return {"ok": True, "root": root, "marker": project.rel(root, marker),
+            "written": written, "kept": kept, "gitignore": gitignore,
+            "next": "claude 를 이 레포에서 열고 `/sdd:doctor` 로 검증한 뒤 `/sdd:plan` 을 시작한다",
+            "degradations": ctx.degradations}
+
+
 def cmd_detect(ctx: Ctx) -> Dict[str, Any]:
     """`sdd init detect` — 값을 **제안**만 한다. config 를 쓰는 것은 커맨드의 몫이다."""
     if not gitq.run(["rev-parse", "--git-dir"], ctx.root).ok:
@@ -638,9 +768,15 @@ def cmd_review(ctx: Ctx) -> Dict[str, Any]:
         minted = plan.mint_ticket(ctx.root, sid, part, feat, ttl_s=ctx.num("ttl", plan.TICKET_TTL_S))
     except plan.PlanError as exc:
         raise RunnerError(str(exc), 2) from exc
+    # 티켓과 **같은 자리에서** 세션 활성 feature 를 고정한다. 이것이 없으면 `plan_gate` 와
+    # `plan_record` 는 "비-SDD plan" 으로 보고 아무것도 검사·기록하지 않는다 —
+    # 즉 승인 레코드가 영원히 생기지 않고 phase 는 `planned` 로 갈 수 없다.
+    # 여기서 쓰는 이유는 `--feature` 로 값이 **이미 확정**돼 있어 추측이 없기 때문이다.
+    active = project.set_active_feature(ctx.root, sid, feat)
     statuses = plan.part_status(ctx.root, feat, md)
     return {"ok": True, "feature": feat, "part": part, "session_id": sid,
             "ticket": project.rel(ctx.root, minted["path"]), "round": minted["ticket"]["round"],
+            "active_feature": project.rel(ctx.root, active),
             "expires_at": minted["ticket"]["expires_at"],
             "body_sha256": plan.sha256_normalized(body),
             "parts": {str(p): statuses[p]["status"] for p in plan.PARTS},

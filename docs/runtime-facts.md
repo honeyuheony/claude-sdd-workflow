@@ -1,4 +1,4 @@
-# 런타임 실측 사실 (F-01 ~ F-34)
+# 런타임 실측 사실 (F-01 ~ F-35)
 
 SDD v2 설계의 **기반 사실**을 재현 명령과 함께 보존한다. `docs/architecture.md` 의 D-nn 결정 중 절반 이상이
 여기 적힌 관측값 위에 서 있다. **근거 없이 되돌리지 말 것** — 되돌리려면 아래 명령을 다시 실행해
@@ -493,7 +493,7 @@ False False
 지금은 전부 **"러너가 파싱 후 검증한다"** 로 통일되어 있다. 되돌리지 마라.
 ---
 
-## 7. 플랜모드·권한모드·사고강도 (F-24 ~ F-34) — `claude 2.1.224`, 2026-08-08
+## 7. 플랜모드·권한모드·사고강도 (F-24 ~ F-35) — `claude 2.1.224`, 2026-08-08
 
 이 절은 **2.1.222 → 2.1.224 사이의 변경**과 그때까지 조사되지 않았던 것을 담는다.
 F-25 는 하네스의 제출 절차를 무효화한 변경이므로 이 절에서 가장 먼저 읽어야 한다.
@@ -758,6 +758,74 @@ plannotator 는 원격 판정 시 `https://share.plannotator.ai/#<압축된 문�
 **plannotator 가 뜨지 않았는데 `backend:"plannotator"` 로 기록하는 것이 F-32 에서 발견한 결함이고,
 이 배선이 그것을 닫는다.**
 
+### F-35 ★ `ultrathink` 는 예산이 아니라 지시를 주입한다 — 자식은 `--effort`, 사람은 키워드
+
+F-29 는 키워드가 **실재한다**까지만 말했다. 그것이 무엇을 하는지는 이 항목이다.
+
+```console
+$ S '\[\"low\",\"medium\",\"high\",\"xhigh\",\"max\"\];[ -~]{0,60}'
+["low","medium","high","xhigh","max"];Zgu={med:"medium"},eyu={ultracode:"xhigh"}
+```
+
+**런타임 자신이 키워드를 effort 레벨로 매핑한다**(`ultracode` → `xhigh`).
+별도의 사고 예산 축이 아니라 effort enum 이 유일한 기계적 축이다. 옆에 `effort_cost_index`
+(레벨별 비용 가중치)도 있다.
+
+부재로 확인한 것 — 덤프 전수 검색 결과:
+
+| 찾은 것 | 건수 | 뜻 |
+|---|---:|---|
+| `31999` (구 ultrathink 토큰 예산) | **0** | 예산 레버가 바이너리에 없다 |
+| `deepthink` / `megathink` / `think har[a-z]*` | **0** | 존재하지 않는 키워드다 |
+| `budget_tokens` | 4 | 전부 `countTokens` API 배관. ultrathink 와 무관 |
+| `thinking_budget` | 4 | 전부 **텔레메트리 필드**(`message_count`·`assistant_turn_count` 와 나란히). 설정자가 아니다 |
+| `ultrathink` 주변 | 4 | `\bultrathink\b` · `ultrathink_effort` · `ultrathink-active` — **숫자가 하나도 없다** |
+
+키워드가 무엇을 하는지는 여기서 갈린다:
+
+```console
+$ S 'oyu\(e\)\)return\[\];return O\([ -~]{0,120}'
+oyu(e))return[];return O("tengu_ultrathink",{}),[{type:"ultrathink_effort"}]
+
+$ S 'date_change:\(e\)=>Eh[ -~]{0,300}'
+date_change:(e)=>Eh([nn({content:`The date has changed…`,isMeta:!0})]),
+ultrathink_effort:()=>Eh([nn({content:'The user included the keyword "ultrathink", …
+```
+
+`ultrathink_effort` 는 **effort 설정자가 아니라 메시지 타입 이름**이다 — `date_change` 와
+같은 팩토리 맵에 들어 있다. 이름이 오해를 부르므로 그것만 보고 판단하지 마라.
+`eyu={ultracode:"xhigh"}`(①)는 **`/effort ultracode` 를 칠 때의 별칭 해석**이지
+프롬프트 키워드 경로가 아니다.
+
+| | 프롬프트 키워드 감지 | effort 레벨 변경 | 부가 상태 |
+|---|---|---|---|
+| `ultrathink` | 메시지 주입 + `tengu_ultrathink` | **없음** | `ultrathink-active` UI 배지 |
+| `ultracode` | 메시지 주입 + `tengu_workflow_keyword` | `/effort ultracode` 경로에서만 `xhigh` | `ultracodeActive` → 워크플로우 크기 |
+
+→ **결론 둘. 대상이 다르므로 하나로 뭉뚱그리지 마라.**
+
+1. **자식 프로세스**(`claude -p`)의 추론 강도는 `--effort`(F-31)로 조절한다. 5단계이고
+   명시적이며 하네스가 직접 통제한다. 프롬프트에 키워드를 박아 이것을 대신하려 하지 마라.
+2. **키보드 앞의 사람**에게 `ultrathink` 는 유효한 도구다. 예산 레버는 아니지만 전용
+   텔레메트리와 UI 배지를 가진 1급 경로이고, 주입되는 지시문은 실제로 동작한다.
+   무엇보다 **슬래시 가드가 없다**(F-30 과의 비대칭):
+
+   ```
+   /sdd:plan 인증 리팩터링 ultrathink   ← 먹는다 (oyu 에는 startsWith("/") 가드가 없다)
+   /sdd:plan 인증 리팩터링 ultracode    ← 안 먹는다 (qaa 의 가드에 걸린다)
+   ```
+
+   커맨드 문서는 이 사실을 사용자에게 안내해야 한다. "예산을 안 세운다" 를 "쓸모없다" 로
+   옮겨 적지 마라 — 소프트한 레버가 널 레버는 아니다.
+
+**미검증**: 슬래시 커맨드의 **확장된 본문**도 스캔되는지는 확인하지 못했다. `qaa` 가
+`startsWith("/")` 를 가드하는 것은 감지가 **사용자가 친 원문**을 대상으로 한다는 정황
+증거다. 따라서 커맨드 마크다운 본문에 키워드를 박아 두는 설계는 근거가 없다 — 사용자가
+직접 치게 안내하라.
+
+외부 자료도 같은 방향을 말한다(ultrathink 는 2026-01 에 정리됐고 확장 사고가 기본이 됐다).
+이 사실이 바뀌면 위 명령으로 **다시 확인**하라: `31999` 가 다시 나타나면 예산 레버가 부활한 것이다.
+
 ---
 
 ## 재확인 체크리스트
@@ -772,3 +840,4 @@ plannotator 는 원격 판정 시 `https://share.plannotator.ai/#<압축된 문�
 | F-22 | exit 1 이 쓰기를 통과시키는가 | 디스패처 fail-closed 설계 (D-08) |
 | F-25 | `ExitPlanMode` 가 계획 본문을 인자로 받는가 (받지 **않아야** 한다) | 리뷰 제출 절차 전체 (D-12, D-15) |
 | F-32 | `auto` 모드에서 plannotator 가 실제로 뜨는가 (**뜨지 않아야** 한다) | 백엔드 판정과 승인 고지의 정직성 (D-12) |
+| F-35 | 바이너리에 `31999` 가 있는가 (**없어야** 한다) | 자식 추론 강도 레버가 `--effort` 뿐이라는 전제 (W5) |

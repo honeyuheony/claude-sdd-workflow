@@ -357,6 +357,120 @@ def cmd_init(ctx: Ctx) -> Dict[str, Any]:
             "degradations": ctx.degradations}
 
 
+# ── config get/set ──────────────────────────────────────────────────────────
+# `.sdd/**` 는 모델 도구가 읽지도 쓰지도 못한다(write-guard/bash-guard). 그 규칙은 옳다 —
+# 모델이 **자기 실행 조건을 조용히 바꾸는 것**을 막는 것이 요점이기 때문이다.
+#
+# 그런데 그 탓에 구멍이 하나 생겨 있었다: `sdd init` 은 uv+`src/` 를 전제한 기본값을 쓰고,
+# `sdd init detect` 는 올바른 값을 알아내지만 **제안만** 한다. 적용할 주체가 아무도 없어서
+# 사용자가 JSON 을 손으로 고쳐야 했다. 탐지는 되는데 적용 경로가 없는 상태였다.
+#
+# 러너는 `.sdd/**` 의 정당한 소유자이므로 여기서 닫는다. 가드를 약화시키지 않는 근거 넷:
+#   1. **러너 경유** — 단일 writer 를 지나므로 변경이 감사 가능하다
+#   2. **허용목록** — 아래 키만 쓸 수 있다. 나머지는 거부하고 사람에게 넘긴다
+#   3. **약화 거부** — 검증을 공허하게 만드는 값(빈 배치, 빈 final)은 받지 않는다
+#   4. **기록** — 모든 변경이 hook.log 와 반환 JSON 의 `changed` 에 남는다. 조용하지 않다
+CONFIG_SETTABLE: Tuple[str, ...] = (
+    "project.default_branch", "project.pr_base", "project.language",
+    "bootstrap.command", "bootstrap.timeout_s",
+    "worktree.copy_files",
+    "concurrency.max", "concurrency.l0_max", "concurrency.rate_headroom",
+    "verify.batch", "verify.final", "verify.default_for", "verify.ttl_s",
+    "review.backend", "review.cycles",
+    "test_lease.enabled",
+)
+#: 사람만 바꾼다. 전부 **안전 바닥**이거나 그 판정 입력이다.
+CONFIG_HUMAN_ONLY_HINT = (
+    "budget.* 는 무인 실행의 비용 바닥이고, isolation.* 는 격리 티어 판정 입력이며, "
+    "defaults.budget.* 는 리스 예산이다. 모델이 자기 상한을 올릴 수 있으면 상한이 아니다."
+)
+
+
+def _config_path(root: str) -> str:
+    return os.path.join(project.sdd_dir(root), "config.json")
+
+
+def _dig(node: Any, parts: Sequence[str]) -> Any:
+    for key in parts:
+        if not isinstance(node, dict) or key not in node:
+            return None
+        node = node[key]
+    return node
+
+
+def _assert_not_weakening(path: str, value: Any) -> None:
+    """검증을 공허하게 만드는 값을 거부한다. 이것이 없으면 허용목록은 형식뿐이다."""
+    if path == "verify.batch":
+        if not isinstance(value, list) or not value:
+            raise RunnerError("verify.batch 를 비울 수 없다 — 배치가 0건이면 검증이 공허하다", 2)
+        for item in value:
+            if not isinstance(item, dict) or not str(item.get("cmd") or "").strip():
+                raise RunnerError("verify.batch 의 각 항목은 비어 있지 않은 `cmd` 를 가져야 한다", 2)
+    if path == "verify.final" and not str(value or "").strip():
+        raise RunnerError("verify.final 을 비울 수 없다 — 최종 패스가 페이즈 종료의 증명이다(D-32)", 2)
+    if path.startswith("concurrency.") and (not isinstance(value, (int, float)) or value < 1):
+        raise RunnerError("%s 는 1 이상의 수여야 한다" % path, 2)
+
+
+def cmd_config(ctx: Ctx) -> Dict[str, Any]:
+    """`sdd config get [경로]` / `sdd config set <경로> <값>`.
+
+    값은 JSON 으로 먼저 해석하고(그래야 배열·객체·불리언·수를 넣을 수 있다) 실패하면
+    문자열로 본다. `.sdd/config.json` 은 사용자 소유이므로 **없는 키를 만들지 않고**
+    기존 트리에 병합한다.
+    """
+    argv = list(ctx.rest)
+    action = (argv[0] if argv else "get").lower()
+    if action not in ("get", "set"):
+        raise RunnerError("`sdd config get [경로]` 또는 `sdd config set <경로> <값>`", 2)
+
+    path = _config_path(ctx.root)
+    current = io.read_json(path, default=None)
+    if not isinstance(current, dict):
+        raise RunnerError(".sdd/config.json 을 읽을 수 없다 — `sdd init` 을 먼저 실행하라", 1)
+
+    if action == "get":
+        key = argv[1] if len(argv) > 1 else ""
+        value = _dig(current, key.split(".")) if key else current
+        return {"ok": True, "path": key or "(전체)", "value": value,
+                "settable": list(CONFIG_SETTABLE), "degradations": ctx.degradations}
+
+    if len(argv) < 3:
+        raise RunnerError("`sdd config set <경로> <값>` — 경로와 값이 모두 필요하다", 2)
+    key, raw = argv[1], " ".join(argv[2:])
+    if key not in CONFIG_SETTABLE:
+        raise RunnerError(
+            "`%s` 는 러너가 쓸 수 없는 키다. 사람이 `.sdd/config.json` 을 직접 고친다.\n"
+            "  이유: %s\n  쓸 수 있는 키: %s"
+            % (key, CONFIG_HUMAN_ONLY_HINT, ", ".join(CONFIG_SETTABLE)), 2)
+    parts = key.split(".")
+    before = _dig(current, parts)
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        value = raw          # JSON 이 아니면 문자열 그대로
+    # **기존 값의 타입을 존중한다.** `config set bootstrap.command true` 는 셸 명령 `true` 를
+    # 뜻하지 불리언이 아니다. JSON 을 먼저 시도하는 것은 배열·객체를 넣기 위해서인데,
+    # 그 편의가 문자열 자리에 불리언/수를 밀어 넣는 사고로 돌아왔다(실측).
+    if isinstance(before, str) and not isinstance(value, str):
+        value = raw
+    _assert_not_weakening(key, value)
+    node = current
+    for part in parts[:-1]:
+        nxt = node.get(part)
+        if not isinstance(nxt, dict):
+            nxt = {}
+            node[part] = nxt
+        node = nxt
+    node[parts[-1]] = value
+
+    io.write_json(path, current)
+    io.log("config set %s: %r → %r" % (key, before, value), ctx.root)
+    return {"ok": True, "path": key, "before": before, "after": value,
+            "changed": before != value, "config": project.rel(ctx.root, path),
+            "degradations": ctx.degradations}
+
+
 def cmd_detect(ctx: Ctx) -> Dict[str, Any]:
     """`sdd init detect` — 값을 **제안**만 한다. config 를 쓰는 것은 커맨드의 몫이다."""
     if not gitq.run(["rev-parse", "--git-dir"], ctx.root).ok:

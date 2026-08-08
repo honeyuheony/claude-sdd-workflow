@@ -56,6 +56,10 @@ COMMANDS = {
     "build": ("build", True), "watch": ("watch", False), "verify": ("verify", True),
     "close": ("close", False),
     "status": ("status", False), "doctor": ("doctor", False),
+    # `.sdd/**` 는 모델이 못 읽고 못 쓴다. 그래서 config 를 고칠 주체가 아무도 없었다 —
+    # `init detect` 는 제안만 하고 사람은 JSON 을 손으로 고쳐야 했다. 러너가 소유자이므로
+    # 여기서 닫되, 허용목록 밖 키와 검증을 공허하게 만드는 값은 거부한다.
+    "config": ("config", False),
     "task": ("task", False), "testlease": ("testlease", False), "abort": ("abort", False),
     "telemetry": ("telemetry", False),
 }

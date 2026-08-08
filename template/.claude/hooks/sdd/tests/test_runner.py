@@ -65,7 +65,7 @@ class TestArgParser(unittest.TestCase):
     def test_every_manifest_subcommand_is_dispatchable(self) -> None:
         expected = {"init", "plan-compile", "review", "build", "watch",
                     "verify", "close", "status", "doctor", "task",
-                    "testlease", "abort", "telemetry"}
+                    "testlease", "abort", "telemetry", "config"}
         self.assertEqual(expected, set(self.cli.COMMANDS))
         for name, (handler, _detach) in self.cli.COMMANDS.items():
             target = "detect" if name == "init" else handler
@@ -548,3 +548,77 @@ class _Ctx:
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestConfigSet(SddTestCase):
+    """`sdd config set` — `.sdd/**` 를 못 고치던 구멍을 러너가 닫되 가드를 약화시키지 않는다.
+
+    실측 배경: `sdd init` 은 uv+`src/` 를 전제한 기본값을 쓰고 `sdd init detect` 는 올바른
+    값을 알아내지만 **제안만** 한다. 모델은 `.sdd/**` 를 못 쓰므로 적용할 주체가 없었고
+    사용자가 JSON 을 손으로 고쳐야 했다. 탐지는 되는데 적용 경로가 없었다.
+    """
+
+    def ctx(self, *argv):
+        return runner.Ctx(self.root, {}, list(argv), [])
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.project()
+        with open(os.path.join(self.root, ".sdd", "config.json"), "w", encoding="utf-8") as fh:
+            json.dump({"schema": 2, "verify": {"final": "uv run pytest -q", "batch": [
+                {"cmd": "uv run pytest -q", "test_lease": False}]}}, fh)
+
+    def test_set_writes_and_reports_the_change(self):
+        out = runner.cmd_config(self.ctx("set", "verify.final", "bash tests/run-all.sh"))
+        self.assertTrue(out["ok"])
+        self.assertTrue(out["changed"])
+        self.assertEqual("uv run pytest -q", out["before"])
+        self.assertEqual("bash tests/run-all.sh", out["after"])
+        got = runner.cmd_config(self.ctx("get", "verify.final"))["value"]
+        self.assertEqual("bash tests/run-all.sh", got)
+
+    def test_json_values_are_parsed(self):
+        runner.cmd_config(self.ctx(
+            "set", "verify.batch", '[{"cmd": "bash tests/run-all.sh", "test_lease": false}]'))
+        got = runner.cmd_config(self.ctx("get", "verify.batch"))["value"]
+        self.assertEqual([{"cmd": "bash tests/run-all.sh", "test_lease": False}], got)
+
+    def test_keys_outside_the_allowlist_are_refused(self):
+        """안전 바닥은 사람만 바꾼다. 모델이 자기 상한을 올릴 수 있으면 상한이 아니다."""
+        for key, value in (("budget.run_usd", "999"),
+                           ("isolation.shared_build_paths", "[]"),
+                           ("defaults.budget.tool_calls", "99999")):
+            with self.subTest(key=key):
+                with self.assertRaises(runner.RunnerError) as caught:
+                    runner.cmd_config(self.ctx("set", key, value))
+                self.assertIn("사람이", str(caught.exception))
+
+    def test_weakening_verification_is_refused(self):
+        """허용목록만으로는 부족하다 — 빈 배치는 검증을 공허하게 만든다."""
+        for key, value in (("verify.batch", "[]"),
+                           ("verify.batch", '[{"test_lease": false}]'),
+                           ("verify.final", '""'),
+                           ("concurrency.max", "0")):
+            with self.subTest(key=key, value=value):
+                with self.assertRaises(runner.RunnerError):
+                    runner.cmd_config(self.ctx("set", key, value))
+        # 거부됐으면 파일도 그대로여야 한다 (부분 적용 금지)
+        self.assertEqual("uv run pytest -q",
+                         runner.cmd_config(self.ctx("get", "verify.final"))["value"])
+
+    def test_get_without_path_returns_whole_config(self):
+        out = runner.cmd_config(self.ctx("get"))
+        self.assertEqual(2, out["value"]["schema"])
+        self.assertIn("verify.final", out["settable"])
+
+    def test_existing_string_type_is_respected(self):
+        """`config set bootstrap.command true` 는 셸 명령 `true` 다. 불리언이 아니다.
+
+        실측 회귀: JSON 을 먼저 시도하는 편의가 문자열 자리에 불리언을 밀어 넣었다.
+        """
+        runner.cmd_config(self.ctx("set", "verify.final", "true"))
+        self.assertEqual("true", runner.cmd_config(self.ctx("get", "verify.final"))["value"])
+
+    def test_json_still_works_where_the_type_is_not_a_string(self):
+        runner.cmd_config(self.ctx("set", "concurrency.max", "3"))
+        self.assertEqual(3, runner.cmd_config(self.ctx("get", "concurrency.max"))["value"])

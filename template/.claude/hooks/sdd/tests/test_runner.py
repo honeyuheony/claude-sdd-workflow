@@ -601,6 +601,169 @@ title: 최소 계획
 """
 
 
+_ISOLATION_PLAN = """---
+feature: 001-x
+title: 격리 티어 픽스처
+---
+
+# X
+
+## Part 1: Context & Requirements
+
+### 한눈에
+
+| | 무엇 | 왜 |
+|---|---|---|
+| **한다** | 티어 계산의 입력을 준다 | 테스트 픽스처 |
+| **안 한다** | 그 외 전부 | 최소 계획이다 |
+
+### Acceptance Criteria
+
+#### AC-01: 동작한다
+- **WHEN** 돌리면
+- **THE SYSTEM SHALL** 통과한다
+- `verify:` python3 -c "print(1)"
+- `expect_exit:` 0
+- `class:` functionality
+- `must_pass:` true
+
+## Part 2: Technical Design
+
+| 파일 | 변경 유형 | 설명 |
+|---|---|---|
+| tests/conftest.py | Modify | . |
+
+## Part 3: Tasks
+
+### Phase 1: 하나
+- [ ] [T001] 픽스처를 쓰는 테스트를 고친다
+  - writes: tests/**
+  - verify: python3 -c "print(1)"
+  - ac: AC-01
+
+- [ ] [T002] 순수 파이썬만 고친다
+  - writes: src/pure.py
+  - verify: python3 -c "print(1)"
+  - ac: AC-01
+
+## Part 4: Risks & Verification
+- 없음
+"""
+
+
+class TestIsolationEvidenceReachesTheCompiler(SddTestCase):
+    """T003/AC-04: 러너가 픽스처 증거를 모아 `plan.compile()` 에 넘긴다.
+
+    `plan.isolation_for` 는 순수 함수라 파일시스템을 보지 못한다. 증거 수집은 러너의 몫이고,
+    그 배선이 끊기면 규칙 3·4 가 **항상 거짓**이 되어 모든 태스크가 조용히
+    `computed:no-evidence` L1 로 접힌다 — 티어를 계산한 척하면서 효과는 없는 상태다.
+    이 클래스는 그 배선이 실제로 살아 있는지를 컴파일 산출물로 실측한다.
+    """
+
+    def _write(self, root: str, rel: str, body: str) -> None:
+        path = os.path.join(root, *rel.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(body)
+
+    def _plan(self, root: str, feature: str = "001-x") -> None:
+        self._write(root, "specs/%s/plan.md" % feature, _ISOLATION_PLAN)
+
+    def _docker_project(self, **kwargs) -> str:
+        root = self.project(**kwargs)
+        self._write(root, "tests/conftest.py",
+                    "import pytest\n\n\n@pytest.fixture()\ndef db_session():\n    yield None\n")
+        self._plan(root)
+        return root
+
+    def _compile(self, root: str, **args):
+        ctx = runner.Ctx(root, dict({"feature": "001-x"}, **args), [], [])
+        return ctx, runner.cmd_plan_compile(ctx)
+
+    def _tasks(self, out) -> dict:
+        return {t["tid"]: t for t in out["tasks"]}
+
+    def test_plan_compile_passes_fixture_evidence_to_the_compiler(self) -> None:
+        root = self._docker_project()
+        _ctx, out = self._compile(root)
+        self.assertTrue(out["ok"], out["errors"])
+        task = self._tasks(out)["T001"]
+        self.assertEqual("L2", task["isolation"])
+        self.assertEqual("computed:docker-fixture:db_session", task["isolation_source"])
+
+    def test_root_conftest_net_catches_tasks_without_a_fixture_hit(self) -> None:
+        # Part 4 의 미탐 위험을 막는 그물이 규칙 4 다. "실제로 작동하는지 T003 에서 실측한다".
+        root = self._docker_project()
+        _ctx, out = self._compile(root)
+        task = self._tasks(out)["T002"]
+        self.assertEqual("L2", task["isolation"])
+        self.assertEqual("computed:docker-default", task["isolation_source"])
+
+    def test_scanned_project_without_fixtures_is_default_not_no_evidence(self) -> None:
+        # 증거를 모았는데 히트가 없는 것과 증거가 아예 없는 것은 다른 사실이다.
+        root = self.project()
+        self._write(root, "tests/test_pure.py", "def test_ok():\n    assert True\n")
+        self._plan(root)
+        _ctx, out = self._compile(root)
+        for task in out["tasks"]:
+            self.assertEqual("L1", task["isolation"])
+            self.assertEqual("computed:default", task["isolation_source"],
+                             "증거를 모았으면 no-evidence 가 아니라 default 여야 한다")
+
+    def test_no_task_keeps_computed_pending_in_written_state(self) -> None:
+        """AC-04 회귀 가드 — 산출물(state.json)에 `computed:pending` 이 0건이다."""
+        root = self._docker_project()
+        _ctx, out = self._compile(root)
+        self.assertTrue(out["written"])
+        for task in state.load(root, "001-x")["tasks"]:
+            source = task["isolation_source"]
+            self.assertNotEqual("computed:pending", source)
+            self.assertTrue(source == "declared" or source.startswith(("computed:", "escalated:")),
+                            source)
+            self.assertIn(task["isolation"], ("L0", "L1", "L2", "L3"))
+
+    def test_fixture_scan_off_skips_the_walk(self) -> None:
+        root = self._docker_project(config={"isolation": {"fixture_scan": False}})
+        collect = getattr(runner, "_isolation_evidence", None)
+        self.assertIsNotNone(collect, "runner._isolation_evidence 가 없다 — 증거 수집이 미구현이다")
+        ctx, out = self._compile(root)
+        self.assertFalse(collect(ctx)["scanned"], "스캔을 껐는데 트리를 걸었다")
+        for task in out["tasks"]:
+            self.assertEqual("computed:fixture-scan-off", task["isolation_source"])
+
+    def test_scan_failure_degrades_conservatively_and_says_so(self) -> None:
+        """증거 **실패**는 부재와 다르다 — 문서대로 L2 보수적 강등이고 침묵하지 않는다."""
+        root = self._docker_project()
+
+        def boom(*_args, **_kwargs):
+            raise OSError("스캔 실패")
+
+        saved = runner._docker_fixture_scan
+        runner._docker_fixture_scan = boom
+        try:
+            _ctx, out = self._compile(root)
+        finally:
+            runner._docker_fixture_scan = saved
+        for task in out["tasks"]:
+            self.assertEqual("L2", task["isolation"])
+            self.assertEqual("computed:scan-failed", task["isolation_source"])
+        self.assertTrue([d for d in out["degradations"] if "fixture-scan" in d["kind"]],
+                        out["degradations"])
+
+    def test_preview_does_not_walk_the_tree(self) -> None:
+        """`--no-write` 미리보기는 증거를 모으지 않는다 (Part 2: 부재 ≠ 실패).
+
+        미리보기 티어가 기록된 티어와 달라지는 값을 치르지만, 그 사실이 경고로 남는다.
+        여기서 스캔을 돌리면 미리보기가 레포 전체를 걷게 되고, Part 4 의 무효화 신호
+        ("plan-compile 이 눈에 띄게 느려진다")를 미리보기가 상시로 때린다.
+        """
+        root = self._docker_project()
+        _ctx, out = self._compile(root, **{"no-write": True})
+        self.assertFalse(out["written"])
+        for task in out["tasks"]:
+            self.assertEqual("computed:no-evidence", task["isolation_source"])
+
+
 class TestManifestDriftExcludesUserZones(SddTestCase):
     """사용자 소유 구역의 편집은 드리프트가 아니다.
 

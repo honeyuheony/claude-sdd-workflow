@@ -190,8 +190,13 @@ def _stack(root: str) -> Tuple[str, str, str]:
     return "unknown", "", ""
 
 
-def _docker_fixture_scan(ctx: Ctx, limit: int = 600) -> Dict[str, Any]:
-    """픽스처 스캔으로 docker 스위트를 판정한다 (경로 정규식이 아니라 실측 이름)."""
+def _docker_fixture_scan(ctx: Ctx, limit: int = 600, per_name: int = 5) -> Dict[str, Any]:
+    """픽스처 스캔으로 docker 스위트를 판정한다 (경로 정규식이 아니라 실측 이름).
+
+    `per_name` 은 이름당 보관할 경로 수다. `init detect` 는 사람이 눈으로 볼 표본이면
+    충분해서 5개로 잘랐지만, 격리 티어 규칙 3은 **태스크가 소유한 파일과 교차**해야 하므로
+    잘린 경로만큼 조용한 미탐이 된다. 그래서 `_isolation_evidence` 는 더 크게 잡는다.
+    """
     names = list(((ctx.cfg.get("isolation") or {}).get("docker_fixture_names")) or [])
     hits: Dict[str, List[str]] = {}
     scanned = 0
@@ -223,7 +228,7 @@ def _docker_fixture_scan(ctx: Ctx, limit: int = 600) -> Dict[str, Any]:
     if truncated:
         ctx.degrade("fixture-scan-truncated",
                     "픽스처 스캔이 %d 파일에서 잘렸다 — docker 판정이 불완전할 수 있다" % limit)
-    return {"fixtures": {k: v[:5] for k, v in sorted(hits.items())}, "scanned": scanned,
+    return {"fixtures": {k: v[:per_name] for k, v in sorted(hits.items())}, "scanned": scanned,
             "truncated": truncated, "docker_suite": bool(hits)}
 
 
@@ -583,6 +588,44 @@ def _merge_acs(old: Sequence[Dict[str, Any]],
     return out
 
 
+#: 증거로 실어 보낼 이름당 경로 수. `init detect` 의 표본(5)과 달리 규칙 3 은 이 경로들을
+#: 태스크 `writes` 와 **교차**하므로, 잘린 경로는 그대로 조용한 미탐(L2 여야 할 태스크가 L1)이다.
+_ISOLATION_EVIDENCE_PER_NAME = 200
+
+
+def _isolation_evidence(ctx: Ctx) -> Dict[str, Any]:
+    """격리 티어 규칙 3·4 가 요구하는 파일시스템 증거를 모은다 → `plan.compile(evidence=…)`.
+
+    판정은 `plan.isolation_for` 의 **순수 함수**가 하고, 파일시스템을 보는 것은 여기뿐이다.
+    형태: `{"scanned": bool, "docker_fixtures": {이름: [rel 경로]}, "truncated": bool,
+    "error": str|None}`.
+
+    세 결과를 **구분한다** — 뭉개면 판정이 통째로 거짓이 된다:
+
+    | 상황 | 반환 | 판정 결과 |
+    |---|---|---|
+    | `fixture_scan: false` (규칙 3·4 를 끔) | `scanned: False` | `computed:fixture-scan-off` |
+    | 스캔 성공, 히트 없음 | `docker_fixtures: {}` | `computed:default` — 이것은 **사실**이다 |
+    | 스캔 예외·truncated | `error`/`truncated` | L2 보수적 강등 + degradations |
+
+    스캔 실패로 컴파일을 죽이지 않는다. 티어를 모르는 것과 계획을 못 읽는 것은 다른 사고다.
+    """
+    iso = ctx.cfg.get("isolation") or {}
+    flag = iso.get("fixture_scan")
+    if flag is None:        # `_isolation_cfg` 와 같은 규칙: None 은 미설정이지 끈 것이 아니다
+        flag = True
+    if not flag:
+        return {"scanned": False, "docker_fixtures": {}, "truncated": False, "error": None}
+    try:
+        scan = _docker_fixture_scan(ctx, per_name=_ISOLATION_EVIDENCE_PER_NAME)
+    except Exception as exc:  # noqa: BLE001 — 어떤 이유로 죽든 침묵하지 않고 강등으로 남긴다
+        ctx.degrade("fixture-scan-failed",
+                    "픽스처 스캔이 실패했다 — 격리 티어를 보수적으로 강등한다: %s" % exc)
+        return {"scanned": True, "docker_fixtures": {}, "truncated": False, "error": str(exc)}
+    return {"scanned": True, "docker_fixtures": dict(scan.get("fixtures") or {}),
+            "truncated": bool(scan.get("truncated")), "error": None}
+
+
 def cmd_plan_compile(ctx: Ctx) -> Dict[str, Any]:
     feat = ctx.feature()
     path = ctx.opt("file")
@@ -597,8 +640,17 @@ def cmd_plan_compile(ctx: Ctx) -> Dict[str, Any]:
             md = plan.read_plan(ctx.root, feat)
         except plan.PlanError as exc:
             raise RunnerError(str(exc), 1) from exc
-    result = plan.compile(md, ctx.cfg)
+    # `--no-write` 미리보기는 트리를 걷지 않는다 (Part 2: 증거 부재 ≠ 증거 실패). 미리보기가
+    # 매번 레포 전체를 걸으면 그 비용이 승인 절차에 상시로 붙고, 부재는 경고로 드러난다.
+    evidence = None if ctx.flag("no-write") else _isolation_evidence(ctx)
+    result = plan.compile(md, ctx.cfg, evidence=evidence)
+    ev = evidence or {}
     out: Dict[str, Any] = {"ok": bool(result["ok"]), "feature": feat,
+                           "isolation_evidence": {
+                               "scanned": bool(ev.get("scanned")),
+                               "fixtures": sorted(ev.get("docker_fixtures") or {}),
+                               "truncated": bool(ev.get("truncated")),
+                               "error": ev.get("error")},
                            "tasks": result["tasks"], "acs": result["acs"],
                            "exec_ac": result["exec_ac"], "errors": result["errors"],
                            "warnings": result["warnings"],
@@ -618,7 +670,9 @@ def cmd_plan_compile(ctx: Ctx) -> Dict[str, Any]:
         out["state_path"] = project.rel(ctx.root, project.state_path(ctx.root, feat))
     elif not result["ok"]:
         out["error"] = "plan.md 하드 룰 위반 %d건 — 전이하지 않는다" % len(result["errors"])
-    out["degradations"] = ctx.degradations
+    # 컴파일러가 낸 강등(증거 없이 보수적으로 정해진 티어)도 함께 내보낸다. 여기서 떨어뜨리면
+    # 강등이 기록만 되고 아무도 보지 않는다.
+    out["degradations"] = list(ctx.degradations) + list(result.get("degradations") or [])
     return out
 
 

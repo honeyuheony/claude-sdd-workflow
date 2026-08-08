@@ -15,7 +15,7 @@
 | 1 | `PreToolUse` | `Write\|Edit\|MultiEdit\|NotebookEdit` | `write-guard` | `events/write_guard.py` | 8 | **게이팅** | 리스 budget+heartbeat 원자 갱신, `hook-events.jsonl` 1줄 |
 | 2 | `PreToolUse` | `Bash` | `bash-guard` | `events/bash_guard.py` | 8 | **게이팅** | tool_calls 예산 증가, `hook-events.jsonl` 1줄 |
 | 3 | `PreToolUse` | `ExitPlanMode` | `plan-gate` | `events/plan_gate.py` | 25 | **게이팅** | 리뷰 판정 아티팩트(`.sdd/run/plannotator/**`)뿐. state·승인 레코드는 쓰지 않는다 |
-| 4 | `PostToolUse` | `ExitPlanMode` | `plan-record` | `events/plan_record.py` | 10 | 관찰 | `specs/*/review/part-N.json` 기록, 티켓 원자 소비, phase 전이 이벤트 append |
+| 4 | `PostToolUse` | `ExitPlanMode` | `plan-record` | `events/plan_record.py` | 10 | 관찰 | `specs/*/review/gate-<id>.json` 기록, 티켓 원자 소비, phase 전이 이벤트 append |
 | 5 | `SessionStart` | `startup\|resume\|clear\|compact\|fork` | `session-start` | `events/session.py` | 18 | 관찰 | 진행 중 feature 브리핑을 `additionalContext` 로 주입, 후보가 하나일 때만 `active-feature` 복원 |
 
 **성격의 차이가 fail 정책이다**(D-08). 게이팅은 모든 불확실성이 DENY 다. 관찰은 예외를 삼키고 exit 0 하되
@@ -122,19 +122,23 @@ EOF
 ```
 1. PROJECT 없음 → 통과
 2. 세션 active-feature 없음 → 통과   (비-SDD plan)
-3. 티켓 expect-part-N.json 존재 & part 일치 & TTL 유효 → 통과 (소비는 plan_record 가 한다)
-4. 4파트 전부 review/part-N.json 이 verdict=="approved" 이고
-   content_sha256 == sha256_normalized(현재 plan.md 의 Part N 본문) → 통과 (전이는 하지 않는다)
-5. 그 외 → DENY. 파트별 상태와 각각의 다음 행동을 출력
+3. 티켓 expect-gate-<A|B>.json 존재 & gate 일치 & TTL 유효 → 통과 (소비는 plan_record 가 한다)
+4. 게이트 A·B 둘 다 review/gate-<id>.json 이 verdict=="approved" 이고
+   content_sha256 == sha256_normalized(현재 plan.md 의 게이트 본문) → 통과 (전이는 하지 않는다)
+5. 그 외 → DENY. 게이트별 상태와 각각의 다음 행동을 출력
 ```
 
-파트 상태는 `approved | stale-approved | changes-requested | pending | missing | malformed` 6종이다.
+승인 입도는 **게이트 2개**다: A = Part 1, B = Part 2+3+4. 게이트 B 의 본문은 구성 파트를
+순서대로 이어붙인 한 덩어리이고 그 한 덩어리의 정규화 해시가 `content_sha256` 이다.
+문서 구조는 여전히 4-Part 이고 파서는 그대로다 — 바뀐 것은 승인 입도뿐이다.
+
+게이트 상태는 `approved | stale-approved | changes-requested | pending | missing | malformed` 6종이다.
 레코드 파일이 없을 때 **본문이 없으면 `missing`, 본문이 있으면 `pending`** 이고, 레코드가 있는데
 `verdict != approved` 면 `changes-requested` 다.
 
 **plan-record** 는 `tool_response` 의 `## Approved Plan:` / `## Approved Plan (edited by user):` /
 `[Plan Rejected]` 마커로 verdict 를 판정하고(F-21), 승인 레코드를 쓰고, 티켓을 unlink 로 소비하고,
-4파트가 전부 approved 이면 `phase: planned` 전이 이벤트를 `hook-events.jsonl` 에 append 한다.
+게이트 A·B 가 둘 다 approved 이면 `phase: planned` 전이 이벤트를 `hook-events.jsonl` 에 append 한다.
 **PostToolUse 는 툴이 실제로 실행된 뒤에만 발화하므로 사람이 거부하면 아무것도 기록되지 않는다.**
 
 ---

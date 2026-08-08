@@ -71,7 +71,7 @@ PR 에서 리뷰되어야 하는 것은 `specs/` 로 옮긴다: 계획 / 승인 
 
 **D-07.** 훅은 **거부만 한다. `state.json` 을 쓰지 않는다.** 훅의 부작용은 append-only 이벤트 1줄
 (`.sdd/run/<runId>/hook-events.jsonl`, `O_APPEND`)이고, 러너가 매 패스에서 tail-consume 해 state 에 접합한다.
-예외 1개(자기 파일의 단독 소유자): `events/plan_record.py` → `specs/*/review/part-N.json`.
+예외 1개(자기 파일의 단독 소유자): `events/plan_record.py` → `specs/*/review/gate-<id>.json`.
 
 **D-08.** fail 정책은 이벤트별로 다르다. 게이팅(`write-guard`/`bash-guard`/`plan-gate`)은 **모든 불확실성 = DENY**.
 관찰(`plan-record`/`session-start`)은 예외를 삼키고 exit 0, 단 stderr 로그 필수.
@@ -102,10 +102,12 @@ PostToolUse 는 툴이 실제로 실행된 뒤에만 발화하므로 사람이 E
 native 백엔드일 때는 verdict 에 `backend:"native"` 를 박고 `/sdd:doctor` 와 PR 본문이 **"이 계획의 승인을
 하네스가 기계적으로 보증하지 않음"** 을 명시한다 — 못 지킬 보증을 주장하지 않는다.
 
-**D-13 (drift 무료 감지).** `content_sha256` ≠ 현재 plan.md Part N 본문 해시 → 그 파트는 `stale-approved`,
-게이트 재개방, phase 를 `plan` 으로 강제 롤백.
+**D-13 (drift 무료 감지).** `content_sha256` ≠ 현재 plan.md 의 게이트 본문 해시 → 그 게이트는
+`stale-approved`, 게이트 재개방, phase 를 `plan` 으로 강제 롤백.
+승인 입도는 게이트 2개다 — **A = Part 1, B = Part 2+3+4**. 게이트 B 는 구성 파트 중 하나만
+고쳐도 게이트 전체가 재승인 대상이 된다(본문이 한 덩어리이므로 해시도 하나다).
 **D-14.** `parts_reviewed` 프론트매터는 인간 가독용 파생값이다. 어떤 게이트도 읽지 않는다.
-**D-15 (사이클 제출 티켓 — 1회용).** `.sdd/run/sessions/<sid>/expect-part-<N>.json`. 러너만 만들고
+**D-15 (제출 티켓 — 1회용).** `.sdd/run/sessions/<sid>/expect-gate-<A|B>.json`. 러너만 만들고
 (`.sdd/**` 는 모델이 못 쓴다 → 위조 불가), `plan_gate` 는 검사만, **`plan_record` 가 원자적으로 소비(unlink)한다.**
 
 ### 3.2 `/sdd:build`
@@ -216,14 +218,14 @@ AC 레코드: `id, title, class, verify, expect_exit, must_pass, status, evidenc
 
 **D-20.** 훅은 `state.json` 을 쓰지 않는다. 이것이 "3 writer"/"5 writer" 모순과, 스케줄러가 메모리 `st` 로
 훅 갱신분을 덮어쓰는 lost-update 를 함께 제거한다. `review.*` 는 전부 **파생 캐시**이며 권위는
-`specs/*/review/part-N.json` 파일과 plan.md 실측 해시다.
+`specs/*/review/gate-<id>.json` 파일과 plan.md 실측 해시다.
 
 **합법 전이(§5.2)** — `state.TRANSITIONS` 가 정본이다. 아래는 그것을 **누가 실제로 발화하는가**까지 적은 표다.
 합법한 것과 실제로 일어나는 것은 다르다.
 
 | 전이 | 합법 | 실제 writer | 비고 |
 |---|---|---|---|
-| `plan → planned` | ✔ | `events/plan_record.py` (훅 이벤트) | 4파트 approved & 해시 일치 |
+| `plan → planned` | ✔ | `events/plan_record.py` (훅 이벤트) | 게이트 A·B approved & 해시 일치 |
 | `plan → abandoned` | ✔ | (명시 요청) | |
 | `planned → implementing` | ✔ | **아무도 하지 않는다** | `/sdd:build` 는 phase 를 옮기지 않는다. 실측: 성공 완주한 런 뒤에도 phase 가 `planned` 로 남아 있었다 |
 | `planned → plan` | ✔ | plan-gate 의 stale-approved 감지 (자동 롤백) | |
@@ -248,7 +250,7 @@ AC 레코드: `id, title, class, verify, expect_exit, must_pass, status, evidenc
 - **Part 1 — Context & Requirements**: 완료의 SSOT. AC 와 실행 경로 AC.
 - **Part 2 — Technical Design**: 영향 파일 표(→ `writes:` 유도 후보), 결정 + 근거, 검토한 대안.
 - **Part 3 — Tasks**: 실행 가능한 DAG.
-- **Part 4 — Risks & Verification**: 위험/완화/무효화 신호. 위험 항목 수와 도메인 태그가 분리 회귀 트리거로 소비된다.
+- **Part 4 — Risks & Verification**: 위험/완화/무효화 신호.
 
 **D-48 (AC 바인딩 문법).** `verify:` 단일 쉘 명령(없으면 그 AC 는 `UNVERIFIED`; `must_pass:true` + `UNVERIFIED` = **FAIL**),
 `expect_exit:` 정수(기본 0), `class: functionality|contract|regression|security|performance|ux`, `must_pass:`(기본 true).

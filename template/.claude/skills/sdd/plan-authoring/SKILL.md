@@ -29,7 +29,8 @@ description: plan.md 4-Part 문법 — AC 바인딩, 태스크 라인, 컴파일
 ```
 {project_root}/specs/NNN-<slug>/
 ├── plan.md              ← 4-Part 통합 계획 (SSOT)
-├── review/part-N.json   ← 승인 레코드. 훅이 쓴다. 손으로 만들지 않는다
+├── review/gate-A.json   ← 승인 레코드(A = Part 1). 훅이 쓴다. 손으로 만들지 않는다
+├── review/gate-B.json   ← 승인 레코드(B = Part 2+3+4). 훅이 쓴다
 ├── verify/<runId>.json  ← 검증 verdict. 러너가 쓴다
 ├── session-log.md       ← 세션 추적
 └── state-snapshot.json  ← /sdd:close 가 1회 기록
@@ -56,7 +57,8 @@ parts_reviewed: [1, 2, 3, 4]   # 인간 가독용 파생값 (D-14). 어떤 게�
 삭제된 필드 — 쓰면 안 된다: `type`, `tier`, `master_plan_path`, `cycle`,
 `target_save_path`, `current_phase`, `current_step`, `steering`.
 
-`parts_reviewed` 를 손으로 고쳐도 게이트는 열리지 않는다. 권위는 `review/part-N.json` 파일이다.
+`parts_reviewed` 를 손으로 고쳐도 게이트는 열리지 않는다. 권위는 `review/gate-<id>.json` 파일이다.
+승인 입도는 파트가 아니라 **게이트 2개**다 — A = Part 1, B = Part 2+3+4 (`sdd:review-cycle` §2).
 
 ---
 

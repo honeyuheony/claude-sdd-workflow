@@ -27,7 +27,7 @@ argument-hint: "[<TID|AC-id>] [--why] [--feature NNN-slug]"
 | 키 | 어떻게 읽는가 |
 |---|---|
 | `root`, `feature`, `phase` | 대상 레포·feature 와 현재 phase |
-| `parts` / `parts_table` | 파트별 승인 상태. `parts_table` 은 **다음 조치 문구**까지 담은 렌더 결과이므로 그대로 출력한다 |
+| `gates` / `gates_table` | 게이트별 승인 상태(A = Part 1, B = Part 2+3+4). `gates_table` 은 **다음 조치 문구**까지 담은 렌더 결과이므로 그대로 출력한다 |
 | `tasks` | `total`·`done`·`blocked`·`list[]`. `blocked` 는 무엇이 무엇을 막고 있는지다 |
 | `leases[]` | 활성 write-lease. `malformed` 인 항목은 손상된 리스다 |
 | `armed` | 무장 여부 |

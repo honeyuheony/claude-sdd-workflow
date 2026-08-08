@@ -40,7 +40,7 @@ deny 메시지에는 항상 **무엇이·왜·복구 명령**이 들어 있다. 
 | `리스 해석 실패 — 이 태스크에 선언된 write-set 이 없다` | `writes:` 가 비었다 | plan.md Part 3 의 해당 태스크에 `writes:` 를 채우거나 태스크를 지운다 → **Part 3 재승인** |
 | `budget 초과 (tool_calls / edits_per_file)` | 예산 소진 | **한 번 더 고치면 되는 상황이 아니다.** `blockers[]` 로 보고하고 접근을 바꾼다 |
 | `하네스 자가수정 금지` | `.claude/**` **전체**, `.mcp.json`/`.mcp/**`, `.sdd/**` 쓰기 시도. `local/**` 도 포함이다 | 하네스는 하네스 레포에서 고치고 `sdd doctor --update` 로 배포한다. **사용자 커맨드·에이전트 추가는 사람이 직접 한다** — 모델에게 시킬 수 없다 |
-| `승인 레코드는 모델이 쓸 수 없다 (D-12)` | `specs/*/review/**`, `specs/*/verify/**`, `specs/*/state-snapshot.json` 쓰기 시도 | 승인은 ExitPlanMode 를 거쳐야 한다. `/sdd:review <N>` |
+| `승인 레코드는 모델이 쓸 수 없다 (D-12)` | `specs/*/review/**`, `specs/*/verify/**`, `specs/*/state-snapshot.json` 쓰기 시도 | 승인은 ExitPlanMode 를 거쳐야 한다. `/sdd:review <A\|B>` |
 | `enforce.json 을 읽을 수 없음 — 무장 여부를 판정할 수 없다` | `.sdd/run/enforce.json` 손상 | "읽을 수 없음"은 "무장 안 됨"이 아니다. `sdd build --abort` 로 정리한다 |
 | `리스 writes glob 문법 오류 — 검사 불가 = 거부` | `writes:` 에 `[]` 문자클래스 등 미지원 문법 | plan.md Part 3 의 glob 을 `src/auth/**` 형태로 고친다 → **Part 3 재승인** |
 | `워크트리 안을 프로젝트 루트로 해석함` | 슬롯 안에서 `.sdd/.root` 를 잘못 찾음 | `sdd doctor` → `.sdd/.root` 존재/내용 확인. `.gitignore` 에 `.sdd/` 가 있어야 한다 |
@@ -118,23 +118,24 @@ bash 를 충실히 흉내 낼 수 없는 구문이라 틀릴 바에는 막는 �
 
 ## 4. plan-gate deny (ExitPlanMode 가 막힐 때)
 
-거부 메시지 머리는 `[SDD plan-gate] 거부: 계획 승인 게이트` 이고, 이어서 파트별 상태를 나열한다.
-상태는 6종이며 각각의 다음 행동이 메시지에 함께 인쇄된다.
+거부 메시지 머리는 `[SDD plan-gate] 거부: 계획 승인 게이트` 이고, 이어서 게이트별 상태를 나열한다.
+게이트는 **A = Part 1**, **B = Part 2+3+4** 둘뿐이고 상태는 6종이며 각각의 다음 행동이
+메시지에 함께 인쇄된다.
 
-| 파트 상태 | 뜻 | 행동 |
+| 게이트 상태 | 뜻 | 행동 |
 |---|---|---|
-| `missing` | plan.md 에 이 파트 **본문이 없다** | 파트를 먼저 작성한다. 레코드가 없다는 뜻이 아니다 |
-| `pending` | 본문은 있으나 승인 레코드가 아직 없다 | `/sdd:review <N>` 으로 그 파트를 리뷰 사이클에 제출한다 |
-| `changes-requested` | 레코드의 `verdict` 가 `approved` 가 아니다 | 지적사항을 반영한 뒤 다시 제출한다 (`/sdd:review <N>`) |
-| `stale-approved` | 승인 후 **본문이 바뀌었다** (해시 불일치, D-13) | 바뀐 파트를 다시 승인받는다. phase 는 `plan` 으로 롤백돼 있다 |
-| `malformed` | 승인 레코드가 손상돼 읽을 수 없다 | 그 `review/part-N.json` 을 지우고 다시 리뷰한다 |
+| `missing` | plan.md 에 이 게이트의 Part **본문이 없다** | 그 Part 를 먼저 작성한다. 레코드가 없다는 뜻이 아니다 |
+| `pending` | 본문은 있으나 승인 레코드가 아직 없다 | `/sdd:review <A\|B>` 로 그 게이트를 제출한다 |
+| `changes-requested` | 레코드의 `verdict` 가 `approved` 가 아니다 | 지적사항을 반영한 뒤 다시 제출한다 (`/sdd:review <A\|B>`) |
+| `stale-approved` | 승인 후 **본문이 바뀌었다** (해시 불일치, D-13) | 그 게이트를 다시 승인받는다. 게이트 B 는 Part 2·3·4 중 하나만 고쳐도 전체가 대상이다. phase 는 `plan` 으로 롤백돼 있다 |
+| `malformed` | 승인 레코드가 손상돼 읽을 수 없다 | 그 `review/gate-<id>.json` 을 지우고 다시 리뷰한다 |
 | `approved` | 정상 | — |
 
 그 밖의 plan-gate 하위 사유: `malformed hook payload: …` · `승인 레코드를 판정할 수 없다` ·
 `plan.md 를 읽을 수 없다` · `이 모드에서는 승인 프롬프트가 뜨지 않아 plannotator 리뷰가 발생할 수 없다` ·
 `sdd plan-gate internal error: …`.
 
-- 티켓(`expect-part-N`)이 만료되면 사이클 제출도 막힌다 → `/sdd:review <N>` 을 다시 실행한다.
+- 티켓(`expect-gate-<A|B>`)이 만료되면 제출도 막힌다 → `/sdd:review <A|B>` 를 다시 실행한다.
 - **`parts_reviewed` 프론트매터를 고쳐도 열리지 않는다.** 파생값이고 게이트가 읽지 않는다.
 - 비-SDD 계획(활성 feature 없음)에서는 게이트가 아예 관여하지 않는다.
 

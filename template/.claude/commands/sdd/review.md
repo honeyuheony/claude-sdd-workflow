@@ -1,21 +1,21 @@
 ---
-description: plan.md Part N 을 사람에게 제출해 승인받는다.
-argument-hint: "<part-number> [--approve] [--annotate]"
+description: plan.md 의 승인 게이트 하나를 사람에게 제출해 승인받는다.
+argument-hint: "<A|B> [--approve] [--annotate]"
 ---
 
-# /sdd:review — Part N 리뷰 제출
+# /sdd:review — 게이트 리뷰 제출
 
 인자: `$ARGUMENTS`
 
 | 인자 | 의미 |
 |---|---|
-| `<part-number>` | 1~4. 필수 |
+| `<A\|B>` | 승인 게이트. **A = Part 1**, **B = Part 2+3+4**. 필수 |
 | `--approve` | 렌더를 건너뛰고 곧바로 제출한다. **승인을 뜻하지 않는다** — 승인은 사람이 한다 |
 | `--annotate` | 제출 전에 `/plannotator-annotate` 로 주석 리뷰를 한 번 받는다 |
 
 ## 이 커맨드가 쓰지 않는 것 — verdict (D-12)
 
-**승인 레코드를 만들지 않는다.** `specs/*/review/part-N.json` 의 유일한 writer 는
+**승인 레코드를 만들지 않는다.** `specs/*/review/gate-<id>.json` 의 유일한 writer 는
 PostToolUse `plan-record` 훅이다. 모델 도구로 그 경로를 쓰려는 시도는 write-guard 가 거부한다.
 자기 승인을 발급할 방법이 구조적으로 없고, 그것이 이 설계의 요점이다.
 
@@ -23,18 +23,27 @@ PostToolUse `plan-record` 훅이다. 모델 도구로 그 경로를 쓰려는 �
 
 ---
 
-## 1. Part N 본문 추출
+## 1. 게이트 본문 추출
 
 ```bash
 grep -n -E '^#{2,3}[[:space:]]*Part[[:space:]]*[0-9]' specs/NNN-slug/plan.md
-sed -n '<시작줄>,<다음 파트 시작줄 - 1>p' specs/NNN-slug/plan.md
+
+# 게이트 A = Part 1 만
+sed -n '<Part 1 시작줄>,<Part 2 시작줄 - 1>p' specs/NNN-slug/plan.md
+
+# 게이트 B = Part 2 시작줄부터 EOF 까지 **한 번에**
+sed -n '<Part 2 시작줄>,$p' specs/NNN-slug/plan.md
 ```
 
 파서가 인정하는 헤딩은 `## Part N:` / `### Part N:` 두 형태이고, **코드펜스 안의 같은 문자열은
-헤딩이 아니다**. 마지막 파트는 파일 끝까지다.
+헤딩이 아니다**.
 
-헤딩 줄을 **포함**한 본문이 승인 단위이고, 그 본문의 정규화 해시가 승인 레코드의
-`content_sha256` 이 된다. 본문이 없으면 여기서 중단한다. 없는 파트를 제출하지 않는다.
+헤딩 줄을 **포함**한 본문이 승인 단위다. 게이트 B 는 Part 2·3·4 를 이어붙인 **한 덩어리**가
+승인 단위이고, 그 한 덩어리의 정규화 해시 하나가 승인 레코드의 `content_sha256` 이 된다 —
+파트별로 세 번 뽑아 붙이지 말고 위 `sed` 한 줄로 통째로 뽑아라. 정규화가 빈 줄 런을 접으므로
+두 방법의 해시는 같지만, 한 번에 뽑는 쪽이 파트를 빠뜨릴 여지가 없다.
+
+본문이 없으면 여기서 중단한다. 없는 파트를 제출하지 않는다.
 
 ## 1-A. 주석 리뷰 — 사람에게 정식 제출하기 전에 (선택)
 
@@ -56,8 +65,8 @@ sed -n '<시작줄>,<다음 파트 시작줄 - 1>p' specs/NNN-slug/plan.md
 `Artifact` 도구를 쓸 수 있으면 **자기완결 HTML** 한 장으로 렌더한다.
 
 - 인라인 CSS 만. 외부 CDN·폰트·이미지·스크립트 요청 금지(전부 차단된다).
-- 담는 것: Part 제목 / 본문 전체 / 이 파트의 AC 표 또는 태스크 표 / 현재 파트 상태표
-  (`sdd status` 의 `parts_table`) / 이전 라운드 지적과 반영 여부.
+- 담는 것: 게이트 이름과 구성 Part / 본문 전체 / 그 안의 AC 표·태스크 표 / 현재 게이트 상태표
+  (`sdd status` 의 `gates_table`) / 이전 라운드 지적과 반영 여부.
 - 표와 코드블록은 각자 가로 스크롤 컨테이너 안에 둔다. 라이트·다크 모두 읽히게 한다.
 
 **원격·Remote Control 에서는 이것이 주 화면이다.** Artifact 는 claude.ai 가 서빙하므로
@@ -67,7 +76,7 @@ sed -n '<시작줄>,<다음 파트 시작줄 - 1>p' specs/NNN-slug/plan.md
 ## 3. 제출 티켓 발급 (D-15)
 
 ```bash
-.claude/hooks/sdd/sdd review --feature NNN-slug --part <N> --session <session_id>
+.claude/hooks/sdd/sdd review --feature NNN-slug --gate <A|B> --session <session_id>
 ```
 
 **`--session` 은 생략할 수 없다.** 런타임은 `CLAUDE_SESSION_ID` 를 Bash 환경에 내보내지
@@ -82,10 +91,10 @@ sed -n '<시작줄>,<다음 파트 시작줄 - 1>p' specs/NNN-slug/plan.md
 
 | 산출물 | 없으면 |
 |---|---|
-| `.sdd/run/sessions/<sid>/expect-part-<N>.json` (1회용 티켓) | 사이클 중간 제출이 기록되지 않는다 |
+| `.sdd/run/sessions/<sid>/expect-gate-<A\|B>.json` (1회용 티켓) | 사이클 중간 제출이 기록되지 않는다 |
 | `.sdd/run/sessions/<sid>/active-feature` | **게이트 전체가 잠든다** — 두 훅이 "비-SDD plan" 으로 보고 아무것도 검사·기록하지 않는다 |
 
-- 한 세션에 통과권은 하나뿐이다. `--part 2` 를 발급하면 남아 있던 다른 파트 티켓은 지워진다.
+- 한 세션에 통과권은 하나뿐이다. `--gate B` 를 발급하면 남아 있던 다른 게이트 티켓은 지워진다.
 - 발급은 승인이 아니다. 사람이 거부하면 레코드는 생기지 않는다.
 - 티켓을 흉내 내려 하지 않는다 — `.sdd/**` 는 모델이 쓸 수 없어 위조가 애초에 불가능하다.
 - 반환 JSON 의 `active_feature` 가 비어 있으면 게이트가 잠든 상태다. 그 사실을 그대로 말한다.
@@ -97,7 +106,8 @@ sed -n '<시작줄>,<다음 파트 시작줄 - 1>p' specs/NNN-slug/plan.md
 1. **`EnterPlanMode` 를 호출한다.** 사용자 동의 프롬프트가 한 번 뜬다.
 2. 진입하면 시스템 메시지가 **플랜 파일 경로**를 알려준다.
    플랜모드에서 편집할 수 있는 파일은 **그 하나뿐**이다.
-3. 그 파일에 **§1 에서 뽑은 Part N 본문을 그대로** 쓴다. 요약하지 않는다.
+3. 그 파일에 **§1 에서 뽑은 게이트 본문을 그대로** 쓴다. 요약하지 않는다.
+   게이트 B 는 Part 2·3·4 전부다 — 길다는 이유로 줄이면 해시가 어긋나 레코드가 생기지 않는다.
    `ExitPlanMode` 는 계획 본문을 인자로 받지 않고 **이 파일을 읽는다.**
    본문이 그대로여야 승인 결과의 해시가 `content_sha256` 과 일치한다.
 4. **`ExitPlanMode` 를 호출한다.**
@@ -127,7 +137,7 @@ Remote Control 에도 뜨고, 사람이 승인해야만 `PostToolUse` 가 발화
 
 | 상태 | 다음 조치 |
 |---|---|
-| `approved` | 다음 사이클로 |
+| `approved` | 다음 게이트로 (A 다음이 B, B 까지 끝나면 `sdd plan-compile`) |
 | `changes-requested` | `sdd:review-cycle` 의 Pre-Edit Checklist 5문항을 거쳐 수정 후 재제출 |
 | `stale-approved` | 승인 이후 본문이 바뀌었다. 재승인 대상 |
 | `pending` / `missing` | 레코드가 생기지 않았다. §3 의 티켓·활성 feature 를 확인한다 |
@@ -139,6 +149,6 @@ Remote Control 에도 뜨고, 사람이 승인해야만 `PostToolUse` 가 발화
 
 - `specs/*/review/*.json` 을 쓰지 않는다. 읽기만 한다.
 - 승인을 "묵시적으로" 인정하지 않는다. 레코드가 없으면 승인이 아니다.
-- 리뷰를 기다리는 동안 다음 Part 를 작성하지 않는다.
+- 리뷰를 기다리는 동안 다음 게이트의 Part 를 작성하지 않는다.
 - 플랜 파일에 요약본을 넣지 않는다. 해시가 어긋나 레코드가 생기지 않는다.
 - 리뷰 화면의 주소나 링크를 요약에서 빼지 않는다. 사용자가 열 수 없으면 리뷰가 성립하지 않는다.

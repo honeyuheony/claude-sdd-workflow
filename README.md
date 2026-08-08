@@ -23,7 +23,7 @@
 /sdd:init    (레포당 1회)   설치 · 프로젝트 탐지 · .gitignore 병합
    ↓
 /sdd:plan                   리서치 팬아웃 → 사람 리뷰 사이클 → 컴파일
-   ↓  ■ 강제: ExitPlanMode 시점 — 4파트 승인 레코드 + 해시 일치 (fail-closed)
+   ↓  ■ 강제: ExitPlanMode 시점 — 게이트 A·B 승인 레코드 + 해시 일치 (fail-closed)
 /sdd:build                  DAG 스케줄러 (병렬 자식 프로세스 + 직렬 머지)
    ↓  ■ 강제: 실행 중 내내 — write-lease · bash 안전 바닥 · 하네스 자가수정 금지
 /sdd:verify                 결정적 배치 + AC 러너 → 5섹션 verdict
@@ -167,7 +167,8 @@ Claude Code 를 그 레포에서 열고:
   refspec 해석. `git push -f origin HEAD:main`, `PAGER=cat git push`, `git -C . push`, `gh pr merge --admin`,
   `gh api -X PUT …/merge`, `git -c alias.x=… x`, `git update-ref refs/heads/main` 이 전부 잡힌다.
   안전 바닥 6항은 `SDD_AUTONOMY` 등급과 무관하게, **무장 여부와도 무관하게** 항상 돈다.
-- **plan-gate / plan-record** — 승인 레코드(`specs/*/review/part-N.json`)의 유일한 writer 는 PostToolUse 훅이다.
+- **plan-gate / plan-record** — 승인 레코드(`specs/*/review/gate-<id>.json`, A = Part 1 · B = Part 2+3+4)의
+  유일한 writer 는 PostToolUse 훅이다.
   모델은 자기 승인을 발급할 수 없고, 사람이 ESC 로 거부하면 레코드 자체가 생기지 않는다.
 - **하네스 자가수정 금지** — `.claude/**` **전체**, `.mcp.json`/`.mcp/**`, `.sdd/**`,
   `specs/*/{review,verify}/**`, `specs/*/state-snapshot.json` 은 무장 여부와 무관하게 무조건 거부다.

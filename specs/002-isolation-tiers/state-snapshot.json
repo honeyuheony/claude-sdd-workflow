@@ -1,0 +1,378 @@
+{
+  "schema": 2,
+  "feature": "002-isolation-tiers",
+  "slug": "002-isolation-tiers",
+  "title": "",
+  "created_at": "2026-08-08T06:26:33Z",
+  "updated_at": "2026-08-08T08:45:15Z",
+  "updated_by": "runner:close",
+  "phase": "closed",
+  "phase_history": [
+    {
+      "from": "plan",
+      "to": "planned",
+      "at": "2026-08-08T06:26:11Z",
+      "by": "hook:post-exit-plan-mode"
+    },
+    {
+      "from": "planned",
+      "to": "implementing",
+      "at": "2026-08-08T06:33:05Z",
+      "by": "runner:build"
+    },
+    {
+      "from": "implementing",
+      "to": "verifying",
+      "at": "2026-08-08T08:40:36Z",
+      "by": "runner:verify"
+    },
+    {
+      "from": "verifying",
+      "to": "closing",
+      "at": "2026-08-08T08:45:15Z",
+      "by": "runner:close"
+    },
+    {
+      "from": "closing",
+      "to": "closed",
+      "at": "2026-08-08T08:45:15Z",
+      "by": "runner:close"
+    }
+  ],
+  "autonomy": "assist",
+  "plan_path": "specs/002-isolation-tiers/plan.md",
+  "plan_sha256": "ce145ed079e8cb6f27d1d0a6ba76b46a990892033ffcdec520bdf4bbeb159a72",
+  "review": {
+    "backend": "auto",
+    "cycle": 0,
+    "split_regression": false,
+    "split_reason": null,
+    "parts": {
+      "1": {
+        "status": "approved",
+        "record": "specs/002-isolation-tiers/review/part-1.json",
+        "approved_sha256": "70a8f0b0b1b775109f0eaacfe218eef992c3b19315ceefcffa8d41e8082cfd4c",
+        "current_sha256": "70a8f0b0b1b775109f0eaacfe218eef992c3b19315ceefcffa8d41e8082cfd4c",
+        "at": "2026-08-08T06:09:57Z",
+        "rounds": 1
+      },
+      "2": {
+        "status": "approved",
+        "record": "specs/002-isolation-tiers/review/part-2.json",
+        "approved_sha256": "b25497eb7cc1f54cf1029ecae24fb98d994cdd923ed843745ab87ec4f46bcae3",
+        "current_sha256": "b25497eb7cc1f54cf1029ecae24fb98d994cdd923ed843745ab87ec4f46bcae3",
+        "at": "2026-08-08T06:12:55Z",
+        "rounds": 1
+      },
+      "3": {
+        "status": "approved",
+        "record": "specs/002-isolation-tiers/review/part-3.json",
+        "approved_sha256": "4f8a91e8d7c5d97a282ba0ee9641bbd2ec42a06808fffb82e10b5187f55becbf",
+        "current_sha256": "4f8a91e8d7c5d97a282ba0ee9641bbd2ec42a06808fffb82e10b5187f55becbf",
+        "at": "2026-08-08T06:23:23Z",
+        "rounds": 1
+      },
+      "4": {
+        "status": "approved",
+        "record": "specs/002-isolation-tiers/review/part-4.json",
+        "approved_sha256": "6f3624bd438f4757dea1fb2b5b9bcde144076eb6decc54184a4bb7b5f0c19ca3",
+        "current_sha256": "6f3624bd438f4757dea1fb2b5b9bcde144076eb6decc54184a4bb7b5f0c19ca3",
+        "at": "2026-08-08T06:26:11Z",
+        "rounds": 1
+      }
+    }
+  },
+  "integration_branch": "",
+  "base_sha": "",
+  "integration_sha": "7dea4338204858cf75dd2bed1b863a45a35e84e4",
+  "adopted_branch": null,
+  "tasks": [
+    {
+      "tid": "T001",
+      "title": "격리 티어 판정을 순수 함수로 구현한다",
+      "phase_label": "Phase 1: 판정",
+      "parallel_marked": false,
+      "needs": [],
+      "writes": [
+        "template/.claude/hooks/sdd/lib/plan.py",
+        "template/.claude/hooks/sdd/tests/test_plan.py"
+      ],
+      "verify": "PYTHONPATH=template/.claude/hooks/sdd python3 -m pytest -q template/.claude/hooks/sdd/tests/test_plan.py -k \"isolation_tier or shared_build_path or declared_beats_computed\"",
+      "ac": [
+        "AC-01",
+        "AC-02",
+        "AC-03"
+      ],
+      "tdd": true,
+      "isolation": null,
+      "model": null,
+      "effort": null,
+      "line": 217,
+      "writes_source": "declared",
+      "verify_source": "declared",
+      "isolation_source": "computed:pending",
+      "status": "done",
+      "task_branch": "task/002-isolation-tiers/T001",
+      "lease": null,
+      "base_sha": "609bdc5b7f0b13bd02664921f30e5ae704a6b2e0",
+      "slot": ".sdd/worktrees/pool-1",
+      "result_ref": ".sdd/run/r20260808-153305-1c4b59/results/T001.json",
+      "merged_sha": "27fa1eba3a36513c6014d207efc6b8776194d9b8",
+      "last_error": null
+    },
+    {
+      "tid": "T002",
+      "title": "컴파일 호출부를 붙여 `computed:pending` 을 없앤다",
+      "phase_label": "Phase 1: 판정",
+      "parallel_marked": false,
+      "needs": [
+        "T001"
+      ],
+      "writes": [
+        "template/.claude/hooks/sdd/lib/plan.py",
+        "template/.claude/hooks/sdd/tests/test_plan.py"
+      ],
+      "verify": "PYTHONPATH=template/.claude/hooks/sdd python3 -m pytest -q template/.claude/hooks/sdd/tests/test_plan.py -k no_pending_isolation_source",
+      "ac": [
+        "AC-04"
+      ],
+      "tdd": true,
+      "isolation": null,
+      "model": null,
+      "effort": null,
+      "line": 223,
+      "writes_source": "declared",
+      "verify_source": "declared",
+      "isolation_source": "computed:pending",
+      "status": "done",
+      "task_branch": "task/002-isolation-tiers/T002",
+      "lease": null,
+      "base_sha": "27fa1eba3a36513c6014d207efc6b8776194d9b8",
+      "slot": ".sdd/worktrees/pool-1",
+      "result_ref": ".sdd/run/r20260808-153305-1c4b59/results/T002.json",
+      "merged_sha": "764a033593f3dcd90f7eacd9906fb90b90ba6a27",
+      "last_error": null
+    },
+    {
+      "tid": "T003",
+      "title": "러너가 픽스처 증거를 모아 컴파일러에 넘긴다",
+      "phase_label": "Phase 2: 배선과 문서",
+      "parallel_marked": false,
+      "needs": [
+        "T002"
+      ],
+      "writes": [
+        "template/.claude/hooks/sdd/lib/runner.py",
+        "template/.claude/hooks/sdd/tests/test_runner.py"
+      ],
+      "verify": "bash tests/run-all.sh",
+      "ac": [
+        "AC-04",
+        "AC-05"
+      ],
+      "tdd": true,
+      "isolation": "L3",
+      "model": null,
+      "effort": null,
+      "line": 232,
+      "writes_source": "declared",
+      "verify_source": "declared",
+      "isolation_source": "escalated:verify-failed-after-merge",
+      "status": "done",
+      "task_branch": "task/002-isolation-tiers/T003",
+      "lease": null,
+      "base_sha": "a63bd291db27fe18a12b7ab2f35a0bbef6105d2a",
+      "slot": null,
+      "result_ref": ".sdd/run/r20260808-170918-1eadc3/results/T003.json",
+      "attempts": 0,
+      "last_error": null,
+      "escalated": true,
+      "merged_sha": "09b2e2d342bd365577c7e0946326e805e734c905"
+    },
+    {
+      "tid": "T004",
+      "title": "문서를 구현 사실에 맞춘다",
+      "phase_label": "Phase 2: 배선과 문서",
+      "parallel_marked": true,
+      "needs": [
+        "T002"
+      ],
+      "writes": [
+        "template/.claude/skills/sdd/python-conventions/SKILL.md",
+        "docs/architecture.md"
+      ],
+      "verify": "bash tests/run-all.sh",
+      "ac": [
+        "AC-05"
+      ],
+      "tdd": false,
+      "isolation": "L3",
+      "model": null,
+      "effort": null,
+      "line": 239,
+      "writes_source": "declared",
+      "verify_source": "declared",
+      "isolation_source": "escalated:verify-failed-after-merge",
+      "status": "done",
+      "task_branch": "task/002-isolation-tiers/T004",
+      "lease": null,
+      "base_sha": "09b2e2d342bd365577c7e0946326e805e734c905",
+      "slot": null,
+      "result_ref": ".sdd/run/r20260808-170918-1eadc3/results/T004.json",
+      "attempts": 0,
+      "last_error": null,
+      "escalated": true,
+      "merged_sha": "7dea4338204858cf75dd2bed1b863a45a35e84e4"
+    }
+  ],
+  "acs": [
+    {
+      "id": "AC-01",
+      "title": "티어 계산은 문서된 순서대로 판정한다",
+      "verify": "PYTHONPATH=template/.claude/hooks/sdd python3 -m pytest -q template/.claude/hooks/sdd/tests/test_plan.py -k isolation_tier",
+      "expect_exit": 0,
+      "class": "functionality",
+      "must_pass": true,
+      "line": 99,
+      "status": "PASS",
+      "evidence": "/home/kwh1019/proj/claude-sdd-workflow/.sdd/run/r20260808-174400-1f5482/verify/ac-AC-01.log"
+    },
+    {
+      "id": "AC-02",
+      "title": "공유 빌드 경로를 쓰는 태스크는 L3 가 된다",
+      "verify": "PYTHONPATH=template/.claude/hooks/sdd python3 -m pytest -q template/.claude/hooks/sdd/tests/test_plan.py -k shared_build_path",
+      "expect_exit": 0,
+      "class": "functionality",
+      "must_pass": true,
+      "line": 108,
+      "status": "PASS",
+      "evidence": "/home/kwh1019/proj/claude-sdd-workflow/.sdd/run/r20260808-174400-1f5482/verify/ac-AC-02.log"
+    },
+    {
+      "id": "AC-03",
+      "title": "선언이 계산을 이긴다",
+      "verify": "PYTHONPATH=template/.claude/hooks/sdd python3 -m pytest -q template/.claude/hooks/sdd/tests/test_plan.py -k declared_beats_computed",
+      "expect_exit": 0,
+      "class": "contract",
+      "must_pass": true,
+      "line": 117,
+      "status": "PASS",
+      "evidence": "/home/kwh1019/proj/claude-sdd-workflow/.sdd/run/r20260808-174400-1f5482/verify/ac-AC-03.log"
+    },
+    {
+      "id": "AC-04",
+      "title": "`computed:pending` 이 산출물에 남지 않는다",
+      "verify": "PYTHONPATH=template/.claude/hooks/sdd python3 -m pytest -q template/.claude/hooks/sdd/tests/test_plan.py -k no_pending_isolation_source",
+      "expect_exit": 0,
+      "class": "contract",
+      "must_pass": true,
+      "line": 126,
+      "status": "PASS",
+      "evidence": "/home/kwh1019/proj/claude-sdd-workflow/.sdd/run/r20260808-174400-1f5482/verify/ac-AC-04.log"
+    },
+    {
+      "id": "AC-05",
+      "title": "기존 티어 효과와 하네스 전체가 그대로다",
+      "verify": "bash tests/run-all.sh",
+      "expect_exit": 0,
+      "class": "regression",
+      "must_pass": true,
+      "line": 135,
+      "status": "PASS",
+      "evidence": "/home/kwh1019/proj/claude-sdd-workflow/.sdd/run/r20260808-174400-1f5482/verify/ac-AC-05.log"
+    }
+  ],
+  "verify": {
+    "last_run": {
+      "run_id": "r20260808-174400-1f5482",
+      "at": "2026-08-08T08:45:08Z",
+      "verdict": {
+        "verdict": "PASS",
+        "reason": "저지 패널 없이 AC 5건과 배치로만 판정했다 (must-pass 전부 통과)",
+        "step": "ac-only",
+        "score": null,
+        "threshold": 0.75,
+        "dimensions": {},
+        "judges": [],
+        "acs": [
+          {
+            "id": "AC-01",
+            "status": "PASS",
+            "must_pass": true,
+            "class": "functionality",
+            "reason": "exit 0 == expect_exit"
+          },
+          {
+            "id": "AC-02",
+            "status": "PASS",
+            "must_pass": true,
+            "class": "functionality",
+            "reason": "exit 0 == expect_exit"
+          },
+          {
+            "id": "AC-03",
+            "status": "PASS",
+            "must_pass": true,
+            "class": "contract",
+            "reason": "exit 0 == expect_exit"
+          },
+          {
+            "id": "AC-04",
+            "status": "PASS",
+            "must_pass": true,
+            "class": "contract",
+            "reason": "exit 0 == expect_exit"
+          },
+          {
+            "id": "AC-05",
+            "status": "PASS",
+            "must_pass": true,
+            "class": "regression",
+            "reason": "exit 0 == expect_exit"
+          }
+        ],
+        "blocking_findings": [],
+        "optional_findings": [],
+        "critical_findings": [],
+        "must_pass_failures": [],
+        "must_pass_unresolved": [],
+        "conflicts": [],
+        "binding": false,
+        "judge_layer": "absent"
+      },
+      "report": "specs/002-isolation-tiers/verify/r20260808-174400-1f5482.json",
+      "tree_key": null
+    }
+  },
+  "counters": {
+    "runs": 0,
+    "tasks_done": 4,
+    "tasks_failed": 2,
+    "tasks_skipped": 0,
+    "retries": 6,
+    "merges": 4,
+    "conflicts": 0,
+    "l3_escalations": 2,
+    "denied_writes": 2,
+    "denied_bash": 37
+  },
+  "residue": [
+    ".sdd/residue/r20260808-153305-1c4b59-20260808T072102Z.json",
+    ".sdd/residue/r20260808-153305-1c4b59-20260808T072513Z.json",
+    ".sdd/residue/r20260808-153305-1c4b59-20260808T072546Z.json"
+  ],
+  "pr": null,
+  "exec_ac": {
+    "tool_calls_max": 120,
+    "edits_per_file_max": 6,
+    "forbidden_bash": [
+      "git push",
+      "rm -rf",
+      "uv add",
+      "uv remove",
+      "alembic upgrade"
+    ],
+    "required_verification": "bash tests/run-all.sh"
+  },
+  "snapshot_at": "2026-08-08T08:45:26Z"
+}

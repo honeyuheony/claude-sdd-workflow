@@ -1141,6 +1141,32 @@ class TestUnmodellableSyntaxBackstop(GuardCase):
                 self.assertEqual(verdict(proc), DENY, command)
                 self.assertIn("모델링할 수 없는 구문", reason(proc), command)
 
+    def test_locale_quoting_is_unmodellable(self):
+        r"""`$"…"` 는 로케일 번역이다. 카탈로그가 없으면 **문자열 그대로** 펴진다.
+
+        close 절차 §1-A 시큐리티 리뷰에서 이 브랜치의 새 코드를 적대적으로 보다 나왔다.
+        `$'…'` 만 막고 `$"…"` 를 두면 같은 모양의 우회가 그대로 남는다 — 실측:
+
+            echo hi > $".claude/settings.local.json"
+              → redirects=[('>', '$.claude/settings.local.json')]   ← 앞의 `$` 때문에 무매치
+
+        셸은 보호 경로에 쓰고 가드는 다른 경로를 본다. 번역 결과는 메시지 카탈로그에
+        달려 있어 파서가 **원리적으로** 알 수 없으므로, `$'…'` 와 같은 이유로 거부한다.
+        """
+        for command in ('echo BREAK > $".claude/settings.local.json"',
+                        'echo hi > $".claude"/settings.local.json',
+                        'cp evil $".claude/settings.json"'):
+            with self.subTest(command=command):
+                proc = self.b(command)
+                self.assertEqual(verdict(proc), DENY, command)
+                self.assertIn("모델링할 수 없는 구문", reason(proc), command)
+
+    def test_dollar_inside_quotes_is_not_locale_quoting(self):
+        """반대편 단언 — 따옴표 **안**의 `$"` 는 리터럴이다. 오탐을 만들지 않는다."""
+        for command in ("""echo '$"x"'""", 'echo "cost: 5$"'):
+            with self.subTest(command=command):
+                self.assertNotEqual(verdict(self.b(command)), DENY, command)
+
     def test_env_split_string_is_unmodellable(self):
         """`env -S` 는 문자열을 명령으로 **다시 파싱**한다. 흉내 내려면 파서를 재귀 호출해야 한다."""
         for command in ("env -S 'git push origin main'",

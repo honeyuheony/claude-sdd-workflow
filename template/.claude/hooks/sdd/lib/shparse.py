@@ -119,6 +119,16 @@ def _walk(text: str) -> Tuple[List[str], List[str]]:
             if ch == "'":
                 quote = None
             i += 1; continue
+        if ch == "$" and quote is None and text[i + 1:i + 2] == '"':
+            # 로케일 인용. `$"…"` 는 메시지 카탈로그로 **번역**되고, 카탈로그가 없으면
+            # 문자열 그대로 펴진다. 어느 쪽이든 파서는 결과를 원리적으로 알 수 없다.
+            #
+            # 실측(이 브랜치의 시큐리티 리뷰): `echo hi > $".claude/settings.local.json"` 이
+            # `$.claude/settings.local.json` 으로 읽혀 §6.3 무조건 deny 를 통째로 비켜갔다.
+            # `$'…'` 만 막고 이것을 두면 **같은 모양의 우회가 그대로 남는다.**
+            raise UnmodelledSyntax(
+                '모델링할 수 없는 구문: 로케일 인용 `$"…"` 는 번역 결과를 알 수 없다\n'
+                '  `$` 를 빼고 평문 따옴표로 다시 쓴다. 검사 불가 = 거부다.')
         if ch == "$" and quote is None and text[i + 1:i + 2] == "'":
             # ANSI-C 인용. 셸은 `$'\x2eclaude'` 를 `.claude` 로 펴는데 우리는 `$\x2eclaude`
             # 라는 리터럴로 읽어 **보호 경로 매칭을 통째로 놓친다**. `.claude/settings.local.json`

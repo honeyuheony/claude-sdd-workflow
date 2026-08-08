@@ -390,11 +390,39 @@ base64/eval/exec/`sh -c` 로 감싸인 세그먼트는 DENY(검사 불가 = 거�
 L0 의 read-only 성질이 **프롬프트가 아니라 리스 부재로** 강제된다.
 → 그 결과 **L0 태스크에는 `||` 를 달 수 없다**(하드 룰 2: writes 가 없으면 유도도 실패). '읽기 전용이니 당연히
 병렬 안전'이라는 직관과 반대다. writes 없는 태스크는 항상 경고 1건을 동반한다.
+다만 **계산이 L0 를 내보내지는 않는다** — 아래 D-28 을 보라. 위 표의 L0 행은 `isolation: L0` 로 **선언된**
+태스크에만 해당하고, 그 리스 부재 배선 자체는 아직 구현되지 않았다.
 
-**D-28 (티어 계산 — 경로 휴리스틱 → 수집 증거).** `isolation:` 명시 → 그것이 이김 / writes 없음 → L0 /
-`shared_build_paths` 교집합 → L3 / **픽스처 스캔**(`--collect-only --fixtures-per-test` 결과 ∩
-`docker_fixture_names`) → L2 / 루트 `tests/conftest.py` 에 DB·docker 심볼이 있으면 기본값 L2 / 그 외 L1.
-스캔 실행 실패는 **L2 로 보수적 강등 + `degradations.json` 기록**이다.
+**D-28 (티어 계산 — 경로 휴리스틱 → 수집 증거).** 판정은 `lib/plan.py` 의 **순수 함수**
+`isolation_for(task, config, evidence) -> (level, source)` 이고, 호출 시점은 **`plan-compile`** 이다.
+계획 검토 시점에 티어가 보여야 사람이 병렬성을 알고 승인한다 — 그래서 build 시점이 아니다.
+`format_summary` 가 티어 분포(`L1×3, L3×1`)를 요약에 인쇄한다.
+
+| # | 조건 | 결과 / `isolation_source` |
+|---|---|---|
+| 0 | `isolation:` 선언됨 | 그 값 / `declared` |
+| 1 | `writes` 없음 | `L1` / `computed:no-writes` + 경고 |
+| 2 | `writes` ∩ `config.isolation.shared_build_paths` | `L3` / `computed:shared-build-path:<걸린 config 글롭>` |
+| 3 | 태스크 소유 파일(`writes` 글롭 + `verify` 안의 경로) ∩ docker 픽스처 히트 | `L2` / `computed:docker-fixture:<이름>` |
+| 4 | 루트 `conftest.py` 히트(깊이 ≤ 2) | `config.isolation.docker_test_default`(기본 `L2`) / `computed:docker-default` |
+| 5 | 그 외 | `L1` / `computed:default` |
+
+**증거 흐름**은 판정과 수집을 분리한다 — `compile()` 의 순수성이 `test_plan.py` 의 유일한 테스트 가능성이기
+때문이다. 수집은 러너가 한다: `cmd_plan_compile` → `_docker_fixture_scan(ctx)`(`tests/`·`test/`·`src/` 를
+`\b이름\b` 정규식으로 정적 스캔, `{이름: [경로]}` + `truncated`) → `plan.compile(md, cfg, evidence=…)`.
+문서가 예전에 요구하던 `pytest --collect-only --fixtures-per-test` 는 **쓰지 않는다**: 컴파일이 프로젝트
+테스트 의존성 설치를 전제하게 되고 collect 실패가 컴파일 실패로 번진다. 이 항목은 코드가 아니라 문서를 고쳤다.
+
+증거 **부재**(순수 함수 단위 테스트·미리보기)는 규칙 3·4 를 **건너뛰고** `L1` / `computed:no-evidence` +
+경고다. 증거 수집 **실패**(스캔 예외·truncated)만 **`L2` 보수적 강등 + `degradations` 기록**이다. 둘을 같게
+처리하면 미리보기 한 번에 전 태스크가 L2 가 된다. `config.isolation.fixture_scan: false` 는 규칙 3·4 를 끄고
+`L1` / `computed:fixture-scan-off` 로 떨어뜨리며 그 사실이 경고에 남는다.
+
+계산이 `L0` 를 내보내지 않는 것은 의도다. `schedule._dispatch` 는 `L3` 만 특별 취급하고 L0/L1/L2 는 전부 같은
+경로(풀 슬롯 + 리스)를 타므로, 지금 L0 를 내보내면 **기록만 L0 이고 동작은 L1** 인 거짓 티어가 된다
+(§13 반-목표 "자기 신고 티어로 게이트 우회"와 같은 병이다). 그래서 규칙 1 은 `L1` + 경고다.
+`isolation_source` 가 어느 규칙이 발동했는지 말하는 것도 계약이다 — `computed:` 하나로 뭉개면
+`computed:pending` 이 아무도 모르게 전 태스크를 L1 로 접던 불투명이 그대로 재발한다.
 
 **D-29 (슬롯 고정).** `git checkout -B` 는 "already checked out" 가드를 우회해 두 슬롯이 같은 브랜치를
 가리키게 만든다(F-18). 확정: ① 슬롯은 태스크 생애 동안 고정(`state.tasks[].slot` 이 권위),

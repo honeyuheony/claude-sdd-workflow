@@ -261,14 +261,30 @@ def main() -> int:
         if body is None:
             io.log("plan-record: plan.md 에 Part %d 본문이 없다 — 기록하지 않는다" % part, root)
         else:
-            body_sha = plan.sha256_normalized(body)
+            # ★ 레코드는 **사람이 실제로 승인한 것**을 증언한다. 예전에는 plan.md 본문에서
+            #   해시를 뽑고 `approved_text` 와 대조하지 않았다 — `approved_text_sha256` 는
+            #   계산만 하고 아무도 읽지 않았다. 그래서 다이얼로그에서 본문을 고치거나 통째로
+            #   지우고 승인해도 **plan.md 가 승인된 것으로** 기록됐다. D-12 가 보증하려는
+            #   대상이 정확히 그 대조인데 그것이 없었다 (코드 리뷰 critical).
+            #
+            #   승인 텍스트가 오면 그것의 해시를 쓴다. plan.md 와 다르면 `part_status` 가
+            #   `stale-approved` 로 접어 게이트가 막는다 — 사람의 편집이 조용히 버려지지
+            #   않고 plan.md 동기화를 강제한다.
+            #
+            #   승인 텍스트가 **없는** 경로(`MARK_REMOTE_OK`)에서는 대조할 대상이 없으므로
+            #   plan.md 본문으로 접되, `approved_text_sha256: None` 이 그 사실을 남긴다.
+            certified = approved_text if approved_text else body
+            body_sha = plan.sha256_normalized(certified)
             backend, bypass_reason = _backend(project, io, root, session_id, body_sha)
             record = {
                 "schema": 2, "part": part, "feature": feature, "verdict": verdict,
                 "backend": backend,
                 "recorded_by": RECORDED_BY, "session_id": session_id, "at": io.now_iso(),
-                "content": body,
+                "content": certified,
                 "content_sha256": body_sha,
+                # plan.md 쪽 본문도 함께 남긴다 — 둘이 다르면 무엇이 어긋났는지 감사에서
+                # 곧바로 보인다. 게이트는 `content_sha256` 만 본다.
+                "plan_part_sha256": plan.sha256_normalized(body),
                 "plan_sha256": plan.sha256_normalized(md),
                 # 감사용: 다이얼로그에서 승인된 텍스트의 해시. 게이트는 이것을 읽지 않는다.
                 "approved_text_sha256": plan.sha256_normalized(approved_text) if approved_text else None,

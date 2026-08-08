@@ -583,25 +583,77 @@ class TestPlanRecord(HookCase):
         self.assertEqual(record["rounds"], 3)
         self.assertIs(record["edited_by_user"], False)
 
-    def test_recorded_hash_matches_plan_md_part_body(self) -> None:
+    def submit(self, part: int) -> subprocess.CompletedProcess:
+        """실제 `/sdd:review` 절차대로 **Part 본문 그대로** 제출한다.
+
+        예전 픽스처는 `"## Approved Plan:\\n본문 2"` 처럼 plan.md 와 다른 텍스트를 보냈고,
+        그런데도 통과했다 — 코드가 `approved_text` 를 무시했기 때문이다. 즉 픽스처가
+        **절차가 금지하는 제출**(요약본 제출)을 모델링하면서 통과하고 있었다.
+        """
+        body = plan.parse_parts(self.md).get(part) or ""
+        return self.record("User has approved your plan.\n\n## Approved Plan:\n" + body)
+
+    def test_recorded_hash_matches_the_approved_body(self) -> None:
         self.ticket(2)
-        self.record(self.APPROVED)
+        self.submit(2)
         body = plan.parse_parts(self.md)[2]
         self.assertEqual(self.read_record(2)["content_sha256"], plan.sha256_normalized(body))
-        self.assertEqual(self.read_record(2)["content"], body)
+        # `content` 는 승인 텍스트의 감사 사본이고 `classify()` 가 rstrip 한다.
+        # 게이트가 보는 것은 정규화 해시(위 줄)이므로 끝 공백 차이는 계약이 아니다.
+        self.assertEqual(self.read_record(2)["content"], body.rstrip())
 
     def test_recorded_record_satisfies_the_gate(self) -> None:
         for part in plan.PARTS:
             self.ticket(part)
-            self.record(self.APPROVED)
+            self.submit(part)
         statuses = plan.part_status(self.root, self.FEATURE)
         self.assertTrue(plan.all_approved(statuses), statuses)
+
+    def test_summarised_submission_never_satisfies_the_gate(self) -> None:
+        """요약본 제출은 게이트를 통과하지 못한다 — 절차 문서가 약속하는 그대로."""
+        for part in plan.PARTS:
+            self.ticket(part)
+            self.record("## Approved Plan:\n요약본 %d\n" % part)
+        self.assertFalse(plan.all_approved(plan.part_status(self.root, self.FEATURE)))
 
     def test_edited_marker_sets_edited_flag(self) -> None:
         self.ticket(2)
         self.record(self.EDITED)
         self.assertIs(self.read_record(2)["edited_by_user"], True)
         self.assertEqual(self.read_record(2)["verdict"], "approved")
+
+    def test_approved_text_that_differs_from_plan_md_does_not_certify_plan_md(self) -> None:
+        """코드 리뷰 critical #2 — 레코드는 **사람이 실제로 승인한 것**을 증언해야 한다.
+
+        예전에는 `content_sha256` 을 plan.md 본문에서 뽑고 `approved_text` 와 대조하지
+        않았다(`approved_text_sha256` 는 계산만 하고 아무도 읽지 않았다). 그래서 사람이
+        다이얼로그에서 본문을 고치거나 통째로 지우고 승인해도 **plan.md 가 승인된 것으로**
+        기록됐다. D-12 가 보증하려는 것이 정확히 그 대조인데 그것이 없었다.
+
+        지금은 승인된 텍스트의 해시를 기록하므로, 그것이 plan.md 와 다르면 게이트가
+        `stale-approved` 로 막는다 — 사람의 편집이 조용히 버려지지 않고 plan.md 동기화를
+        강제한다.
+        """
+        self.ticket(2)
+        self.record(self.EDITED)          # 다이얼로그에서 고친 본문 = plan.md 와 다르다
+        record = self.read_record(2)
+        self.assertEqual(record["verdict"], "approved")      # 승인 자체는 사실이다
+        self.assertIs(record["edited_by_user"], True)
+        body = plan.parse_parts(self.md)[2]
+        self.assertNotEqual(record["content_sha256"], plan.sha256_normalized(body),
+                            "고쳐진 승인이 plan.md 를 인증했다")
+        statuses = plan.part_status(self.root, self.FEATURE)
+        self.assertEqual(statuses[2]["status"], "stale-approved")
+        self.assertFalse(plan.all_approved(statuses))
+
+    def test_approved_text_equal_to_plan_md_certifies_it(self) -> None:
+        """반대편 단언 — 정상 경로(본문 그대로 승인)는 그대로 통과해야 한다."""
+        body = plan.parse_parts(self.md)[2]
+        self.ticket(2)
+        self.record("User has approved your plan.\n\n## Approved Plan:\n" + body)
+        record = self.read_record(2)
+        self.assertEqual(record["content_sha256"], plan.sha256_normalized(body))
+        self.assertEqual(plan.part_status(self.root, self.FEATURE)[2]["status"], "approved")
 
     def test_rejected_marker_records_changes_requested(self) -> None:
         self.ticket(2)
@@ -697,9 +749,12 @@ class TestEndToEnd(HookCase):
         for part in plan.PARTS:
             self.ticket(part)
             self.assertEqual(self.gate_decision(), "pass")  # 티켓 유효 → 제출 허용
+            # 절차대로 **Part 본문 그대로** 제출한다. 요약본을 보내면 승인 텍스트와
+            # plan.md 가 어긋나 게이트가 막는다 — 그것이 D-12 의 요점이다.
+            body = plan.parse_parts(self.md).get(part) or ""
             proc = run_hook("plan_record.py", self.payload(
                 hook_event_name="PostToolUse",
-                tool_response="## Approved Plan:\n본문 %d\n" % part))
+                tool_response="## Approved Plan:\n" + body))
             self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(self.gate_decision(), "pass")
 

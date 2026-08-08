@@ -55,6 +55,11 @@ class Proc:
     started_at: float = 0.0
     max_turns: Optional[int] = None
     max_budget_usd: Optional[float] = None
+    # 라우팅으로 **선택된 셀**. `meta` 가 아니라 필드인 이유는 `record()` 가 원장 계약이기
+    # 때문이다 — 어느 태스크가 왜 비쌌는지는 meta 의 선택적 키로 물으면 답이 흔들린다.
+    # 미지정(None)도 값이다: "세션 기본 강도로 돌았다" 를 뜻하며 그대로 기록된다.
+    model: Optional[str] = None
+    effort: Optional[str] = None
     exit_code: Optional[int] = None
     kind: str = "running"
     summary: str = ""
@@ -89,6 +94,7 @@ class Proc:
                 "failed": self.failed, "exit": self.exit_code,
                 "summary": self.summary, "elapsed_s": round(self.elapsed_s, 3),
                 "cost_usd": self.cost_usd, "max_budget_usd": self.max_budget_usd,
+                "model": self.model, "effort": self.effort,
                 "stdout": self.out_path, "stderr": self.err_path,
                 "cwd": self.cwd, "meta": self.meta}
 
@@ -318,6 +324,7 @@ def agent(type: str, cwd: str, lease: Any = None, prompt: str = "", schema: Any 
     proc = Proc(key=ident, agent_type=type, argv=tuple(argv), cwd=slot,
                 out_path=out_path, err_path=err_path, started_at=time.time(),
                 max_turns=max_turns, max_budget_usd=cap,
+                model=model or None, effort=effort or None,
                 meta={"max_turns": max_turns, "max_budget_usd": cap, "run_id": run_id})
     env = build_env(lease=lease, root=slot, project_root=project_root, run_id=run_id,
                     tid=tid, evidence_dir=evidence_dir)

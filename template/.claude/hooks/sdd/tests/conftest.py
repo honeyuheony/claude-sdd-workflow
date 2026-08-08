@@ -24,7 +24,7 @@ if HOOKS_DIR not in sys.path:
 TESTDATA_DIR = os.path.join(HOOKS_DIR, "testdata")
 
 SDD_ENV_KEYS = ("SDD_PROJECT_DIR", "SDD_LEASE", "SDD_ROOT", "SDD_RUN_ID", "SDD_TID",
-                "SDD_EVIDENCE_DIR", "SDD_AUTONOMY", "SDD_FRESH", "CLAUDE_PROJECT_DIR")
+                "SDD_EVIDENCE_DIR", "SDD_AUTONOMY", "CLAUDE_PROJECT_DIR")
 
 
 def testdata(name: str) -> Any:

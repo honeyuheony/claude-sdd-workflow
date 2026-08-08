@@ -25,7 +25,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "worktree": {"root": DEFAULT_WORKTREE_ROOT,
                  "copy_files": [".env", ".env.local", ".env.test"],
                  "preserve": [".venv", ".env", ".env.local", ".env.test", ".pytest_cache"]},
-    "concurrency": {"max": 4, "l0_max": 5, "rate_headroom": 8},
+    "concurrency": {"max": 4, "rate_headroom": 8},
     # 달러 상한 (SAFETY). **기본값은 미설정(null)** 이다 — 임의의 금액을 대신 정해 주면
     # 사용자는 상한이 있다고 믿지만 그 값은 아무 근거가 없다. 대신 `SDD_AUTONOMY=auto` 는
     # 상한 없이는 `sdd build` 가 시작을 **거부**한다(lib/runner.cmd_build 맨 앞). assist 등급은
@@ -48,9 +48,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     # `final` 은 A2 의 독립 최종 패스다(D-32). 배치와 별개로 `--fresh` 로 한 번 더 돌려
     # 페이즈 종료를 기계적으로 증명하고, 실패하면 bisect 로 태스크에 귀속한다.
     # 값을 비우면 그 증명이 사라지므로 schedule 이 `final-verify-skipped` 강등을 낸다.
-    "verify": {"ttl_s": 3600,
-               "scope_markers": ["--staged", "-k ", "--lf", "--ff", "::"],
-               "default_for": {"tests/**": "uv run pytest ${path} -q",
+    "verify": {"default_for": {"tests/**": "uv run pytest ${path} -q",
                                "src/**": "uv run pytest -q"},
                "batch": [{"cmd": "uv run pytest -q", "test_lease": True},
                          {"cmd": "uv run ruff check .", "test_lease": False},
@@ -64,7 +62,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
                             "min": 80,
                             "regex": r"^TOTAL\s+.*?(\d+(?:\.\d+)?)%"},
                "final": "uv run pytest -q"},
-    "review": {"backend": "auto", "cycles": 3, "judges": 3, "lenses": 5},
+    "review": {"backend": "auto"},
     # 자식 프로세스 라우팅. `lib/schedule.model_for`/`effort_for` 가 `task → 여기 → None`
     # 순으로 폴백해 `lib/spawn.build_argv` 의 `--model`/`--effort` 로 흘린다.
     # **기본값은 둘 다 미설정(None)** 이다 — 우리가 모델 이름이나 강도를 대신 정하면
@@ -74,8 +72,6 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     # 허용값의 단일 출처는 `lib/plan.py` 의 컴파일 시점 검증이다 (AC-03).
     "agents": {"implementer_model": None, "implementer_effort": None},
     "defaults": {"tdd": True, "budget": {"tool_calls": 120, "edits_per_file": 6}},
-    "residue": {"inject_k": 5},
-    "telemetry": {"enabled": True, "dir": ".sdd/telemetry"},
 }
 
 

@@ -65,7 +65,7 @@ class TestArgParser(unittest.TestCase):
     def test_every_manifest_subcommand_is_dispatchable(self) -> None:
         expected = {"init", "plan-compile", "review", "build", "watch",
                     "verify", "close", "status", "doctor", "task",
-                    "testlease", "abort", "telemetry", "config", "residue"}
+                    "testlease", "abort", "config", "residue"}
         self.assertEqual(expected, set(self.cli.COMMANDS))
         for name, (handler, _detach) in self.cli.COMMANDS.items():
             target = "detect" if name == "init" else handler

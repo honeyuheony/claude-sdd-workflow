@@ -29,19 +29,11 @@ from lib import (aggregate, budget, doctor, gitq, io, leases, plan, pool,
 
 SCHEMA = 2
 
-# 저지 차원 기본값. `--dims` 로 덮어쓸 수 있고 개수는 config.review.judges 가 자른다.
-DIMENSIONS: Tuple[str, ...] = ("correctness", "completeness", "regression-risk")
-
 # `sdd doctor` / `sdd doctor --update` 는 `lib/doctor.py` 에 있다. 디스패처가
 # `getattr(runner, "cmd_<name>")` 로 찾으므로 이름만 여기서 다시 내보낸다.
 cmd_doctor = doctor.cmd_doctor
 cmd_update = doctor.cmd_update
 
-FIX_SCANS = {"ruff": "uv run ruff check .", "mypy": "uv run mypy src",
-             "pytest": "uv run pytest -q"}
-FIX_QUEUE_MAX = 50
-_DIAG_RE = re.compile(r"(?P<path>[A-Za-z0-9_][A-Za-z0-9_./\\-]*\.[A-Za-z0-9]+):(?P<line>\d+)")
-_PYTEST_RE = re.compile(r"^(?:FAILED|ERROR)\s+(?P<path>[A-Za-z0-9_./\\-]+\.py)")
 _FEATURE_RE = re.compile(r"^\d{3,}-")
 
 WATCH_POLL_S = 1.0
@@ -151,7 +143,7 @@ def load_state(ctx: Ctx, feature: Optional[str] = None,
         if not create:
             raise RunnerError("feature 상태가 없다: %s — 먼저 `sdd plan-compile` 을 실행한다"
                               % feat, 1)
-        st = state.new_state(feat, autonomy=project.autonomy())
+        st = state.new_state(feat)
     absorbed = state.absorb_hook_events(ctx.root, st, ctx.run_id)
     if absorbed.get("skipped"):
         ctx.degrade("hook-events-skipped", "해석하지 못한 훅 이벤트 %d건" % absorbed["skipped"],
@@ -338,7 +330,7 @@ def cmd_init(ctx: Ctx) -> Dict[str, Any]:
     root = top
 
     for rel in (".sdd/run", ".sdd/logs", ".sdd/leases", ".sdd/features", ".sdd/evidence",
-                ".sdd/verify", ".sdd/worktrees", "specs/_memory"):
+                ".sdd/worktrees", "specs/_memory"):
         os.makedirs(os.path.join(root, rel), exist_ok=True)
 
     marker = os.path.join(root, project.ROOT_MARKER)
@@ -379,9 +371,9 @@ CONFIG_SETTABLE: Tuple[str, ...] = (
     "project.default_branch", "project.pr_base", "project.language",
     "bootstrap.command", "bootstrap.timeout_s",
     "worktree.copy_files",
-    "concurrency.max", "concurrency.l0_max", "concurrency.rate_headroom",
-    "verify.batch", "verify.final", "verify.default_for", "verify.ttl_s",
-    "review.backend", "review.cycles",
+    "concurrency.max", "concurrency.rate_headroom",
+    "verify.batch", "verify.final", "verify.default_for",
+    "review.backend",
     "test_lease.enabled",
 )
 #: 값이 셸에서 **그대로 실행되는** 키. `schedule.run_verify` 가 `subprocess.run(..., shell=True)`
@@ -798,7 +790,7 @@ def cmd_verify(ctx: Ctx) -> Dict[str, Any]:
         "schema": SCHEMA, "ok": verdict["verdict"] == aggregate.PASS, "run_id": ctx.run_id,
         "feature": feat, "at": io.now_iso(), "fresh": fresh, "only_ac": only_ac,
         "verdict": verdict, "batch": batch, "acs": acs, "dimensions": dims,
-        "coverage": coverage, "tree_key": batch.get("tree_key"),
+        "coverage": coverage,
         "budget": ledger.snapshot(),
         "degradations": ctx.degradations + [{"kind": "verify", "message": str(d),
                                              "at": io.now_iso(), "detail": {}}
@@ -808,7 +800,7 @@ def cmd_verify(ctx: Ctx) -> Dict[str, Any]:
     try:
         report["rendered"] = verify.render_verdict(
             verdict, claim=claim, evidence=_evidence(results),
-            baseline={"tree_key": batch.get("tree_key"), "base_sha": st.get("base_sha")},
+            baseline={"base_sha": st.get("base_sha")},
             gaps=list(acs.get("gaps") or []),
             residual=[f.get("summary") for f in verdict.get("optional_findings") or []])
     except verify.EvidenceSchemaViolation as exc:
@@ -820,7 +812,7 @@ def cmd_verify(ctx: Ctx) -> Dict[str, Any]:
     report["report_path"] = verify.write_report(ctx.root, feat, ctx.run_id, report)
     st.setdefault("verify", {})["last_run"] = {
         "run_id": ctx.run_id, "at": report["at"], "verdict": verdict,
-        "report": project.rel(ctx.root, report["report_path"]), "tree_key": batch.get("tree_key")}
+        "report": project.rel(ctx.root, report["report_path"])}
     for entry in acs["results"]:
         for ac in st.get("acs") or []:
             if str(ac.get("id")) == str(entry.get("id")) and entry.get("status") != "SKIPPED":
@@ -1262,46 +1254,6 @@ def cmd_abort(ctx: Ctx) -> Dict[str, Any]:
             "killed": sorted(set(killed)), "children": strays,
             "released_leases": released, "pool_gc": gc,
             "residue": project.rel(ctx.root, residue), "degradations": ctx.degradations}
-
-
-# ── telemetry ───────────────────────────────────────────────────────────────
-def cmd_telemetry(ctx: Ctx) -> Dict[str, Any]:
-    tel = ctx.cfg.get("telemetry") or {}
-    if not tel.get("enabled", True):
-        return {"ok": True, "enabled": False, "degradations": ctx.degradations}
-    base = tel.get("dir") or ".sdd/telemetry"
-    path = os.path.join(ctx.root, base, "events.jsonl")
-    event = ctx.opt("event")
-    if event:
-        payload = {"at": io.now_iso(), "run_id": ctx.run_id, "event": str(event)}
-        for pair in ctx.rest:
-            key, _, value = str(pair).partition("=")
-            if key:
-                payload[key] = value
-        io.append_event(path, payload)
-        return {"ok": True, "enabled": True, "recorded": project.rel(ctx.root, path),
-                "event": payload, "degradations": ctx.degradations}
-    features: Dict[str, Any] = {}
-    fbase = os.path.join(project.sdd_dir(ctx.root), "features")
-    for name in _subdirs(fbase):
-        st = state.load_or_none(ctx.root, name) or {}
-        tasks = state.tasks(st)
-        features[name] = {"phase": st.get("phase"), "tasks": len(tasks),
-                          "done": len([t for t in tasks if t.get("status")
-                                       in state.DONE_STATES]),
-                          "counters": st.get("counters") or {},
-                          "verdict": ((st.get("verify") or {}).get("last_run") or {}
-                                      ).get("verdict", {}).get("verdict")}
-    runs = _subdirs(project.run_dir(ctx.root))
-    events = 0
-    try:
-        with open(path, "r", encoding="utf-8", errors="replace") as handle:
-            events = sum(1 for _ in handle)
-    except OSError:
-        events = 0
-    return {"ok": True, "enabled": True, "features": features, "runs": len(runs),
-            "events": events, "residue": len(schedule.pending_residue(ctx.root)),
-            "path": project.rel(ctx.root, path), "degradations": ctx.degradations}
 
 
 # ── detach / watch (D-02 폴링 프로토콜) ─────────────────────────────────────

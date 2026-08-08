@@ -200,8 +200,6 @@ def run_verify(root: str, cmd: str, *, cwd: Optional[str] = None, test_lease: bo
             return {"cmd": cmd, "exit": 125, "tail": "verify 러너 예외: %s" % exc,
                     "unverified": False, "via": "lib.verify"}
     env = dict(os.environ)
-    if fresh:
-        env["SDD_FRESH"] = "1"
     where = cwd or root
     try:
         if test_lease:
@@ -445,7 +443,6 @@ class Scheduler:
         path = write_residue(self.root, self.feature, self.run_id, exit_kind,
                              remaining=remaining, next_actions=next_actions)
         self.residue.append(path)
-        self.st.setdefault("residue", []).append(self._rel(path))
         return path
 
     # ── boot / shutdown ──
@@ -1331,7 +1328,6 @@ def retry(root: str, st: Dict[str, Any], tid: str, reason: str = "", *,
     task["lease"] = None
     task["slot"] = None
     task["last_error"] = None
-    st.setdefault("residue", [])
     if save:
         state.absorb_hook_events(root, st, save=lambda: state.save(root, st, "runner:retry"))
     io.log("task retry %s: %s → pending%s"

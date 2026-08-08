@@ -24,7 +24,6 @@ PASS = "PASS"
 FAIL = "FAIL"
 INCONCLUSIVE = "INCONCLUSIVE"
 BYPASSED = "BYPASSED"          # A19: 명시적 우회만. 실패의 자동 통과는 금지.
-VERDICTS = (PASS, FAIL, INCONCLUSIVE, BYPASSED)
 
 DEFAULT_THRESHOLD = 0.75       # 루브릭 앵커 0.25/0.50/0.75/1.00 의 세 번째
 CRITICAL = "critical"
@@ -244,66 +243,6 @@ def compute_verdict(judges: Any, acs: Any, opts: Optional[dict] = None) -> Dict[
         return decide(PASS, "harmonic-mean",
                       "조화평균 %.4f ≥ 임계 %.4f" % (mean, threshold))
     return decide(FAIL, "harmonic-mean", "조화평균 %.4f < 임계 %.4f" % (mean, threshold))
-
-
-# ── 자문 패널 (FO-2 계획 크리틱) ────────────────────────────────────────────
-PANEL_PROCEED = "proceed"
-PANEL_REVISE = "revise"
-PANEL_INCONCLUSIVE = "inconclusive"
-
-
-def suggestion_order(finding: Dict[str, Any]) -> Tuple[Any, ...]:
-    """제안 정렬의 전순서. 같은 입력이 언제나 같은 순서를 낸다 (동점도 결정적)."""
-    return (-SEVERITY_RANK.get(str(finding.get("severity") or ""), 0),
-            0 if finding.get("class") == BLOCKING else 1,
-            str(finding.get("dimension") or ""), str(finding.get("summary") or ""),
-            str(finding.get("file") or ""), int(finding.get("line") or 0))
-
-
-def compute_panel(critics: Any, opts: Optional[dict] = None) -> Dict[str, Any]:
-    """계획 크리틱 패널의 결정적 집계. **판정이 아니라 제안**이다.
-
-    `compute_verdict` 와 두 가지가 다르다: AC 를 보지 않고(계획 단계에는 실행 증거가 아직
-    없다), 결과가 게이트가 아니다. 정규화·필터·조화평균은 같은 함수를 쓴다 — 산술이 둘로
-    갈라지면 그 순간 계약도 둘이 된다. `applied: False` 는 계약이다: 이 결과는 자동 적용되지
-    않으며 사용자에게 **기계 제안**으로만 제시된다.
-    """
-    options = dict(opts or {})
-    threshold = _num(options.get("threshold"))
-    threshold = DEFAULT_THRESHOLD if threshold is None else threshold
-    norm = [normalize_judge(c, i) for i, c in enumerate(critics or [])]
-    findings: List[Dict[str, Any]] = []
-    for critic in norm:
-        for finding in critic["findings"]:
-            item = dict(finding)
-            item["dimension"] = critic["dimension"]
-            findings.append(item)
-    buckets = filter_findings(findings)
-    nulls = [{"dimension": c["dimension"], "reason": c["null_reason"] or "판정 없음"}
-             for c in norm if c["score"] is None]
-    scored = [c["score"] for c in norm if c["score"] is not None]
-    mean = harmonic_mean(scored) if scored else None      # type: ignore[arg-type]
-    if buckets["blocking"]:
-        recommendation, reason = PANEL_REVISE, (
-            "blocking 지적 %d건 — 사람에게 제출하기 전에 반영 대상이다" % len(buckets["blocking"]))
-    elif not norm or nulls or mean is None:
-        recommendation, reason = PANEL_INCONCLUSIVE, (
-            "판정하지 못한 차원이 있다: %s" % ", ".join(n["dimension"] for n in nulls)
-            if nulls else "크리틱 결과가 0건이다 — 판정 없음")
-    elif mean < threshold:
-        recommendation, reason = PANEL_REVISE, (
-            "조화평균 %.4f < 임계 %.4f" % (mean, threshold))
-    else:
-        recommendation, reason = PANEL_PROCEED, (
-            "조화평균 %.4f ≥ 임계 %.4f, blocking 지적 없음" % (mean, threshold))
-    return {"recommendation": recommendation, "reason": reason, "applied": False,
-            "score": None if mean is None else round(mean, 6), "threshold": threshold,
-            "dimensions": {c["dimension"]: c["score"] for c in norm},
-            "critics": norm, "nulls": nulls, "conflicts": _conflicts(norm),
-            "blocking_findings": buckets["blocking"],
-            "optional_findings": buckets["optional"],
-            "critical_findings": buckets["critical"],
-            "suggestions": sorted(buckets["all"], key=suggestion_order)}
 
 
 def is_binding(verdict: Any) -> bool:

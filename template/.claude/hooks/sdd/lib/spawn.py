@@ -34,9 +34,6 @@ SUPPORTS_MAX_BUDGET_USD = True
 
 KIND_OK = "ok"
 KIND_BUDGET = "budget-exhausted"
-FAILURE_KINDS = ("spawn-failed", "timeout", "killed", "nonzero-exit",
-                 "cli-error", "unparseable-output", "no-structured-output", KIND_BUDGET)
-
 _FENCE = re.compile(r"```(?:json)?\s*(.*?)```", re.S)
 
 
@@ -521,43 +518,3 @@ def wait_first(active: Dict[str, Proc]) -> Tuple[str, Proc]:
                 return key, _finish(proc, proc.popen.returncode, "timeout",
                                     "타임아웃 %.0fs 초과 후 강제 종료" % proc.elapsed_s)
         time.sleep(POLL_S)
-
-
-def parallel(specs: Sequence[Dict[str, Any]], ceiling: int = 4) -> List[Proc]:
-    """specs 각각을 agent(**spec) 로 띄우고 전부 수확한다. 실패도 결과 목록에 남는다.
-
-    key 는 `active` dict 의 유일 키이자 로그 파일 이름이다. 중복을 허용하면 먼저 뜬 자식이
-    dict 에서 밀려나 **영원히 wait 되지 않고**(고아) 로그가 서로 덮어써진다. 스폰 **전에** 막는다.
-    """
-    queue: List[Dict[str, Any]] = []
-    seen: Dict[str, int] = {}
-    for index, raw in enumerate(specs):
-        spec = dict(raw)
-        spec.setdefault("key", spec.get("tid") or "job-%d" % index)
-        key = str(spec["key"])
-        if key in seen:
-            raise ValueError("spawn.parallel 에 중복 key 가 있다: %r (spec #%d 와 #%d)"
-                             % (key, seen[key], index))
-        seen[key] = index
-        queue.append(spec)
-    active: Dict[str, Proc] = {}
-    done: List[Proc] = []
-    while queue or active:
-        while queue and len(active) < max(1, int(ceiling)):
-            spec = queue.pop(0)
-            proc = agent(**spec)
-            if proc.done:  # 스폰 실패는 즉시 실패 레코드로 확정된다
-                done.append(proc)
-                continue
-            active[proc.key] = proc
-        if not active:
-            continue
-        key, proc = wait_first(active)
-        del active[key]
-        done.append(proc)
-    return done
-
-
-def log_records(procs: Sequence[Proc], path: str) -> None:
-    for proc in procs:
-        io.append_event(path, {"type": "spawn", "at": io.now_iso(), **proc.record()})

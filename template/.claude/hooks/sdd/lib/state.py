@@ -21,7 +21,6 @@ LEGAL_TRANSITIONS: Dict[str, Tuple[str, ...]] = {
     "abandoned": (),
 }
 ANY_TO = ("abandoned",)
-PHASES = tuple(LEGAL_TRANSITIONS.keys())
 
 DONE_STATES = ("done", "done-unverified", "skipped", "adopted")
 TERMINAL_STATES = DONE_STATES + ("failed",)
@@ -38,22 +37,19 @@ class IllegalTransition(StateError):
     pass
 
 
-def new_state(feature: str, slug: str = "", title: str = "",
-              autonomy: str = "assist") -> Dict[str, Any]:
+def new_state(feature: str, slug: str = "", title: str = "") -> Dict[str, Any]:
     now = io.now_iso()
     return {"schema": SCHEMA, "feature": feature, "slug": slug or feature, "title": title,
             "created_at": now, "updated_at": now, "updated_by": "runner:init",
-            "phase": "plan", "phase_history": [], "autonomy": autonomy,
+            "phase": "plan", "phase_history": [],
             "plan_path": "", "plan_sha256": "",
-            "review": {"backend": "auto", "cycle": 0, "split_regression": False,
-                       "split_reason": None, "parts": {}},
+            "review": {"backend": "auto", "parts": {}},
             "integration_branch": "", "base_sha": "", "integration_sha": "",
-            "adopted_branch": None, "tasks": [], "acs": [],
+            "tasks": [], "acs": [],
             "verify": {"last_run": None},
-            "counters": {"runs": 0, "tasks_done": 0, "tasks_failed": 0, "tasks_skipped": 0,
+            "counters": {"tasks_done": 0, "tasks_failed": 0, "tasks_skipped": 0,
                          "retries": 0, "merges": 0, "conflicts": 0, "l3_escalations": 0,
-                         "denied_writes": 0, "denied_bash": 0},
-            "residue": [], "pr": None}
+                         "denied_writes": 0, "denied_bash": 0}}
 
 
 # ── load / save ────────────────────────────────────────────────────────────

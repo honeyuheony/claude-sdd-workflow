@@ -223,15 +223,6 @@ class TestSpawnDriver(SddTestCase):
         super().setUp()
         self.root = self.project(git_init=False)
 
-    def test_duplicate_keys_are_refused_before_anything_is_spawned(self):
-        """중복 key 는 `active` dict 에서 먼저 뜬 자식을 밀어낸다 — 그 자식은 영원히
-        wait 되지 않고 로그도 서로 덮어쓴다. 스폰 **전에** 끊는다."""
-        spec = {"type": "critic", "cwd": self.root, "prompt": "x", "key": "dup",
-                "cli": "/nonexistent/claude", "project_root": self.root, "run_id": "r1"}
-        with self.assertRaises(ValueError) as caught:
-            spawn.parallel([dict(spec), dict(spec)], 2)
-        self.assertIn("dup", str(caught.exception))
-
     def test_timeout_clears_the_pidfile(self):
         """타임아웃은 `reap` 을 타지 않는다 — 여기서 지우지 않으면 pid 파일이 남아
         다음 `--abort` 가 **재사용된 pid** 를 우리 자식으로 오인한다."""

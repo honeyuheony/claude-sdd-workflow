@@ -16,7 +16,7 @@ from lib import plan, project  # noqa: E402
 
 HOOKS_DIR = conftest.HOOKS_DIR
 EVENTS_DIR = os.path.join(HOOKS_DIR, "events")
-sys.path.insert(0, EVENTS_DIR)   # 훅 모듈의 상수를 직접 검사하기 위해 (예: NO_PROMPT_MODES)
+sys.path.insert(0, EVENTS_DIR)   # 훅 모듈을 직접 import 해 소스를 검사하기 위해 (test_gate_never_spawns_a_process)
 DISPATCHER = os.path.join(HOOKS_DIR, "sdd-hook.sh")
 # 게이팅 훅의 "통과" 는 침묵이 아니다 — 디스패처가 빈 stdout 을 하드 deny 로 접는다.
 PASS_SENTINEL = '{"sddHookDecision":"pass"}'

@@ -1,4 +1,4 @@
-"""검증 3레이어 + 5섹션 verdict 렌더 + 최종 실패 귀속.
+"""검증 2레이어 + 5섹션 verdict 렌더.
 
 레이어 1 (결정적 배치) — 독립 read-only 체크를 **한 페이즈에 병렬**로 돌린다.
   `&&` 로 잇지 않는다(단축 평가는 뒤 항목의 실패를 통째로 가린다). `&` 로 인터리브하지도
@@ -7,12 +7,9 @@
   퍼센트가 `min` 미달이면 **must-pass AC 실패**로 집계에 들어간다(파싱 실패는 INCONCLUSIVE).
 레이어 2 (AC 러너) — AC 의 `verify:` 를 돌려 `expect_exit` 와 비교한다. 어서션 0건 /
   매칭 파일 0건이면 **PASS 가 아니라 INCONCLUSIVE** 다 (A11: 0 == 0 은 공허한 비교).
-레이어 3 (저지 팬아웃) — L0 자식 `claude -p` 를 차원별로 띄운다. **컨텍스트 격리**:
-  저지는 diff 파일 경로 + 루브릭 + AC 만 본다. 작성자 서술을 받는 인자가 이 모듈에
-  아예 존재하지 않는다(지시가 아니라 능력 제거로 강제한다, A10/A12).
 
 집계는 `lib/aggregate.py` 의 순수 함수가 한다. 여기서 산술을 하지 않는다.
-`--fresh` 는 스냅샷 **소비**를 전면 금지한다. 기록은 계속한다 (A2).
+최종 독립 패스와 실패 귀속(D-32)은 `lib/schedule.py` 의 `Scheduler.final_verify` 가 한다.
 """
 
 from __future__ import annotations
@@ -24,7 +21,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from lib import aggregate, budget, gitq, io, leases, project
+from lib import aggregate, io, leases, project
 
 DEFAULT_TIMEOUT_S = 1800.0
 TAIL_BYTES = 2000
@@ -47,8 +44,6 @@ VACUOUS_PATTERNS: Tuple[str, ...] = (
 _RUNNER_HINTS = ("pytest", "unittest", "ruff", "mypy", "jest", "vitest",
                  "go test", "cargo test", "npm test", "tox")
 
-_TID_RE = re.compile(r"\bT[0-9]{2,4}\b")
-
 # 커버리지 게이트. pytest-cov 의 `TOTAL ... NN%` 줄이 기본형이고 `config.verify.coverage.regex`
 # 로 덮을 수 있다. 첫 캡처 그룹이 퍼센트 숫자여야 한다.
 DEFAULT_COVERAGE_REGEX = r"^TOTAL\s+.*?(\d+(?:\.\d+)?)%"
@@ -70,20 +65,20 @@ def report_path(root: str, feature: str, run_id: str) -> str:
 
 
 def _cmd_key(cmd: str) -> str:
-    """로그 파일 이름. 스냅샷 캐시를 걷어냈으므로 여기서만 쓰인다."""
+    """로그 파일 이름."""
     import hashlib
     safe = re.sub(r"[^A-Za-z0-9._-]+", "-", str(cmd))[:48].strip("-")
     return "%s-%s" % (safe or "cmd", hashlib.sha256(str(cmd).encode()).hexdigest()[:8])
 
 
-# ── 레이어 0: 명령 1개 (스냅샷 소비/기록의 유일한 지점) ──────────────────────
+# ── 레이어 0: 명령 1개 ──────────────────────────────────────────────────────
 def run(cmd: str, *, root: str, feature: str = "", test_lease: bool = False,
         fresh: bool = False, timeout_s: float = DEFAULT_TIMEOUT_S,
         run_id: Optional[str] = None, config: Optional[dict] = None,
         log_dir: Optional[str] = None, expect_exit: int = 0,
-        tree: Optional[str] = None, name: Optional[str] = None,
+        name: Optional[str] = None,
         env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
-    """명령 1개를 돌린다. 스냅샷이 신선하면 재사용하고 **인용을 반드시 붙인다**."""
+    """명령 1개를 돌린다."""
     where = os.path.abspath(root)
     cfg = config if config is not None else project.load_config(where)
     degradations: List[str] = []
@@ -99,9 +94,6 @@ def run(cmd: str, *, root: str, feature: str = "", test_lease: bool = False,
 
     started = time.time()
     child_env = dict(os.environ if env is None else env)
-    if fresh:
-        # A2 의 전이 절: 자식(하위 도구)도 스냅샷을 소비하면 안 된다.
-        child_env["SDD_FRESH"] = "1"
     output, code, ran = "", EXIT_SPAWN_FAILED, False
     try:
         if test_lease:
@@ -422,9 +414,8 @@ def render_verdict(verdict: Dict[str, Any], *, claim: str, evidence: Sequence[Di
     lines = ["## Claim", claim.strip() or "(주장 없음)",
              "판정: %s" % aggregate.summarize(verdict), "", "## Evidence"]
     for entry in evidence:
-        lines += ["- `%s` → exit %s  (로그: `%s`%s)"
-                  % (entry["cmd"], entry["exit"], entry["path"],
-                     ""),
+        lines += ["- `%s` → exit %s  (로그: `%s`)"
+                  % (entry["cmd"], entry["exit"], entry["path"]),
                   "```", str(entry["tail"]).rstrip(), "```"]
     lines += ["", "## Baseline-attribution"]
     for name, label in (("resolved", "Resolved"), ("persisting", "Persisting"),
@@ -445,48 +436,12 @@ def render_verdict(verdict: Dict[str, Any], *, claim: str, evidence: Sequence[Di
     return "\n".join(lines) + "\n"
 
 
-# ── D-32: 최종 검증 실패의 귀속 ─────────────────────────────────────────────
-def attribute_failure(root: str, base_sha: str, cmd: str, *,
-                      tasks: Sequence[str] = (), timeout_s: float = 3600.0) -> Dict[str, Any]:
-    """`base..HEAD` 를 bisect 해 실패를 태스크에 귀속한다. 무결정이면 후보 전부를 남긴다."""
-    where = os.path.abspath(root)
-    candidates = [str(t) for t in tasks]
-    if not base_sha:
-        return {"ok": False, "sha": None, "tid": None, "candidates": candidates,
-                "reason": "base_sha 가 없어 bisect 범위를 만들 수 없다"}
-    outcome = gitq.bisect_run(where, base_sha, "HEAD", ["sh", "-c", cmd], timeout_s=timeout_s)
-    sha = outcome.get("sha")
-    if not outcome.get("ok") or not sha:
-        return {"ok": False, "sha": None, "tid": None, "candidates": candidates,
-                "reason": outcome.get("reason") or "bisect 가 커밋을 특정하지 못했다",
-                "exit_kind": "final-verify-unattributed"}
-    subject = gitq.log_line(where, sha)
-    found = [t for t in candidates if t in subject] or _TID_RE.findall(subject)
-    return {"ok": True, "sha": sha, "tid": found[0] if found else None,
-            "candidates": candidates, "subject": subject,
-            "reason": None if found else "커밋은 특정했으나 TID 를 읽을 수 없다: %s" % subject}
-
-
-def final_pass(cmd: str, *, root: str, feature: str = "", base_sha: str = "",
-               tasks: Sequence[str] = (), run_id: Optional[str] = None,
-               config: Optional[dict] = None,
-               timeout_s: float = DEFAULT_TIMEOUT_S) -> Dict[str, Any]:
-    """최종 독립 패스. **언제나 fresh** — 자기가 만든 증거로 자기를 통과시킬 수 없다 (A2)."""
-    result = run(cmd, root=root, feature=feature, fresh=True, run_id=run_id, config=config,
-                 timeout_s=timeout_s, name="final")
-    result["attribution"] = None
-    if not result["ok"]:
-        result["attribution"] = attribute_failure(root, base_sha, cmd, tasks=tasks)
-    return result
-
-
 def runner_for(root: str, *, run_id: Optional[str] = None,
                config: Optional[dict] = None) -> Callable[..., Dict[str, Any]]:
     """`lib/schedule.py` 의 `VERIFY_RUNNER` 주입 슬롯에 맞는 어댑터.
 
     스케줄러는 `(cmd, cwd=, test_lease=, feature=, fresh=, timeout_s=)` 로 부르고
-    `exit`/`tail` 키를 기대한다. `cwd`(워크트리 슬롯)가 곧 **검증 대상 트리**이므로
-    스냅샷 키와 레코드도 그 트리 기준으로 잡는다.
+    `exit`/`tail` 키를 기대한다. `cwd`(워크트리 슬롯)가 곧 **검증 대상 트리**다.
     """
     project_root = os.path.abspath(root)
     cfg = config if config is not None else project.load_config(project_root)

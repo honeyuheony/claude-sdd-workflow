@@ -12,8 +12,6 @@ import subprocess
 from dataclasses import dataclass
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple, Union
 
-from lib import io
-
 DEFAULT_TIMEOUT_S = 300.0
 
 # 관측 집합이 열거 불가일 때 끼워 넣는 센티널. 절대경로라 어떤 glob 에도 매치하지 않으므로
@@ -99,11 +97,6 @@ def head(root: str, ref: str = "HEAD") -> str:
 
 def rev_parse(root: str, ref: str) -> Optional[str]:
     res = run(["rev-parse", "--verify", "--quiet", ref], root)
-    return res.stdout.strip() or None
-
-
-def toplevel(root: str) -> Optional[str]:
-    res = run(["rev-parse", "--show-toplevel"], root)
     return res.stdout.strip() or None
 
 
@@ -340,10 +333,6 @@ def bisect_run(root: str, good: str, bad: str, cmd: Union[str, Sequence[str]],
         run(["bisect", "reset"], root)
 
 
-def log_line(root: str, sha: str) -> str:
-    return run(["log", "-1", "--pretty=%h %s", sha], root).stdout.strip()
-
-
 def commit_all(root: str, message: str) -> GitResult:
     """슬롯에서 태스크 결과를 커밋한다 (러너 전용 — 모델은 이 경로를 쓰지 않는다)."""
     add = run(["add", "-A"], root)
@@ -351,6 +340,3 @@ def commit_all(root: str, message: str) -> GitResult:
         return add
     return run(["commit", "--no-verify", "-m", message], root)
 
-
-def log(message: str, root: Optional[str] = None) -> None:
-    io.log("[gitq] " + message, root)

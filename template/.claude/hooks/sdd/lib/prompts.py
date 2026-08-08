@@ -12,10 +12,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from types import SimpleNamespace
-from typing import Any, Dict, List, Optional, Sequence
-
-ANCHORS = ("1.00", "0.75", "0.50", "0.25", "0.00")
+from typing import Any, Dict, Optional, Sequence
 
 _ABS_PATH = re.compile(r"(?<![\w./:-])(/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._+-]+)+)")
 _WIN_PATH = re.compile(r"\b[A-Za-z]:\\")
@@ -56,40 +53,12 @@ def enforce(text: str, *, project_root: Optional[str] = None) -> str:
     return text
 
 
-def relativize(path: str, project_root: Optional[str] = None) -> str:
-    """절대경로를 PROJECT 상대로 낮춘다. 밖을 가리키면 raise."""
-    if not path:
-        return ""
-    if not os.path.isabs(path):
-        return path.replace("\\", "/")
-    if not project_root:
-        raise PromptContractError("절대경로를 상대로 낮출 기준(project_root)이 없다: %s" % path)
-    real, base = os.path.realpath(path), os.path.realpath(project_root)
-    if real != base and not real.startswith(base + os.sep):
-        raise PromptContractError("PROJECT 밖 경로는 프롬프트에 넣을 수 없다")
-    return os.path.relpath(real, base).replace("\\", "/")
-
-
 def _bullets(items: Sequence[Any], empty: str = "(없음)") -> str:
     rows = [str(i) for i in items if str(i).strip()]
     return "\n".join("- %s" % r for r in rows) if rows else "- " + empty
 
 
 # ── 스키마 ──────────────────────────────────────────────────────────────────
-_FINDING = {
-    "type": "object",
-    "additionalProperties": False,
-    "required": ["summary", "severity", "confidence", "class"],
-    "properties": {
-        "summary": {"type": "string", "minLength": 1},
-        "severity": {"type": "string", "enum": ["critical", "major", "minor"]},
-        "confidence": {"type": "number", "minimum": 0, "maximum": 1},
-        "class": {"type": "string", "enum": ["blocking", "optional"]},
-        "file": {"type": ["string", "null"]},
-        "line": {"type": ["integer", "null"]},
-    },
-}
-
 TASK_RESULT: Dict[str, Any] = {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "TASK_RESULT",
@@ -141,9 +110,6 @@ BLOCKERS: Dict[str, Any] = {
     "type": "array",
     "items": TASK_RESULT["properties"]["blockers"]["items"],
 }
-
-
-SCHEMAS = SimpleNamespace(TASK_RESULT=TASK_RESULT, BLOCKERS=BLOCKERS)
 
 
 def task_result_schema(tdd: bool = False) -> Dict[str, Any]:
@@ -232,8 +198,3 @@ def task(t: Dict[str, Any], lease: Any = None, st: Optional[Dict[str, Any]] = No
         body += ("\n`tdd: true` 태스크이므로 `red_evidence` 가 **required** 다."
                  " GREEN 이전에 캡처한 실패 출력의 verbatim 조각이 없으면 결과는 거부된다.\n")
     return enforce(body, project_root=project_root)
-
-
-def as_flag(schema: Any) -> str:
-    """`--json-schema` 인자로 넘길 직렬화 형태."""
-    return json.dumps(schema, ensure_ascii=False, separators=(",", ":"))

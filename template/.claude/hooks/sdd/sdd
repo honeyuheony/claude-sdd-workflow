@@ -66,7 +66,6 @@ COMMANDS = {
     # typed residue 는 소비 경로가 없어 **쓰기 전용**이었다 — 원인이 해소된 뒤에도 미소비로
     # 남아 SessionStart 브리핑이 매 세션 같은 경고를 반복했다. 처분을 여기서 닫는다.
     "residue": ("residue", False),
-    "telemetry": ("telemetry", False),
 }
 
 

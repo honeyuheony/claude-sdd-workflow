@@ -685,7 +685,3 @@ def redirects(seg: str) -> List[Tuple[str, str]]:
         i = j
     return out
 
-
-def is_write_redirect(seg: str) -> bool:
-    """세그먼트가 파일을 쓰는 리다이렉션을 포함하는가 (D-25)."""
-    return bool(redirects(seg))

@@ -11,13 +11,12 @@ import inspect
 import json
 import os
 import shutil
-import subprocess
 import sys
 import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from conftest import SddTestCase, git, make_project  # noqa: E402
+from conftest import SddTestCase, make_project  # noqa: E402
 
 from lib import aggregate, project, runner, state, verify  # noqa: E402
 
@@ -594,44 +593,6 @@ class TestVerdictRender(unittest.TestCase):
     def test_empty_gaps_is_rendered_as_a_strong_assertion(self):
         text = verify.render_verdict(self.verdict(), claim="c", evidence=self.evidence())
         self.assertIn("빈 Gaps 는 그 자체로 강한 주장", text)
-
-
-@unittest.skipUnless(HAS_GIT, "git 없음")
-class TestFinalPassAttribution(SddTestCase):
-    """D-32: 최종 패스 실패는 반드시 누군가에게 귀속된다."""
-
-    def build(self):
-        root = make_project(self.tmpdir, "proj")
-        base = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root,
-                              capture_output=True, text=True).stdout.strip()
-        for name, message in (("a.txt", "T001: safe change"), ("bad.txt", "T042: break it"),
-                              ("c.txt", "T003: later change")):
-            with open(os.path.join(root, name), "w", encoding="utf-8") as handle:
-                handle.write("x\n")
-            git(root, "add", "-A")
-            git(root, "commit", "-qm", message)
-        return root, base
-
-    def test_bisect_attributes_the_breaking_task(self):
-        root, base = self.build()
-        out = verify.attribute_failure(root, base, "test ! -f bad.txt",
-                                       tasks=["T001", "T042", "T003"])
-        self.assertTrue(out["ok"], out)
-        self.assertEqual(out["tid"], "T042")
-
-    def test_unattributed_failure_lists_candidates(self):
-        root, base = self.build()
-        out = verify.attribute_failure(root, "", "test ! -f bad.txt", tasks=["T001", "T042"])
-        self.assertFalse(out["ok"])
-        self.assertEqual(out["candidates"], ["T001", "T042"])
-
-    def test_final_pass_is_always_fresh_and_attributes_on_failure(self):
-        root, base = self.build()
-        cmd = "test ! -f bad.txt"
-        out = verify.final_pass(cmd, root=root, base_sha=base, tasks=["T042"])
-        self.assertFalse(out["ok"])
-        self.assertIsNotNone(out["attribution"])
-        self.assertEqual(out["attribution"]["tid"], "T042")
 
 
 if __name__ == "__main__":

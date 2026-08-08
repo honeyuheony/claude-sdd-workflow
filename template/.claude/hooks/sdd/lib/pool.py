@@ -81,10 +81,6 @@ def _save(root: str, entry: Dict[str, Any]) -> Dict[str, Any]:
     return entry
 
 
-def size(root: str) -> int:
-    return len(_read_registry(root))
-
-
 def slot_of(root: str, tid: str) -> Optional[str]:
     for entry in _read_registry(root):
         if entry.get("tid") == tid:

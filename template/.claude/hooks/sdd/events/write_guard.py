@@ -27,7 +27,6 @@ HARNESS_GLOBS = (".claude/**", ".mcp.json", ".mcp/**", ".sdd/**")
 #: (`rsync -a evil/ .claude/`, `tar -C .claude`)는 따로 잡아야 한다.
 HARNESS_AREA_DIRS = (".claude", ".sdd", ".mcp")
 RECORD_GLOBS = ("specs/*/review/**", "specs/*/verify/**", "specs/*/state-snapshot.json")
-FORBIDDEN_GLOBS = HARNESS_GLOBS + RECORD_GLOBS
 
 # 무장 중 `SDD_LEASE` 없는(=메인 세션) 쓰기가 허용되는 유일한 집합 (§6.2 6단계)
 MAIN_SESSION_GLOBS = ("specs/*/plan.md", "specs/*/session-log.md", "specs/_memory/**")

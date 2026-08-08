@@ -16,7 +16,6 @@
   },
   "concurrency": {
     "max": 4,
-    "l0_max": 5,
     "rate_headroom": 8
   },
   "budget": {
@@ -59,8 +58,6 @@
     "teardown_cmd": "docker compose -p sdd_${feature} down -v --remove-orphans"
   },
   "verify": {
-    "ttl_s": 3600,
-    "scope_markers": ["--staged", "-k ", "--lf", "--ff", "::"],
     "default_for": {
       "tests/**": "uv run pytest ${path} -q",
       "src/**": "uv run pytest -q"
@@ -79,10 +76,7 @@
     "final": "uv run pytest -q"
   },
   "review": {
-    "backend": "auto",
-    "cycles": 3,
-    "judges": 3,
-    "lenses": 5
+    "backend": "auto"
   },
   "agents": {
     "implementer_model": null,
@@ -91,12 +85,5 @@
   "defaults": {
     "tdd": true,
     "budget": { "tool_calls": 120, "edits_per_file": 6 }
-  },
-  "residue": {
-    "inject_k": 5
-  },
-  "telemetry": {
-    "enabled": true,
-    "dir": ".sdd/telemetry"
   }
 }

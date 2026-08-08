@@ -52,9 +52,52 @@ class TestAggregatePrecedence(unittest.TestCase):
         self.assertIsNone(out["score"])
 
     def test_no_judges_at_all_is_inconclusive(self):
+        """레이어가 **있는데** 0건이면 판정 없음이다. 저지가 죽었다는 뜻이므로 PASS 가 아니다."""
         out = aggregate.compute_verdict([], [ac("AC-01")], {})
         self.assertEqual(out["verdict"], aggregate.INCONCLUSIVE)
         self.assertEqual(out["step"], "null-judge")
+        self.assertEqual(out["judge_layer"], "present")
+
+
+class TestAbsentJudgeLayer(unittest.TestCase):
+    """저지 레이어의 **구조적 부재**는 '판정 없음' 과 다르다.
+
+    실측 회귀: `a52bfee` 가 저지 팬아웃을 걷어냈는데 `runner.cmd_verify` 의 호출부가 남아
+    없는 `verify.judge_panel` 을 불렀다(정상 경로에서 AttributeError). 호출부만 지우면
+    이번에는 전순서 1번이 저지 0건을 INCONCLUSIVE 로 접고, INCONCLUSIVE 는 PASS 가 아니라
+    `/sdd:close` 가 언제나 거부한다 — **하네스가 어떤 feature 도 끝낼 수 없게 된다.**
+    그래서 부재를 명시하고(`judges_expected: False`) AC 와 배치로만 판정한다.
+    """
+
+    def test_absent_layer_passes_on_clean_acs(self):
+        out = aggregate.compute_verdict([], [ac("AC-01")], {"judges_expected": False})
+        self.assertEqual(out["verdict"], aggregate.PASS)
+        self.assertEqual(out["step"], "ac-only")
+        self.assertEqual(out["judge_layer"], "absent")
+        self.assertIn("저지 패널 없이", out["reason"])
+
+    def test_absent_layer_keeps_the_must_pass_firewall(self):
+        """저지가 없다고 AC 방화벽까지 사라지면 안 된다."""
+        out = aggregate.compute_verdict(
+            [], [ac("AC-01", status=aggregate.AC_FAIL)], {"judges_expected": False})
+        self.assertEqual(out["verdict"], aggregate.FAIL)
+        self.assertEqual(out["step"], "must-pass-fail")
+
+    def test_absent_layer_keeps_the_vacuity_guard(self):
+        """AC 0건은 여전히 공허하다 — 저지 부재가 그것을 통과로 만들지 않는다."""
+        out = aggregate.compute_verdict([], [], {"judges_expected": False})
+        self.assertEqual(out["verdict"], aggregate.INCONCLUSIVE)
+        self.assertEqual(out["step"], "must-pass-inconclusive")
+
+    def test_absent_layer_keeps_unresolved_inconclusive(self):
+        out = aggregate.compute_verdict(
+            [], [ac("AC-01", status=aggregate.AC_UNVERIFIED)], {"judges_expected": False})
+        self.assertEqual(out["verdict"], aggregate.INCONCLUSIVE)
+
+    def test_close_gate_still_refuses_inconclusive(self):
+        allowed, _ = aggregate.gate_allows_close(
+            aggregate.compute_verdict([], [], {"judges_expected": False}))
+        self.assertFalse(allowed)
 
     def test_missing_required_dimension_is_inconclusive(self):
         out = aggregate.compute_verdict([judge_result("d1", 1.0)], [ac("AC-01")],

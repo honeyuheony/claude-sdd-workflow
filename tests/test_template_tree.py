@@ -330,6 +330,86 @@ class DocumentedNumbers(unittest.TestCase):
         self.assert_documented(readme, r"\*\*([\d,]+)줄\*\* \(Quickstart 0 \+ docs 0", n_cmd)
 
 
+class NoDanglingCalls(unittest.TestCase):
+    """`mod.attr(...)` 의 대상이 실재하는가 — 모듈 간 호출만 AST 로 검사한다.
+
+    실측 회귀: `a52bfee` 가 저지 팬아웃을 걷어내면서 `runner.cmd_verify` 의 호출부를
+    남겼다. `verify.judge_panel` 은 존재하지 않았고 **정상 경로에서 AttributeError** 였다
+    (`claude` 있음 + 예산 남음 + diff 있음). 문서 드리프트는 사람이 읽다 잡지만
+    이것은 그 코드가 **실행될 때까지** 아무도 모른다. 그래서 기계로 잠근다.
+
+    한계: 모듈명과 같은 이름의 지역변수(`state`/`budget`/`pool` 등)는 오탐이므로
+    함수 파라미터·지역 대입으로 가려진 이름은 제외한다. import 하지 않고 파싱만 한다.
+    """
+
+    LIB = TPL / ".claude/hooks/sdd/lib"
+    EVENTS = TPL / ".claude/hooks/sdd/events"
+
+    @staticmethod
+    def _toplevel_names(path: Path) -> set:
+        import ast
+        out = set()
+        for node in ast.parse(path.read_text(encoding="utf-8"), str(path)).body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                out.add(node.name)
+            elif isinstance(node, ast.Assign):
+                out |= {t.id for t in node.targets if isinstance(t, ast.Name)}
+            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                out.add(node.target.id)
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                out |= {a.asname or a.name.split(".")[0] for a in node.names}
+        return out
+
+    @staticmethod
+    def _shadowed(tree) -> set:
+        """지역 대입·파라미터로 가려진 이름 (모듈명 오탐 제거용)."""
+        import ast
+        names = set()
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                args = node.args
+                for group in (args.posonlyargs, args.args, args.kwonlyargs):
+                    names |= {a.arg for a in group}
+                for extra in (args.vararg, args.kwarg):
+                    if extra:
+                        names.add(extra.arg)
+            elif isinstance(node, ast.Assign):
+                names |= {t.id for t in node.targets if isinstance(t, ast.Name)}
+            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                names.add(node.target.id)      # `state: Dict[str, int] = {}` 도 그림자다
+            elif isinstance(node, ast.NamedExpr) and isinstance(node.target, ast.Name):
+                names.add(node.target.id)
+            elif isinstance(node, (ast.For, ast.comprehension)):
+                target = getattr(node, "target", None)
+                if isinstance(target, ast.Name):
+                    names.add(target.id)
+            elif isinstance(node, ast.withitem) and isinstance(node.optional_vars, ast.Name):
+                names.add(node.optional_vars.id)
+        return names
+
+    def test_cross_module_attributes_exist(self):
+        import ast
+        if not self.LIB.is_dir():
+            self.skipTest("lib 트리가 없다")
+        modules = {p.stem: self._toplevel_names(p)
+                   for p in sorted(self.LIB.glob("*.py")) if p.stem != "__init__"}
+        dangling = []
+        for path in sorted(list(self.LIB.glob("*.py")) + list(self.EVENTS.glob("*.py"))):
+            tree = ast.parse(path.read_text(encoding="utf-8"), str(path))
+            shadowed = self._shadowed(tree)
+            for node in ast.walk(tree):
+                if not (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)):
+                    continue
+                mod = node.value.id
+                if mod == path.stem or mod in shadowed or mod not in modules:
+                    continue
+                if node.attr not in modules[mod]:
+                    dangling.append("%s:%d  %s.%s" % (path.name, node.lineno, mod, node.attr))
+        self.assertFalse(dangling,
+                         "존재하지 않는 대상을 부른다 (실행되면 AttributeError):\n  "
+                         + "\n  ".join(sorted(set(dangling))))
+
+
 class UserLevelInstall(unittest.TestCase):
     """설치는 `~/.claude/` 유저 레벨, 레포 준비는 `sdd init` — 둘의 계약을 고정한다.
 

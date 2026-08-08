@@ -141,14 +141,18 @@ PR 본문에 스킵 목록 강제 게재. **진행은 되되 은폐는 불가.**
   **must-pass AC** 로 집계에 들어간다. 미달 → FAIL, **파싱 실패·타임아웃 → INCONCLUSIVE**(0% 로 접지 않는다).
   **기본은 `enabled: false`** — 커버리지 도구가 없는 프로젝트에서 조용히 실패하는 것 자체가 침묵 강등이다.
 - **코드 리뷰는 네이티브 `/code-review`** 다(Phase 완료 시). 자체 SAST 룰셋을 만들지 않는다.
-  저지 패널을 대체하지 않는다 — 저지는 집계에 들어가는 점수, 리뷰는 사람이 읽는 지적이다.
+  저지 패널은 이 하네스에 없다(아래 레이어 3). 리뷰는 사람이 읽는 지적이다.
   리뷰 지적을 반영할 때는 Pre-Edit Checklist 5문항을 다시 적용한다(`sdd:engineering-discipline`).
 - **레이어 2 (AC 러너)** — `verify:` 실행 → `expect_exit` 비교. **assertion 0건 또는 매칭 파일 0건이면
   `INCONCLUSIVE`, 절대 PASS 아님.**
-- **레이어 3 (저지 패널)** — 3인 루브릭 앵커(0.25/0.50/0.75/1.00), **컨텍스트 격리**(구현자 서술 미전달,
-  파일 경로 + 루브릭만), 순수 python 집계.
+- **레이어 3 (저지 패널)** — **없다.** `a52bfee` 가 걷어냈고 호출부만 남아 정상 경로에서
+  `AttributeError` 였다. 지금은 집계에 레이어의 **구조적 부재**를 알리고(`judges_expected: False`)
+  AC 와 배치로만 판정한다. 그 사실은 `verdict.judge_layer: "absent"`, `step: "ac-only"`,
+  그리고 항상 붙는 `judge-layer-absent` 강등으로 PR 본문까지 간다. **조용히 PASS 로 만들지 않는다.**
 - **집계 전순서** — `null judge → INCONCLUSIVE` → `zero score → FAIL` → `must-pass AC 실패 → FAIL` →
   `critical finding → FAIL` → `must-pass INCONCLUSIVE` → 나머지 **조화평균** vs 임계. 5번째 메타 저지 없음, LLM 산술 없음.
+  저지 레이어가 부재하면(현재 배선) 1·2·4·6 은 건너뛰고 **3·5 만 남는다** — must-pass AC 방화벽과
+  공허성 가드는 그대로다. 저지가 없다고 AC 검사까지 느슨해지지 않는다.
 - **최종 패스는 항상 `SDD_FRESH=1`.** 자기가 만든 증거로 자기를 통과시킬 수 없다.
 - 출력은 5섹션 verdict(Claim / Evidence / Baseline-attribution / Gaps / Residual-risk). Evidence 는 verbatim(bounded).
 - `INCONCLUSIVE` 는 PASS 와 등가가 아니다. PASS 아니면 `/sdd:close` 거부.

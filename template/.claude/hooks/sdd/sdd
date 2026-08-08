@@ -37,7 +37,7 @@ sys.pycache_prefix = os.environ["PYTHONPYCACHEPREFIX"]
 # `--skip`/`--adopt` 는 값(TID)을 받을 수도, 단독 플래그일 수도 있어 여기 없다.
 BOOL_FLAGS = frozenset((
     "detach", "fresh", "why", "line", "json", "update", "repair", "abort", "resume",
-    "off", "from-plan", "no-write", "no-judges", "show", "quiet", "include-partial", "help",
+    "off", "from-plan", "no-write", "show", "quiet", "include-partial", "help",
     # `--force` 는 pre-flight 중단 사유를 강등으로 낮춘다(끄지 않는다). 순수 불리언이라
     # 여기 없으면 `sdd build --force --feature X` 가 "force=--feature" 로 파싱된다.
     "force",
@@ -46,8 +46,9 @@ BOOL_FLAGS = frozenset((
     "drafts",
 ))
 # 서브커맨드 → (핸들러 이름, detach 가능 여부)
-# `research`/`critique` 는 읽기전용 L0 팬아웃(FO-1/FO-2)이다. `Task` 도구에는
-# `--json-schema` 인자가 없어서 반환 계약을 기계로 강제할 방법이 러너뿐이다.
+# **여기 없는 이름은 존재하지 않는 명령이다.** 커맨드 마크다운이 없는 이름을 부르면
+# exit 2 로 끊긴다 — 조용히 무시되지 않는다. L0 팬아웃(research/critique)과 goal 루프는
+# `a52bfee` 에서 걷어냈고, 그 자리는 메인 세션이 네이티브 서브에이전트로 대신한다.
 COMMANDS = {
     "init": ("init", False), "plan-compile": ("plan_compile", False),
     # `review` 는 verdict 를 만들지 않는다 — plan-record 훅이 소비할 1회용 티켓만 발급한다.

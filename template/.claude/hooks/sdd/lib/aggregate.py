@@ -175,8 +175,21 @@ def compute_verdict(judges: Any, acs: Any, opts: Optional[dict] = None) -> Dict[
         result["binding"] = is_binding(result)
         return result
 
+    # ── 저지 레이어의 부재는 두 가지다. 섞으면 하네스가 영원히 close 할 수 없다. ──
+    #
+    #   (a) 레이어가 **존재하는데** 판정이 0건이다 → 저지가 죽었거나 스키마가 깨졌다.
+    #       그것은 판정 없음이고 INCONCLUSIVE 다. 아래 1번이 그 경우다.
+    #   (b) 레이어가 **구조적으로 없다**(`judges_expected: False`) → 이 하네스에는 저지
+    #       팬아웃이 없다. 그때는 저지 유래 단계(1·2·4·6)를 건너뛰고 AC 와 배치로만 판정한다.
+    #
+    # (b) 를 (a) 로 취급하면 전순서 1번에서 무조건 INCONCLUSIVE 가 되고, INCONCLUSIVE 는
+    # PASS 가 아니므로 `/sdd:close` 가 언제나 거부한다 — 실측으로 확인한 상태다.
+    # 대신 **저지가 없었다는 사실을 판정에 박아** PR 본문이 그것을 싣게 한다.
+    expected = options.get("judges_expected", True)
+    result["judge_layer"] = "present" if expected else "absent"
+
     # 1. null judge → INCONCLUSIVE. 3/4 는 약한 판정이 아니라 판정 없음이다.
-    if not norm_judges:
+    if expected and not norm_judges:
         return decide(INCONCLUSIVE, "null-judge", "저지 판정이 0건이다 — 판정 없음")
     nulls = [j for j in norm_judges if j["score"] is None]
     if nulls:
@@ -214,7 +227,15 @@ def compute_verdict(judges: Any, acs: Any, opts: Optional[dict] = None) -> Dict[
                       "must-pass AC 가 무결론이다: %s"
                       % ", ".join(result["must_pass_unresolved"]))
 
-    # 6. 조화평균 vs 임계
+    # 6. 조화평균 vs 임계 — 저지 레이어가 있을 때만 의미가 있다.
+    if not expected:
+        # 여기까지 왔다는 것은 must-pass AC 가 전부 해결됐고 실패도 critical 지적도 없다는 뜻이다.
+        # 저지 점수가 없으므로 조화평균을 계산할 대상이 없다. PASS 로 결론하되 **무엇으로
+        # 판정했는지**를 reason 에 남긴다 — 이 문장이 PR 본문의 승인 고지로 그대로 간다.
+        return decide(PASS, "ac-only",
+                      "저지 패널 없이 AC %d건과 배치로만 판정했다 (must-pass 전부 통과)"
+                      % len(norm_acs))
+
     mean = harmonic_mean([j["score"] for j in norm_judges])  # type: ignore[misc]
     result["score"] = None if mean is None else round(mean, 6)
     if mean is None:

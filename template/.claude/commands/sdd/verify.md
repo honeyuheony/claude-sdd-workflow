@@ -1,5 +1,5 @@
 ---
-description: AC·배치·저지 3레이어 독립 검증.
+description: AC·배치 2레이어 독립 검증.
 argument-hint: "[--fresh] [--only-ac AC-01,AC-03] [--feature NNN-slug]"
 ---
 
@@ -12,8 +12,6 @@ argument-hint: "[--fresh] [--only-ac AC-01,AC-03] [--feature NNN-slug]"
 | `--fresh` | 스냅샷 재사용을 끄고 전부 새로 실행한다. **최종 패스는 항상 이것으로 한다** |
 | `--only-ac AC-01,AC-03` | 지정한 AC 만 실행한다. 부분 실행이므로 게이트 근거로 쓰지 않는다 |
 | `--feature NNN-slug` | 대상 feature |
-| `--dims a,b,c` | 저지 차원. 기본 `correctness,completeness,regression-risk` |
-| `--no-judges` | 저지 팬아웃 생략. **판정은 INCONCLUSIVE 로 접힌다** — 통과가 아니다 |
 
 ## 1. 실행
 
@@ -30,7 +28,7 @@ watch exit: `0` 진행 중(다시 호출) / `10` 완료 / `20` 실패. 완료 �
 |---|---|
 | 1. 결정적 배치 | `config.verify.batch` 항목을 병렬 서브프로세스로. `test_lease:true` 항목만 docker 리스 뒤로 직렬화. `config.verify.coverage.enabled` 면 커버리지 명령도 같은 페이즈에서 돈다 |
 | 2. AC 러너 | 각 AC 의 `verify:` 실행 → `expect_exit` 비교. **매칭 0건·assertion 0건은 `INCONCLUSIVE`**, 절대 PASS 아님 |
-| 3. 저지 패널 | 차원별 1인, 컨텍스트 격리(구현자 서술 미전달, diff + 파일 경로 + 루브릭만) |
+| ~~3. 저지 패널~~ | **없다.** 판정은 AC 와 배치로만 이뤄지고 그 사실이 `verdict.judge_layer: "absent"` 와 `judge-layer-absent` 강등에 남는다 |
 
 집계는 순수 python 이다(전순서):
 `null judge → INCONCLUSIVE` → `zero score → FAIL` → `must-pass AC 실패 → FAIL` →
@@ -47,7 +45,7 @@ Evidence 는 명령 원문 + exit + 로그 경로 + tail verbatim 이다. **요�
 
 - `render_error` 가 있으면 증거 스키마 위반이다(`cmd`/`exit`/`path`/`tail` 중 하나라도 없거나
   Evidence 0건). 렌더 실패 = 판정 실패다. 그대로 보여주고 통과로 접지 않는다.
-- `degradations[]` 에 `judges-skipped` / `judges-unavailable`(claude 실행파일 없음) 이 있으면
+- `degradations[]` 의 `judge-layer-absent` 는 **항상 있다** — 루브릭 기반 품질 점수가 판정에 없다는 뜻이다. 그 밖에
   판정은 INCONCLUSIVE 다. 이 사실을 판정보다 먼저 말한다.
 
 보고서 원본은 `specs/NNN-slug/verify/<run_id>.json` 이다.
@@ -94,7 +92,7 @@ BYPASSED      → close 가 거부한다
 /code-review
 ```
 
-- 저지 패널(레이어 3)을 **대체하지 않는다.** 저지는 기계 집계에 들어가는 점수이고,
+- 저지 패널은 이 하네스에 없다. `/code-review` 는 사람이 읽는 지적이고,
   `/code-review` 는 사람이 읽는 지적이다. 둘 다 통과해야 한다는 뜻이 아니라, 둘의 용도가 다르다.
 - 리뷰 지적을 반영할 때는 `sdd:engineering-discipline` 의 **리뷰 피드백 재정렬** 절을 따른다.
   코멘트별 patch 를 바로 붙이지 않는다 — Pre-Edit Checklist 5문항을 먼저 답한다.

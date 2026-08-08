@@ -559,34 +559,31 @@ def cmd_verify(ctx: Ctx) -> Dict[str, Any]:
     acs = verify.run_acs(st.get("acs") or [], root=ctx.root, feature=feat, only=only_ac,
                          fresh=fresh, run_id=ctx.run_id, config=ctx.cfg)
 
-    dims = list(ctx.csv("dims") or DIMENSIONS)
-    want = int(((ctx.cfg.get("review") or {}).get("judges")) or len(dims))
-    dims = dims[:max(1, want)]
+    # ── 저지 패널(레이어 3)은 이 하네스에 **없다**. ─────────────────────────────
+    # `a52bfee` 가 L0 팬아웃(리서처·크리틱·저지·드래프터)을 걷어냈는데 이 호출부만 남아
+    # `verify.judge_panel` 을 불렀고, 그 함수는 존재하지 않는다 → 정상 경로에서 AttributeError.
+    # (`claude` 있음 + 예산 남음 + diff 있음 = 기본 상황이었다.)
+    #
+    # 호출부를 지우는 것만으로는 부족하다: `compute_verdict` 의 전순서 1번이 저지 0건을
+    # INCONCLUSIVE 로 접고, INCONCLUSIVE 는 PASS 가 아니라 `/sdd:close` 가 언제나 거부한다 —
+    # 즉 하네스가 어떤 feature 도 끝낼 수 없게 된다. 그래서 **레이어의 구조적 부재**를
+    # 집계에 명시적으로 알린다(`judges_expected: False`). 그러면 판정은 AC 와 배치로만
+    # 이뤄지고, 그 사실이 verdict 의 `judge_layer`·`step: "ac-only"` 와 아래 강등에 남아
+    # PR 본문의 승인 고지로 간다. **조용히 PASS 로 만들지 않는다.**
+    dims: List[str] = []
     judges: List[Dict[str, Any]] = []
     ledger = budget.Ledger.load(ctx.root, ctx.run_id, ctx.cfg)
-    if ctx.flag("no-judges"):
-        ctx.degrade("judges-skipped",
-                    "--no-judges 로 저지 팬아웃을 건너뛰었다 — 판정은 INCONCLUSIVE 로 접힌다")
-    elif not shutil.which("claude"):
-        ctx.degrade("judges-unavailable",
-                    "claude 실행파일이 없어 저지 팬아웃을 띄우지 못했다 — 판정은 INCONCLUSIVE 다")
-    elif ledger.exhausted():
-        ctx.degrade(budget.EXIT_KIND,
-                    "%s — 저지 팬아웃을 띄우지 않았다 (판정은 INCONCLUSIVE 다)"
-                    % ledger.message(), **ledger.snapshot())
-    else:
-        diff = _diff_path(ctx, st)
-        if diff is None:
-            ctx.degrade("judges-skipped", "diff 가 없어 저지를 띄우지 않았다")
-        else:
-            judges = verify.judge_panel(dims, diff, root=ctx.root, acs=st.get("acs") or [],
-                                        run_id=ctx.run_id, ceiling=len(dims), ledger=ledger)
+    ctx.degrade("judge-layer-absent",
+                "저지 패널이 이 하네스에 없다 — 판정은 AC 와 배치로만 이뤄졌다. "
+                "루브릭 기반 품질 점수는 이 판정에 포함되지 않는다")
 
     # 커버리지 게이트는 배치 레이어가 판정하고 여기서 **must-pass AC 로** 집계에 들어간다.
     # 새 스키마가 아니라 AC 레코드 1건이다 — 임계 미달은 FAIL, 파싱 실패는 INCONCLUSIVE.
     coverage = batch.get("coverage") or {}
     ac_records = list(acs["results"]) + ([coverage] if coverage.get("enabled") else [])
-    verdict = aggregate.compute_verdict(judges, ac_records, {"required_dimensions": dims})
+    verdict = aggregate.compute_verdict(judges, ac_records,
+                                        {"required_dimensions": dims,
+                                         "judges_expected": False})
     results = list(batch["results"]) + [r for r in acs["results"] if r.get("cmd")]
     report: Dict[str, Any] = {
         "schema": SCHEMA, "ok": verdict["verdict"] == aggregate.PASS, "run_id": ctx.run_id,

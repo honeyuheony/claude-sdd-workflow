@@ -454,6 +454,34 @@ class TestIntegrate(IntegrateBase):
         self.assertEqual(out["outcome"], "done", out.get("detail"))
         self.assertEqual(state.get_task(self.st, "T001")["status"], "done")
 
+    def test_touching_the_session_log_is_exempt_but_never_silent(self):
+        """면제는 **침묵이 아니다** (D-04).
+
+        `write_guard` 의 무조건 deny 목록에 `specs/*/session-log.md` 는 없다. 즉 자식이
+        그 파일을 쓸 수 있고, 면제가 생긴 뒤로는 그 쓰기가 머지까지 간다. 고치기 전에는
+        (틀린 이유로나마) 시끄럽게 실패했으니, 면제가 그것을 **조용하게** 만들면
+        게이트를 약화시킨 것이다. 그래서 면제가 발동하면 finding 과 강등에 남긴다.
+        """
+        self.lease(["src/t001/**"])
+        state.set_task(self.st, "T001", verify="exit 0")
+        self.touch("src/t001/a.py")
+        self.touch("specs/%s/session-log.md" % FEATURE)
+        out = self.sch.integrate("T001", {"files_written": ["src/t001/a.py"]})
+        self.assertEqual(out["outcome"], "done", out.get("detail"))
+        kinds = [f.get("kind") for f in self.sch.findings]
+        self.assertIn("harness-owned-path-written", kinds)
+        self.assertIn("harness-owned-path-written",
+                      [d.get("kind") for d in self.sch.degradations])
+
+    def test_untouched_session_log_produces_no_finding(self):
+        """면제가 **발동하지 않았을 때** 잡음을 만들지 않는다. 매번 나오는 경고는 신호가 아니다."""
+        self.lease(["src/t001/**"])
+        state.set_task(self.st, "T001", verify="exit 0")
+        self.touch("src/t001/a.py")
+        self.sch.integrate("T001", {"files_written": ["src/t001/a.py"]})
+        self.assertEqual([], [f for f in self.sch.findings
+                              if f.get("kind") == "harness-owned-path-written"])
+
     def test_other_specs_paths_are_still_violations(self):
         """면제는 session-log 한 경로뿐이다. `specs/**` 를 통째로 열면 태스크가
         승인 레코드와 verdict 를 덮어쓸 수 있다 (D-12)."""

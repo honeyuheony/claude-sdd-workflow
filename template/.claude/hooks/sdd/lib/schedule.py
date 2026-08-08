@@ -280,12 +280,20 @@ def harness_owned_paths(feature: str) -> "Tuple[str, ...]":
     return ("specs/%s/session-log.md" % feature,)
 
 
-def _drop_harness_owned(observed: "gitq.ChangeSet", feature: str) -> "gitq.ChangeSet":
+def _drop_harness_owned(observed: "gitq.ChangeSet",
+                        feature: str) -> "Tuple[gitq.ChangeSet, List[str]]":
+    """면제 경로를 관측에서 빼고, **뺀 것을 그대로 돌려준다.**
+
+    돌려주는 이유가 핵심이다. `write_guard` 의 무조건 deny 목록에 session-log 는 없으므로
+    자식도 그 파일을 쓸 수 있고, 면제는 그 쓰기를 머지까지 통과시킨다. 면제가 그것을
+    **조용하게** 만들면 게이트를 약화시킨 것이다 — 호출부가 finding 과 강등에 남긴다 (D-04).
+    """
     owned = set(harness_owned_paths(feature))
-    if not owned.intersection(observed.paths):
-        return observed
-    return gitq.ChangeSet(tuple(p for p in observed.paths if p not in owned),
-                          observed.unbounded, observed.reasons, observed.ignored)
+    dropped = sorted(owned.intersection(observed.paths))
+    if not dropped:
+        return observed, []
+    return (gitq.ChangeSet(tuple(p for p in observed.paths if p not in owned),
+                           observed.unbounded, observed.reasons, observed.ignored), dropped)
 
 
 def _residue_matches(entry: Dict[str, Any], rel: str, selector: str) -> bool:
@@ -1010,7 +1018,16 @@ class Scheduler:
             observed = gitq.changed_paths(slot, base, "HEAD" if l3 else branch)
         except gitq.GitError as exc:
             return self._fail(tid, "observe-failed", "관측 write-set 을 만들 수 없다: %s" % exc)
-        observed = _drop_harness_owned(observed, self.feature)
+        observed, exempted = _drop_harness_owned(observed, self.feature)
+        if exempted:
+            # 러너 자신도 매 태스크 이 파일을 쓴다. 그래서 이 finding 은 "자식이 썼다" 를
+            # 단정하지 않고 **관측 사실만** 말한다 — 단정하면 매번 거짓 고발이 된다.
+            self.findings.append({"tid": tid, "kind": "harness-owned-path-written",
+                                  "paths": list(exempted)})
+            self._degrade("harness-owned-path-written",
+                          "하네스 소유 경로가 관측되어 리스 검사에서 면제했다 (%s): %s — "
+                          "러너 자신의 기록이면 정상이고, 자식이 쓴 것이면 계획을 다시 봐라"
+                          % (tid, ", ".join(exempted)), tid=tid, paths=list(exempted))
         try:
             covered = leases.subset(observed, declared or [])
         except leases.GlobSyntaxError as exc:

@@ -12,7 +12,8 @@ argument-hint: "[<하네스 레포 경로>] [--dry-run]"
 | `<하네스 레포 경로>` | `install.sh` 가 있는 디렉토리. 생략하면 `$SDD_TEMPLATE_DIR`, 그것도 없으면 사용자에게 묻는다 |
 | `--dry-run` | `install.sh` 에 그대로 전달. 한 글자도 쓰지 않고 계획만 출력한다 |
 
-레포 **최상위**에서 실행한다. 하위 디렉토리면 `install.sh` 가 exit 2 로 거부한다.
+레포 **최상위**에서 실행한다. `install.sh` 는 최상위인지 검사하지 않는다 —
+거부하는 것은 3.5 의 `sdd init` 이고 exit 1(레포 아님) / exit 2(최상위 아님) 다.
 
 ## 1. 선행 확인 — 하나라도 실패하면 여기서 중단한다
 
@@ -39,18 +40,38 @@ grep -rnw sdd .gitignore Makefile justfile 2>/dev/null | head -20
 PATH 에 다른 `sdd` 실행파일이 있거나 위 파일이 있으면 **먼저 보고하고** 계속할지 묻는다.
 설치 자체는 막지 않는다(하네스 러너는 항상 `.claude/hooks/sdd/sdd` 경로로 호출된다).
 
-## 3. 설치
+## 3. 설치 (1/2) — 하네스 벤더링
 
 ```bash
 bash <하네스 경로>/install.sh "$PWD"        # --dry-run 이면 뒤에 붙인다
 ```
 
-종료 코드: `0` 정상 / `2` git 레포 아님·최상위 아님 / `3` python3 없음 / `4` claude 없음.
+위치 인자는 **레포 경로**다. 하네스가 `$PWD/.claude/` 아래에만 들어간다 —
+`.claude/{hooks,agents,skills,commands}/sdd/` · `.claude/scripts/` ·
+`.claude/hooks/sdd/manifest.json` · `.claude/settings.json` 의 hooks/env/statusLine 절.
+이 단계는 `.sdd/` 도 `CLAUDE.md` 도 `.gitignore` 도 만들지 않는다.
+
+종료 코드: `0` 정상 / `1` 인자 오류 / `2` 템플릿 트리 없음 / `3` python3 없음 / `4` claude 없음.
 
 출력에서 `[보류] <경로> — 수정본이 있어 <경로>.sdd-new 로 병기했다` 줄을 **전부** 모아
 사용자에게 목록으로 보여준다. 병기 파일은 자동 병합하지 않는다.
 
-`CLAUDE.md` 와 `.sdd/config.json` 은 사용자 소유 구역이라 `--force` 로도 덮어쓰지 않는다.
+## 3.5 설치 (2/2) — 레포 준비. **빼먹으면 4단계부터 전부 exit 3 이다**
+
+```bash
+.claude/hooks/sdd/sdd init        # --dry-run 은 받지 않는다
+```
+
+이것이 `.sdd/.root`(D-18 프로젝트 마커) · `.sdd/{config.json,glossary.md,README.md}` ·
+`.sdd/` 런타임 디렉토리 · `specs/_memory/` · 루트 `CLAUDE.md` ·
+`.claude/settings.json` 의 permissions 절 · `.gitignore` 마커 블록을 만든다.
+
+`.sdd/.root` 가 없으면 러너는 `PROJECT 루트를 해석하지 못했다` 로 **exit 3** 을 낸다.
+게이팅 훅 셋도 마커를 못 찾으면 조용히 통과하므로 강제력이 0 이다.
+
+멱등이다. `written` / `kept` 를 그대로 보고한다 —
+`CLAUDE.md` 와 `.sdd/config.json` 은 사용자 소유 구역이라 이미 있으면 `kept` 로만 남고
+`--force` 로도 덮어쓰지 않는다.
 
 ## 4. 프로젝트 탐지
 
@@ -96,10 +117,15 @@ stdout 은 JSON 1개다. 읽는 키:
 .claude/hooks/sdd/sdd doctor
 ```
 
-`summary.fail` 이 0 이어야 설치가 끝난 것이다. 특히 다음 둘은 실패하면 강제력이 없다는 뜻이다:
+강제력을 보증하는 것은 이 셋이다. 하나라도 FAIL 이면 **설치 완료라고 말하지 않는다**:
 
 - `self-test` — 합성 payload 로 write-guard 가 deny JSON 을 내는지
-- `hooks` — 훅 9개 등록
+- `exec:.claude/hooks/sdd/sdd-hook.sh` · `exec:.claude/hooks/sdd/sdd` — 러너·디스패처가 있고 실행 가능한지
+
+**알려진 FAIL 2건(v2.0.0)** — 깨끗한 설치에서도 `summary.fail` 은 0 이 아니라 **2** 다.
+`hooks`(템플릿이 배선하는 `SessionStart` 를 `doctor.EXPECTED_HOOKS` 가 세지 않는다)와
+`manifest`(설치기는 `.claude/hooks/sdd/manifest.json` 에 쓰는데 doctor 는 `.sdd/manifest.json` 에서 찾는다).
+둘 다 검사 쪽 결함이다. **이 둘 말고 다른 FAIL 이 있으면 그것은 진짜 실패다.**
 
 `gitignore` FAIL 은 `.claude/hooks/sdd/sdd doctor --repair` 로 고친다.
 

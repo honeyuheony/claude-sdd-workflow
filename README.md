@@ -41,28 +41,40 @@
 
 | 필요 | 없으면 |
 |---|---|
-| `git` 레포(최상위에서 실행) | 설치가 exit 2 로 중단 |
+| `git` 레포(최상위에서 실행) | `install.sh` 는 검사하지 않는다. 2단계인 `sdd init` 이 exit 1(레포 아님) / exit 2(최상위 아님) 로 중단 |
 | `python3` (3.9+) | 설치가 exit 3 로 중단. 훅·러너 전체가 python3 다 |
 | `claude` 실행파일 | 설치가 exit 4 로 중단. 러너가 자식 프로세스를 못 띄운다 |
 | `uv` / `gh` / `docker` | 없어도 설치된다. `/sdd:doctor` 의 `bin:*` 검사가 셋 다 **WARN** 으로 보고한다. 단 `uv` 부재는 관련 기능 강등이 아니라 **검증 전면 실패**다 — 기본 `config.verify.*` 가 전부 `uv run …` 이라 exit 127 이 된다. uv 를 설치하거나 `.sdd/config.json` 의 verify 명령을 자기 프로젝트 것으로 바꿔라 |
 | **워크스페이스 신뢰 1회 수락** | 설치한 레포에서 Claude Code 를 한 번 대화형으로 열어 신뢰 대화를 수락한다. 안 하면 자식이 뜰 때마다 stderr 에 `Ignoring N permissions.allow entries … this workspace has not been trusted` 가 뜬다. 자식은 `bypassPermissions` 로 뜨므로 치명적이진 않지만 첫 실행 로그의 유일한 붉은 줄이 이것이다 |
 
-### 1. 설치
+### 1. 설치 — **2단계다.** `install.sh` 하나로는 끝나지 않는다
 
 ```bash
 git clone <이 레포> ~/tools/claude-sdd-workflow
-cd /path/to/your-repo                    # git 레포 최상위
-bash ~/tools/claude-sdd-workflow/install.sh . --dry-run   # 무엇을 쓸지 먼저 본다
-bash ~/tools/claude-sdd-workflow/install.sh .
+cd /path/to/your-repo                                     # git 레포 최상위
+bash ~/tools/claude-sdd-workflow/install.sh . --dry-run   # ① 무엇을 쓸지 먼저 본다
+bash ~/tools/claude-sdd-workflow/install.sh .             # ① 위치 인자 = 레포 경로
+.claude/hooks/sdd/sdd init                                # ② 이걸 빼면 아무것도 강제되지 않는다
 ```
 
-배치되는 것: `.claude/{hooks,agents,skills,commands}/sdd/` + `.claude/settings.json` +
-`.claude/scripts/sdd-statusline.sh`, 루트 `CLAUDE.md`, `.sdd/{config.json,manifest.json,.root}` 와 런타임
-디렉토리들, `specs/`, 그리고 타깃 `.gitignore` 에 **멱등 병합**되는 마커 블록
-(`# >>> sdd v2 >>>` … `# <<< sdd v2 <<<`, 실질 내용은 `.sdd/` 와 `*.sdd-new` 두 줄).
+둘 다 **멱등**이다. 무엇이 어디에 생기는지:
+
+| 단계 | 배치되는 것 |
+|---|---|
+| ① `install.sh <레포>` | 전부 `.claude/` 아래다 — `.claude/{hooks,agents,skills,commands}/sdd/` · `.claude/scripts/sdd-statusline.sh` · `.claude/hooks/sdd/{repo-template/,manifest.json}` · `.claude/settings.json` 의 **hooks/env/statusLine 절만 병합**. 레포의 다른 곳은 한 글자도 건드리지 않는다 |
+| ② `sdd init` | 레포 쪽 전부 — `.sdd/.root`(D-18 프로젝트 마커) · `.sdd/{config.json,glossary.md,README.md}` · `.sdd/{run,logs,leases,features,evidence,verify,worktrees}/` · `specs/_memory/` · 루트 `CLAUDE.md` · `.claude/settings.json` 의 **permissions 절** · 타깃 `.gitignore` 에 병합되는 마커 블록(`# >>> sdd v2 >>>` … `# <<< sdd v2 <<<`, 실질 내용은 `.sdd/` 와 `*.sdd-new` 두 줄) |
 
 **사용자가 수정한 파일은 절대 덮어쓰지 않는다.** 충돌하면 `<path>.sdd-new` 로 병기하고 리포트한다(D-43).
 `CLAUDE.md` 와 `.sdd/config.json` 은 사용자 소유 구역이라 `--force` 로도 건드리지 않는다.
+
+<details>
+<summary>유저 레벨(<code>~/.claude/</code>)에 한 번만 설치하고 싶다면</summary>
+
+위치 인자 없이 `bash install.sh` 를 돌리면 `$CLAUDE_CONFIG_DIR`(없으면 `~/.claude`)에 배치한다.
+`/sdd:` 커맨드가 어느 레포에서나 보이는 대신, **이 문서와 커맨드 파일이 부르는 프로젝트 상대 경로
+`.claude/hooks/sdd/sdd` 가 생기지 않는다.** 그 자리에 `~/.claude/hooks/sdd/sdd` 절대 경로를 써야 하고,
+`/sdd:doctor` 의 `exec:.claude/hooks/sdd/*` 검사는 FAIL 로 남는다. 권장 경로는 위의 프로젝트 스코프다.
+</details>
 
 ### 2. 확인
 
@@ -76,6 +88,12 @@ Claude Code 를 그 레포에서 열고:
 `sdd` 이름 충돌, stale enforce, 고아 compose 스택, CEILING clamp …)을 한 번에 돈다.
 **합성 자기시험**은 실제 payload 를 `sdd-hook.sh write-guard` 의 stdin 에 먹여 deny JSON 이 나오는지 본다 —
 "훅이 등록되어 있다"가 아니라 "훅이 실제로 거부한다"를 확인하는 항목이다.
+
+> **알려진 FAIL 2건(v2.0.0).** 깨끗한 프로젝트 스코프 설치에서도 `hooks` 와 `manifest` 두 검사가 FAIL 한다.
+> `hooks` 는 템플릿이 배선하는 `SessionStart` 를 `doctor.EXPECTED_HOOKS` 가 세지 않아서고,
+> `manifest` 는 `install.sh` 가 매니페스트를 `.claude/hooks/sdd/manifest.json` 에 쓰는데
+> doctor 가 `.sdd/manifest.json` 에서 찾아서다. **둘 다 검사 쪽 결함이고 강제 평면은 정상 동작한다** —
+> 나머지 21건은 통과한다. 고쳐지기 전까지는 `/sdd:doctor` 의 이 두 줄을 설치 실패로 읽지 마라.
 
 ### 3. 첫 기능
 
@@ -298,13 +316,13 @@ docs 를 필독으로 승격하려면 그 파일 앞 20줄 안에 마커를 넣�
 
 | 재는 곳 | 값 | 왜 |
 |---|---|---|
-| 하네스 레포 — `tests/test_template_tree.py` | **87줄** (Quickstart 79 + 필독 docs 0 + 커맨드 8) | 여기에는 `README.md`·`docs/` 가 있다. **이것이 예산의 권위 있는 수치**다 |
+| 하네스 레포 — `tests/test_template_tree.py` | **105줄** (Quickstart 97 + 필독 docs 0 + 커맨드 8) | 여기에는 `README.md`·`docs/` 가 있다. **이것이 예산의 권위 있는 수치**다 |
 | 설치된 타깃 레포 — `/sdd:doctor` | **8줄** (Quickstart 0 + docs 0 + 커맨드 8) | `install.sh` 는 `README.md`·`docs/` 를 벤더링하지 않는다. 못 잰 항목은 doctor 가 `unmeasured` 로 명시한다 |
 
 즉 타깃 레포의 `12줄` 은 "읽을 것이 12줄"이 아니라 **"여기서 잴 수 있는 것이 그것뿐"**이다. 오해를 막으려고
 doctor 메시지에 `— 부분 측정: …` 이 붙는다. `커맨드 12` 항은 **파일 개수**이지 줄 수가 아니다 —
 커맨드 본문(합계 1,034줄)은 사람이 아니라 모델이 읽으므로 사람의 읽기 비용에 넣지 않는다.
-사람이 실제로 읽는 것은 Quickstart 79줄 + 커맨드 표 1개다.
+사람이 실제로 읽는 것은 Quickstart 97줄 + 커맨드 표 1개다.
 
 **항상 로딩 예산(D-46)**: `CLAUDE.md` 2,234 B + 스킬 description 1,153 B + 커맨드 description 689 B +
 에이전트 description 493 B + SessionStart 주입 예약 2,000 B = **6,569 B / 상한 10,500 B**.

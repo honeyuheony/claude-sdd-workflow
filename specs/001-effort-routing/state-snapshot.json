@@ -1,0 +1,380 @@
+{
+  "schema": 2,
+  "feature": "001-effort-routing",
+  "slug": "001-effort-routing",
+  "title": "",
+  "created_at": "2026-08-08T02:43:19Z",
+  "updated_at": "2026-08-08T05:35:55Z",
+  "updated_by": "runner:verify",
+  "phase": "verifying",
+  "phase_history": [
+    {
+      "from": "plan",
+      "to": "planned",
+      "at": "2026-08-08T02:42:37Z",
+      "by": "hook:post-exit-plan-mode"
+    },
+    {
+      "from": "planned",
+      "to": "implementing",
+      "at": "2026-08-08T05:31:53Z",
+      "by": "runner:build"
+    },
+    {
+      "from": "implementing",
+      "to": "verifying",
+      "at": "2026-08-08T05:35:55Z",
+      "by": "runner:verify"
+    }
+  ],
+  "autonomy": "assist",
+  "plan_path": "specs/001-effort-routing/plan.md",
+  "plan_sha256": "90eee32bb00708e52af595fed0d2671c0fd8c0b1ae279a03e0ba83078bba8c73",
+  "review": {
+    "backend": "auto",
+    "cycle": 0,
+    "split_regression": false,
+    "split_reason": null,
+    "parts": {
+      "1": {
+        "status": "approved",
+        "record": "specs/001-effort-routing/review/part-1.json",
+        "approved_sha256": "23da1076cfe18f011937963460af8594043dd5bf00429809db84bf51e76e4b8c",
+        "current_sha256": "23da1076cfe18f011937963460af8594043dd5bf00429809db84bf51e76e4b8c",
+        "at": "2026-08-08T01:40:53Z",
+        "rounds": 1
+      },
+      "2": {
+        "status": "approved",
+        "record": "specs/001-effort-routing/review/part-2.json",
+        "approved_sha256": "e8b18b7a0215269c5cb60ae4d7cc3876dd2b80cf3bfaee2afceccade120ba398",
+        "current_sha256": "e8b18b7a0215269c5cb60ae4d7cc3876dd2b80cf3bfaee2afceccade120ba398",
+        "at": "2026-08-08T02:40:41Z",
+        "rounds": 1
+      },
+      "3": {
+        "status": "approved",
+        "record": "specs/001-effort-routing/review/part-3.json",
+        "approved_sha256": "0390283ea87876cd42e269ce637122acd816201f7b72fe6d09b509f1011f9e54",
+        "current_sha256": "0390283ea87876cd42e269ce637122acd816201f7b72fe6d09b509f1011f9e54",
+        "at": "2026-08-08T02:41:38Z",
+        "rounds": 1
+      },
+      "4": {
+        "status": "approved",
+        "record": "specs/001-effort-routing/review/part-4.json",
+        "approved_sha256": "db5d92416aebd381749513af8f210b8e7a5957f2aaa12dd6fe703858fe46e226",
+        "current_sha256": "db5d92416aebd381749513af8f210b8e7a5957f2aaa12dd6fe703858fe46e226",
+        "at": "2026-08-08T02:42:37Z",
+        "rounds": 1
+      }
+    }
+  },
+  "integration_branch": "",
+  "base_sha": "",
+  "integration_sha": "db707b5142d111fa1b4a85e5a881ebdc9a926384",
+  "adopted_branch": null,
+  "tasks": [
+    {
+      "tid": "T001",
+      "title": "config agents 노드를 양쪽 트리에 정의한다",
+      "phase_label": "Phase 1: 양 끝 연결",
+      "parallel_marked": false,
+      "needs": [],
+      "writes": [
+        "template/.claude/hooks/sdd/lib/project.py",
+        "template/.sdd/config.json.tmpl"
+      ],
+      "verify": "bash tests/run-all.sh",
+      "ac": [
+        "AC-01"
+      ],
+      "tdd": true,
+      "isolation": null,
+      "line": 132,
+      "writes_source": "declared",
+      "verify_source": "declared",
+      "isolation_source": "computed:pending",
+      "status": "done",
+      "task_branch": "task/001-effort-routing/T001",
+      "lease": null,
+      "base_sha": "de1f5c9ee7c299626b163f8b2b9592629e8b2923",
+      "slot": ".sdd/worktrees/pool-1",
+      "result_ref": ".sdd/run/r20260808-121814-193628/results/T001.json",
+      "merged_sha": "21c6e43d76e2d7f50142a83b38299af556628288",
+      "last_error": null
+    },
+    {
+      "tid": "T002",
+      "title": "태스크 서브키 model/effort 를 받고 닫힌 집합을 검증한다",
+      "phase_label": "Phase 1: 양 끝 연결",
+      "parallel_marked": false,
+      "needs": [
+        "T001"
+      ],
+      "writes": [
+        "template/.claude/hooks/sdd/lib/plan.py"
+      ],
+      "verify": "bash tests/run-all.sh",
+      "ac": [
+        "AC-02",
+        "AC-03"
+      ],
+      "tdd": true,
+      "isolation": null,
+      "line": 137,
+      "writes_source": "declared",
+      "verify_source": "declared",
+      "isolation_source": "computed:pending",
+      "status": "done",
+      "task_branch": "task/001-effort-routing/T002",
+      "lease": null,
+      "base_sha": "21c6e43d76e2d7f50142a83b38299af556628288",
+      "slot": ".sdd/worktrees/pool-1",
+      "result_ref": ".sdd/run/r20260808-121814-193628/results/T002.json",
+      "merged_sha": "73d800b070432faf033282d4651877a89b15aafa",
+      "last_error": null
+    },
+    {
+      "tid": "T003",
+      "title": "선택된 셀을 Proc 에 기록한다",
+      "phase_label": "Phase 1: 양 끝 연결",
+      "parallel_marked": false,
+      "needs": [
+        "T001"
+      ],
+      "writes": [
+        "template/.claude/hooks/sdd/lib/spawn.py"
+      ],
+      "verify": "bash tests/run-all.sh",
+      "ac": [
+        "AC-04"
+      ],
+      "tdd": true,
+      "isolation": null,
+      "line": 143,
+      "writes_source": "declared",
+      "verify_source": "declared",
+      "isolation_source": "computed:pending",
+      "status": "done",
+      "task_branch": "task/001-effort-routing/T003",
+      "lease": null,
+      "base_sha": "73d800b070432faf033282d4651877a89b15aafa",
+      "slot": ".sdd/worktrees/pool-1",
+      "result_ref": ".sdd/run/r20260808-133747-1a5d57/results/T003.json",
+      "last_error": null,
+      "merged_sha": "52fcb14d56a0394ce2c3b57d718427744c83b849"
+    },
+    {
+      "tid": "T004",
+      "title": "argv·컴파일·기록 회귀 테스트를 추가한다",
+      "phase_label": "Phase 2: 회귀와 문서",
+      "parallel_marked": false,
+      "needs": [
+        "T002",
+        "T003"
+      ],
+      "writes": [
+        "template/.claude/hooks/sdd/tests/test_spawn_routing.py"
+      ],
+      "verify": "bash tests/run-all.sh",
+      "ac": [
+        "AC-02",
+        "AC-05"
+      ],
+      "tdd": true,
+      "isolation": null,
+      "line": 150,
+      "writes_source": "declared",
+      "verify_source": "declared",
+      "isolation_source": "computed:pending",
+      "status": "done",
+      "task_branch": "task/001-effort-routing/T004",
+      "lease": null,
+      "base_sha": "52fcb14d56a0394ce2c3b57d718427744c83b849",
+      "slot": ".sdd/worktrees/pool-1",
+      "result_ref": ".sdd/run/r20260808-133747-1a5d57/results/T004.json",
+      "merged_sha": "db707b5142d111fa1b4a85e5a881ebdc9a926384",
+      "last_error": null
+    },
+    {
+      "tid": "T005",
+      "title": "plan-authoring 서브키 표와 하드 룰 개수를 사실에 맞춘다",
+      "phase_label": "Phase 2: 회귀와 문서",
+      "parallel_marked": false,
+      "needs": [
+        "T002"
+      ],
+      "writes": [
+        "template/.claude/skills/sdd/plan-authoring/SKILL.md"
+      ],
+      "verify": "bash tests/run-all.sh",
+      "ac": [
+        "AC-03"
+      ],
+      "tdd": true,
+      "isolation": null,
+      "line": 156,
+      "writes_source": "declared",
+      "verify_source": "declared",
+      "isolation_source": "computed:pending",
+      "status": "done",
+      "task_branch": "task/001-effort-routing/T005",
+      "lease": null,
+      "base_sha": "73d800b070432faf033282d4651877a89b15aafa",
+      "slot": ".sdd/worktrees/pool-2",
+      "result_ref": ".sdd/run/r20260808-133747-1a5d57/results/T005.json",
+      "last_error": null,
+      "merged_sha": "ef352086476751fb337d70adbbf0e194ef062634"
+    }
+  ],
+  "acs": [
+    {
+      "id": "AC-01",
+      "title": "config 기본값이 양쪽 트리에 존재한다",
+      "verify": "bash tests/run-all.sh",
+      "expect_exit": 0,
+      "class": "contract",
+      "must_pass": true,
+      "line": 52,
+      "status": "PASS",
+      "evidence": "/home/kwh1019/proj/claude-sdd-workflow/.sdd/run/r20260808-143237-1b5ef8/verify/ac-AC-01.log"
+    },
+    {
+      "id": "AC-02",
+      "title": "태스크가 강도를 정하면 자식 argv 에 도달한다",
+      "verify": "bash tests/run-all.sh",
+      "expect_exit": 0,
+      "class": "functionality",
+      "must_pass": true,
+      "line": 60,
+      "status": "PASS",
+      "evidence": "/home/kwh1019/proj/claude-sdd-workflow/.sdd/run/r20260808-143237-1b5ef8/verify/ac-AC-02.log"
+    },
+    {
+      "id": "AC-03",
+      "title": "잘못된 강도 값은 컴파일 에러다",
+      "verify": "bash tests/run-all.sh",
+      "expect_exit": 0,
+      "class": "contract",
+      "must_pass": true,
+      "line": 68,
+      "status": "PASS",
+      "evidence": "/home/kwh1019/proj/claude-sdd-workflow/.sdd/run/r20260808-143237-1b5ef8/verify/ac-AC-03.log"
+    },
+    {
+      "id": "AC-04",
+      "title": "선택된 셀이 기록에 남는다",
+      "verify": "bash tests/run-all.sh",
+      "expect_exit": 0,
+      "class": "regression",
+      "must_pass": true,
+      "line": 76,
+      "status": "PASS",
+      "evidence": "/home/kwh1019/proj/claude-sdd-workflow/.sdd/run/r20260808-143237-1b5ef8/verify/ac-AC-04.log"
+    },
+    {
+      "id": "AC-05",
+      "title": "미지정이면 기존 동작이 그대로다",
+      "verify": "bash tests/run-all.sh",
+      "expect_exit": 0,
+      "class": "regression",
+      "must_pass": true,
+      "line": 84,
+      "status": "PASS",
+      "evidence": "/home/kwh1019/proj/claude-sdd-workflow/.sdd/run/r20260808-143237-1b5ef8/verify/ac-AC-05.log"
+    }
+  ],
+  "verify": {
+    "last_run": {
+      "run_id": "r20260808-143237-1b5ef8",
+      "at": "2026-08-08T05:35:55Z",
+      "verdict": {
+        "verdict": "PASS",
+        "reason": "저지 패널 없이 AC 5건과 배치로만 판정했다 (must-pass 전부 통과)",
+        "step": "ac-only",
+        "score": null,
+        "threshold": 0.75,
+        "dimensions": {},
+        "judges": [],
+        "acs": [
+          {
+            "id": "AC-01",
+            "status": "PASS",
+            "must_pass": true,
+            "class": "contract",
+            "reason": "exit 0 == expect_exit"
+          },
+          {
+            "id": "AC-02",
+            "status": "PASS",
+            "must_pass": true,
+            "class": "functionality",
+            "reason": "exit 0 == expect_exit"
+          },
+          {
+            "id": "AC-03",
+            "status": "PASS",
+            "must_pass": true,
+            "class": "contract",
+            "reason": "exit 0 == expect_exit"
+          },
+          {
+            "id": "AC-04",
+            "status": "PASS",
+            "must_pass": true,
+            "class": "regression",
+            "reason": "exit 0 == expect_exit"
+          },
+          {
+            "id": "AC-05",
+            "status": "PASS",
+            "must_pass": true,
+            "class": "regression",
+            "reason": "exit 0 == expect_exit"
+          }
+        ],
+        "blocking_findings": [],
+        "optional_findings": [],
+        "critical_findings": [],
+        "must_pass_failures": [],
+        "must_pass_unresolved": [],
+        "conflicts": [],
+        "binding": false,
+        "judge_layer": "absent"
+      },
+      "report": "specs/001-effort-routing/verify/r20260808-143237-1b5ef8.json",
+      "tree_key": null
+    }
+  },
+  "counters": {
+    "runs": 0,
+    "tasks_done": 5,
+    "tasks_failed": 2,
+    "tasks_skipped": 0,
+    "retries": 0,
+    "merges": 5,
+    "conflicts": 0,
+    "l3_escalations": 0,
+    "denied_writes": 2,
+    "denied_bash": 26
+  },
+  "residue": [
+    ".sdd/residue/r20260808-121814-193628-20260808T032730Z.json",
+    ".sdd/residue/r20260808-121814-193628-20260808T033434Z.json",
+    ".sdd/residue/r20260808-121814-193628-20260808T033434Z-01.json"
+  ],
+  "pr": null,
+  "exec_ac": {
+    "tool_calls_max": 120,
+    "edits_per_file_max": 6,
+    "forbidden_bash": [
+      "git push",
+      "rm -rf",
+      "uv add",
+      "uv remove"
+    ],
+    "required_verification": "bash tests/run-all.sh"
+  },
+  "snapshot_at": "2026-08-08T05:36:29Z"
+}

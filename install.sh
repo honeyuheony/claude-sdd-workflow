@@ -1,15 +1,24 @@
 #!/usr/bin/env bash
-# SDD v2 설치 스크립트 — **유저 레벨 전용**. python3 표준 라이브러리만 쓰며 jq 에 의존하지 않는다.
+# SDD v2 설치 스크립트. python3 표준 라이브러리만 쓰며 jq 에 의존하지 않는다.
 #
-# 이 스크립트가 건드리는 것은 `~/.claude/` 하나뿐이다. 레포에는 한 글자도 쓰지 않는다.
-# 레포 준비는 `sdd init` 이 한다 — 그쪽이 `.sdd/` 골격·`.root`·`.gitignore` 블록·`CLAUDE.md` 를 만든다.
+# 이 스크립트는 **하나의 config 디렉토리**에만 쓴다. 어느 디렉토리인지는 인자가 정한다.
 #
-# 왜 유저 레벨인가:
-#   - `/sdd:` 커맨드가 **어느 레포에서나** 보인다. 설치한 레포에서만 보이는 것은 발견성이 0 이다.
-#   - 버전이 한 곳이라 업데이트가 한 번이다.
-#   - 안전한 이유는 게이팅 훅 셋(write-guard/bash-guard/plan-gate)이 전부 `.sdd/.root` 를 못 찾으면
-#     조용히 통과하기 때문이다(`write_guard.py:247`, `bash_guard.py:508`, `plan_gate.py:105`).
-#     즉 SDD 를 안 쓰는 레포에서 훅은 아무것도 하지 않는다.
+#   install.sh                 → 유저 레벨. `$CLAUDE_CONFIG_DIR` 또는 `~/.claude`
+#   install.sh <레포>          → 프로젝트 스코프 벤더링. `<레포>/.claude`
+#   install.sh --config-dir P  → P 를 config 디렉토리로 그대로 쓴다
+#
+# 어느 모드든 **레포의 `.sdd/`·`specs/`·`.gitignore`·`CLAUDE.md` 는 건드리지 않는다**.
+# 그 준비는 `sdd init` 의 몫이다 — 설치 뒤 레포 최상위에서 한 번 돌려야 한다.
+#
+# 두 모드의 차이는 하나뿐이다: **커맨드·스킬 문서가 부르는 `.claude/hooks/sdd/sdd` 는
+# 프로젝트 상대 경로다.** 프로젝트 스코프로 설치해야 그 경로가 실제로 생긴다
+# (`doctor` 의 `exec:.claude/hooks/sdd/*` 검사도 레포 안을 본다).
+# 유저 레벨은 `/sdd:` 커맨드가 어느 레포에서나 보이는 대신 그 경로가 생기지 않으므로,
+# 러너를 부를 때 `$CLAUDE_CONFIG_DIR/hooks/sdd/sdd` 절대 경로를 써야 한다.
+#
+# 어느 모드든 안전한 이유는 게이팅 훅 셋(write-guard/bash-guard/plan-gate)이 `.sdd/.root` 를
+# 못 찾으면 조용히 통과하기 때문이다(`write_guard.py:247`, `bash_guard.py:508`, `plan_gate.py:105`).
+# 즉 SDD 를 안 쓰는 레포에서 훅은 아무것도 하지 않는다.
 set -euo pipefail
 
 HARNESS_VERSION="2.0.0"
@@ -17,25 +26,30 @@ HARNESS_VERSION="2.0.0"
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TPL="$SRC/template"
 CFG="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
-DRY=0; FORCE=0
+DRY=0; FORCE=0; CFG_SET=0; SCOPE="user"
 
 usage() {
   cat <<'EOF'
-사용법: install.sh [--dry-run] [--force] [--config-dir <경로>]
+사용법: install.sh [<레포 경로>] [--dry-run] [--force] [--config-dir <경로>]
 
+  <레포 경로>        프로젝트 스코프 설치. 그 레포의 `<레포>/.claude/` 에 배치한다.
+                     커맨드 문서가 부르는 `.claude/hooks/sdd/sdd` 가 실제로 생기는 모드다.
   --dry-run          아무것도 쓰지 않고 무엇을 할지만 출력한다.
   --force            사용자가 수정한 관리 파일도 덮어쓴다.
-  --config-dir <경로> 설치 대상. 기본 $CLAUDE_CONFIG_DIR 또는 ~/.claude
+  --config-dir <경로> config 디렉토리를 직접 지정한다. 위치 인자와 함께 쓸 수 없다.
 
-설치 위치:
-  ~/.claude/commands/sdd/   ~/.claude/skills/sdd/   ~/.claude/agents/sdd/
-  ~/.claude/hooks/sdd/      ~/.claude/scripts/
-  ~/.claude/settings.json   ← hooks/env/statusLine 만 병합한다 (덮어쓰지 않는다)
+  인자가 없으면 유저 레벨: $CLAUDE_CONFIG_DIR 또는 ~/.claude
 
-레포 준비는 설치 후 각 레포에서:
-  ~/.claude/hooks/sdd/sdd init
+설치 위치 (<CFG> = 위에서 정해진 config 디렉토리):
+  <CFG>/commands/sdd/   <CFG>/skills/sdd/   <CFG>/agents/sdd/
+  <CFG>/hooks/sdd/      <CFG>/scripts/
+  <CFG>/settings.json   ← hooks/env/statusLine 만 병합한다 (덮어쓰지 않는다)
 
-종료 코드: 0 정상 / 2 템플릿 없음 / 3 python3 없음 / 4 claude 실행파일 없음
+이 스크립트는 레포의 `.sdd/`·`specs/`·`.gitignore`·`CLAUDE.md` 를 만들지 않는다.
+설치 후 레포 최상위에서 반드시 한 번:
+  <CFG>/hooks/sdd/sdd init
+
+종료 코드: 0 정상 / 1 인자 오류 / 2 템플릿 없음 / 3 python3 없음 / 4 claude 실행파일 없음
 EOF
 }
 say()  { printf '%s\n' "$*"; }
@@ -46,9 +60,15 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run)    DRY=1 ;;
     --force)      FORCE=1 ;;
-    --config-dir) shift; [ $# -gt 0 ] || die "--config-dir 에 경로가 필요하다" 1; CFG="$1" ;;
+    --config-dir) shift; [ $# -gt 0 ] || die "--config-dir 에 경로가 필요하다" 1
+                  [ "$CFG_SET" -eq 0 ] || die "설치 대상이 이미 정해졌다: $CFG" 1
+                  CFG="$1"; CFG_SET=1; SCOPE="explicit" ;;
     -h|--help)    usage; exit 0 ;;
-    *)            err "알 수 없는 인자: $1"; usage >&2; exit 1 ;;
+    # 위치 인자 = **레포 경로**. 그 레포에 프로젝트 스코프로 벤더링한다.
+    # `install.sh .` / `install.sh "$PWD"` 가 README·commands/sdd/init.md 가 안내하는 형태다.
+    *)            [ "$CFG_SET" -eq 0 ] || { err "설치 대상이 이미 정해졌다: $CFG"; usage >&2; exit 1; }
+                  [ -d "$1" ] || { err "알 수 없는 인자: $1 (디렉토리가 아니다)"; usage >&2; exit 1; }
+                  CFG="$1/.claude"; CFG_SET=1; SCOPE="project" ;;
   esac
   shift
 done
@@ -149,7 +169,7 @@ place() {  # place <src> <dest_rel> <mode>
   printf '%s\t%s\t%s\t%s\n' "$rel" "$tsha" "$dsha" "$mode" >>"$RECS"
 }
 
-say "SDD v2 설치 — 대상: $CFG"
+say "SDD v2 설치 — 대상: $CFG (스코프: $SCOPE)"
 [ "$DRY" -eq 1 ] && say "(--dry-run: 아무것도 쓰지 않는다)"
 
 # --- 1. `.claude/**` → `$CFG/**` (settings.json.tmpl 만 제외: 병합 대상이다) --
@@ -182,10 +202,10 @@ place "$TPL/.claude/settings.json.tmpl" "hooks/sdd/repo-template/settings.json" 
 # 뿐이고, 그 셋만 교체한다. **permissions 는 건드리지 않는다** — 프로젝트마다 다르고
 # 유저 전역에 강요할 성질이 아니다. 그쪽은 `sdd init` 이 레포 settings 에 넣는다.
 if [ "$DRY" -eq 0 ]; then mkdir -p "$CFG"; fi
-"$PY" - "$CFG/settings.json" "$TPL/.claude/settings.json.tmpl" "$CFG" "$DRY" <<'PYEOF'
+"$PY" - "$CFG/settings.json" "$TPL/.claude/settings.json.tmpl" "$CFG" "$DRY" "$SCOPE" <<'PYEOF'
 import json, os, sys
 
-target, tmpl_path, cfg, dry = sys.argv[1:5]
+target, tmpl_path, cfg, dry, scope = sys.argv[1:6]
 OWNED_ENV = ("SDD_AUTONOMY", "CLAUDE_CODE_STOP_HOOK_BLOCK_CAP")
 MARK = "/hooks/sdd/sdd-hook.sh"          # 우리 엔트리를 식별하는 유일한 표식
 STATUSLINE = "%s/scripts/sdd-statusline.sh" % cfg
@@ -219,13 +239,19 @@ for event in list(hooks):
         hooks[event] = kept
     else:
         hooks.pop(event, None)
+# 프로젝트 스코프에서는 `$CLAUDE_PROJECT_DIR` 이 곧 이 레포라서 템플릿 경로가 이미 정답이다.
+# 치환하면 (a) 절대 경로가 박혀 레포를 옮기면 훅이 죽고 (b) `doctor` 의 hooks 검사
+# (`doctor.py` HOOK_CMD_PREFIX = "$CLAUDE_PROJECT_DIR/.claude/hooks/sdd/sdd-hook.sh ")가
+# 정상 설치에서도 FAIL 한다. 유저 레벨에서는 반대로 치환이 **필수**다 —
+# 그대로 두면 훅이 레포 안의 없는 경로를 가리키고 게이팅 훅은 스크립트 부재를 하드 deny 로 접는다.
 for event, entries in (tmpl.get("hooks") or {}).items():
     fixed = []
     for entry in entries:
         e = json.loads(json.dumps(entry))
         for h in e.get("hooks", []):
-            h["command"] = str(h.get("command", "")).replace(
-                "$CLAUDE_PROJECT_DIR/.claude", cfg)
+            if scope != "project":
+                h["command"] = str(h.get("command", "")).replace(
+                    "$CLAUDE_PROJECT_DIR/.claude", cfg)
         fixed.append(e)
     hooks.setdefault(event, []).extend(fixed)
 if not hooks:
@@ -263,9 +289,9 @@ PYEOF
 
 # --- 4. manifest ------------------------------------------------------------
 if [ "$DRY" -eq 0 ]; then
-  "$PY" - "$RECS" "$MANIFEST" "$HARNESS_VERSION" "$TEMPLATE_REF" "$INSTALLED_AT" <<'PYEOF'
+  "$PY" - "$RECS" "$MANIFEST" "$HARNESS_VERSION" "$TEMPLATE_REF" "$INSTALLED_AT" "$SCOPE" <<'PYEOF'
 import datetime, json, os, sys
-recs, out, version, ref, installed_at = sys.argv[1:6]
+recs, out, version, ref, installed_at, scope = sys.argv[1:7]
 if not installed_at:
     installed_at = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
 files = []
@@ -275,7 +301,7 @@ for line in open(recs, encoding="utf-8"):
         continue
     path, tsha, dsha, mode = line.split("\t")
     files.append({"path": path, "template_sha": tsha, "deployed_sha": dsha, "mode": mode})
-doc = {"schema": 3, "scope": "user", "harness_version": version,
+doc = {"schema": 3, "scope": scope, "harness_version": version,
        "installed_at": installed_at, "template_ref": ref, "files": files,
        # 레포 안에서 **사용자가 소유**하는 경로. `sdd init` 이 만들되 이후 덮어쓰지 않고,
        # doctor 도 이 경로의 변경을 드리프트로 보지 않는다.
@@ -305,6 +331,12 @@ fi
 say ""
 say "다음:"
 say "  1. claude 를 재시작한다 (훅과 커맨드는 시작 시 로드된다)"
-say "  2. SDD 로 개발할 레포에서:  $CFG/hooks/sdd/sdd init"
+if [ "$SCOPE" = "project" ]; then
+  say "  2. 이 레포 최상위에서:  .claude/hooks/sdd/sdd init"
+else
+  say "  2. SDD 로 개발할 레포 최상위에서:  $CFG/hooks/sdd/sdd init"
+  say "     (유저 레벨이라 레포에 .claude/hooks/sdd/sdd 가 생기지 않는다 —"
+  say "      커맨드 문서의 그 경로 대신 위 절대 경로를 써라)"
+fi
 say "  3. /sdd:doctor 로 설치를 검증한다"
 exit 0

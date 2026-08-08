@@ -104,10 +104,15 @@ def _walk(text: str) -> Tuple[List[str], List[str]]:
     inner: List[str] = []
     buf: List[str] = []
     quote: Optional[str] = None
+    escaped = False
     i, n = 0, len(text)
     while i < n:
         ch = text[i]
+        # `prev_escaped` 는 **직전 글자가 역슬래시로 이스케이프됐는가**다. `#` 이 주석인지는
+        # 앞 글자가 진짜 단어 경계인지에 달려 있고, `a\ #b` 의 공백은 경계가 아니다.
+        prev_escaped, escaped = escaped, False
         if ch == "\\" and quote != "'" and i + 1 < n:
+            escaped = True
             buf.append(ch); buf.append(text[i + 1]); i += 2; continue
         if quote == "'":
             buf.append(ch)
@@ -154,6 +159,12 @@ def _walk(text: str) -> Tuple[List[str], List[str]]:
             buf.append(ch); i += 1; continue
         if quote:                       # 큰따옴표 안에서는 분리자가 그냥 문자다
             buf.append(ch); i += 1; continue
+        if ch == "#" and not prev_escaped and _is_comment_start(text, i):
+            # 주석은 개행에서 끝난다. 개행 자체는 **분리자로 남겨야** 다음 줄이 별개 명령이
+            # 된다 — 여기서 개행까지 먹으면 `# 주석 \⏎git push` 의 다음 줄이 사라진다(AC-04).
+            newline = text.find("\n", i)
+            i = n if newline < 0 else newline
+            continue
         if ch == "&":
             prev = buf[-1] if buf else ""
             nxt = text[i + 1] if i + 1 < n else ""
@@ -191,13 +202,32 @@ def segments(cmd: str, _depth: int = 0) -> List[str]:
 _HEREDOC_RE = re.compile(r"<<-?\s*(?:'([^']*)'|\"([^\"]*)\"|\\(\S+)|([A-Za-z_][A-Za-z0-9_]*))")
 
 
-def _heredoc_ops(line: str) -> List[Tuple[str, bool, bool]]:
+#: 이 문자 **뒤**의 `#` 은 새 단어의 첫 글자다 — 즉 주석의 시작이다.
+_WORD_BREAK = " \t\n;|&()<>"
+
+
+def _is_comment_start(text: str, index: int) -> bool:
+    """따옴표 밖의 `text[index] == '#'` 이 주석의 시작인가. `a#b` 의 `#` 은 리터럴이다.
+
+    틀리는 방향을 고정한다. 주석이 아닌 것을 주석으로 보면 그 줄을 **이어 붙이지 않아**
+    다음 줄이 따로 검사된다 — 검사가 늘어날 뿐이다. 반대로 진짜 주석을 놓치면 다음 줄이
+    주석 안으로 빨려 들어가 판정자에게 도달조차 하지 못한다 — 그것이 우회다.
+    """
+    return index == 0 or text[index - 1] in _WORD_BREAK
+
+
+def _heredoc_ops(line: str,
+                 quote: Optional[str] = None) -> Tuple[List[Tuple[str, bool, bool]], Optional[str]]:
     """한 줄에서 heredoc 연산자를 따옴표 상태를 보며 뽑는다.
 
-    반환: `(delimiter, quoted, dash)` 목록. `<<<`(here-string)은 heredoc 이 아니므로 제외한다.
+    `quote` 는 **앞 줄에서 넘어온** 인용 상태이고, 반환값의 둘째 항이 이 줄을 지난 뒤의
+    상태다. 줄마다 상태를 초기화하면 여러 줄 문자열 **안의** `<<'EOF'` 를 진짜 heredoc 으로
+    읽고, 뒤따르는 실제 명령을 "본문" 으로 삭제한다 (AC-02 우회).
+
+    반환: `((delimiter, quoted, dash) 목록, 줄 끝의 인용 상태)`.
+    `<<<`(here-string)은 heredoc 이 아니므로 제외한다.
     """
     out: List[Tuple[str, bool, bool]] = []
-    quote: Optional[str] = None
     index, length = 0, len(line)
     while index < length:
         char = line[index]
@@ -213,6 +243,8 @@ def _heredoc_ops(line: str) -> List[Tuple[str, bool, bool]]:
             quote = char
             index += 1
             continue
+        if char == "#" and _is_comment_start(line, index):
+            break               # 주석 안의 `<<EOF` 는 heredoc 이 아니다. 인용 상태는 그대로다
         if char == "<" and line[index + 1:index + 2] == "<":
             if line[index + 2:index + 3] == "<":      # here-string
                 index += 3
@@ -228,7 +260,7 @@ def _heredoc_ops(line: str) -> List[Tuple[str, bool, bool]]:
             index = hit.end()
             continue
         index += 1
-    return out
+    return out, quote
 
 
 def strip_quoted_heredocs(text: str) -> str:
@@ -243,17 +275,23 @@ def strip_quoted_heredocs(text: str) -> str:
 
     **비인용 heredoc(`<<EOF`)은 건드리지 않는다.** 거기서는 `$(...)` 가 실제로 실행되므로
     계속 검사 대상이어야 한다. 그것이 이 함수가 delimiter 의 인용 여부를 보는 유일한 이유다.
+
+    인용 상태는 **줄을 넘어 이어진다**. 여러 줄 문자열 안의 `<<'EOF'` 를 heredoc 으로 읽으면
+    그 뒤의 실제 명령이 본문으로 분류돼 사라지고, 지우는 쪽은 오탐이 아니라 우회다(AC-02).
+    heredoc **본문**은 데이터이므로 인용 상태를 갱신하지 않는다 — 명령줄만 갱신한다.
     """
     if "<<" not in text:
         return text
     lines = text.splitlines(keepends=True)
     out: List[str] = []
     index = 0
+    quote: Optional[str] = None
     while index < len(lines):
         line = lines[index]
         out.append(line)
         index += 1
-        for delim, quoted, dash in _heredoc_ops(line):
+        ops, quote = _heredoc_ops(line, quote)
+        for delim, quoted, dash in ops:
             body: List[str] = []
             while index < len(lines):
                 candidate = lines[index]
@@ -278,14 +316,31 @@ def strip_continuations(text: str) -> str:
     작은따옴표 안을 건드리지 않는 이유는 거기서 `\\`+개행이 **리터럴 두 글자**이기 때문이다.
     무조건 지우면 인용된 문자열의 내용이 바뀌고, 그 문자열이 경로였다면 가드가 검사하는
     대상이 실제와 달라진다 — 검사 대상을 조용히 바꾸는 것은 가드에서 가장 나쁜 실패다.
+
+    **주석 안에서도 연속이 아니다.** 주석은 개행에서 끝나므로 bash 는 `# 주석 \\` 다음 줄을
+    그냥 실행한다. 여기서 이어 붙이면 다음 줄이 주석 안으로 들어가고 `shlex(comments=True)`
+    가 통째로 잘라내, 실행되는 명령이 판정자에게 도달하지 않는다 (AC-04 우회).
     """
     out: List[str] = []
     index, length = 0, len(text)
-    in_single = in_double = False
+    in_single = in_double = in_comment = False
+    escaped = False
     while index < length:
         char = text[index]
+        prev_escaped, escaped = escaped, False
+        if in_comment:
+            # 주석 안은 전부 리터럴이다 — `\\`는 이스케이프도 줄 연속도 아니고, 개행에서 끝난다.
+            in_comment = char != "\n"
+            out.append(char)
+            index += 1
+            continue
         if in_single:
             in_single = char != "'"
+            out.append(char)
+            index += 1
+            continue
+        if char == "#" and not in_double and not prev_escaped and _is_comment_start(text, index):
+            in_comment = True
             out.append(char)
             index += 1
             continue
@@ -296,6 +351,7 @@ def strip_continuations(text: str) -> str:
                 continue
             out.append(char)
             out.append(nxt)         # 이스케이프된 글자는 따옴표 판정에서 제외한다
+            escaped = True
             index += 2
             continue
         if char == "'" and not in_double:

@@ -50,12 +50,8 @@ def _ticket(plan, root: str, session_id: str):
             data = io.read_json(path, default=None)
         except Exception:
             return None  # 손상된 티켓은 통과권이 아니다 (fail-closed)
-        if not isinstance(data, dict):
-            return None
-        # 게이트 id 는 **문자열**이다. 여기서 int() 로 읽으면 언제나 0 이 되어 이 검사가
-        # 통째로 무효화된다 — 티켓 파일명과 내용의 불일치를 잡는 것이 이 줄의 전부다.
-        if str(data.get("gate") or "").strip().upper() != gate:
-            return None
+        if not plan.ticket_matches(data, gate):
+            return None  # 손상·불일치 티켓은 통과권이 아니다 (fail-closed)
         if io.expired(data.get("expires_at")):
             return None
         return gate, data

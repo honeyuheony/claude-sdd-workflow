@@ -103,6 +103,21 @@ def gate_id(value: Any) -> str:
     return gid
 
 
+def ticket_matches(data: Any, gate: str) -> bool:
+    """티켓 파일명의 게이트와 내용의 게이트가 같은가. 알 수 없는 값은 False (fail-closed).
+
+    `plan_gate` 와 `plan_record` 가 **같은 규칙**으로 티켓을 판정해야 한다. 한쪽만 느슨해지면
+    게이트는 통과시키는데 레코드는 안 생기는(또는 그 반대) 비대칭이 조용히 생긴다.
+    정규화 규칙의 단일 출처는 `gate_id` 이고 이 술어가 그것을 두 훅에 전달한다.
+    """
+    if not isinstance(data, dict):
+        return False
+    try:
+        return gate_id(data.get("gate")) == gate
+    except PlanError:
+        return False
+
+
 def gate_label(gate: str) -> str:
     """사람이 읽는 게이트 이름 — `A (Part 1)` / `B (Part 2+3+4)`."""
     return "%s (Part %s)" % (gate, "+".join(str(p) for p in GATES[gate]))

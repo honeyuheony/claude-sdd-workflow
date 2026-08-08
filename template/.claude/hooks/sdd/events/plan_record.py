@@ -102,8 +102,7 @@ def _claim_ticket(plan, io, root: str, session_id: str):
             return None  # 다른 프로세스가 먼저 소비했다
         except OSError:
             return None
-        # 게이트 id 는 문자열이다 — int() 로 읽으면 이 불일치 검사가 조용히 무효화된다.
-        if not isinstance(data, dict) or str(data.get("gate") or "").strip().upper() != gate:
+        if not plan.ticket_matches(data, gate):
             return None
         if io.expired(data.get("expires_at")):
             io.log("plan-record: 만료된 티켓 gate=%s 를 소비만 하고 기록하지 않는다" % gate, root)
@@ -135,9 +134,12 @@ def _match_gate_by_hash(plan, io, root: str, feature: str, md: str, approved_tex
     hits = [g for g, body in gate_bodies.items()
             if body is not None and plan.sha256_normalized(body) == target]
     if len(hits) != 1:
-        # 0건이면 편집 승인이거나 다른 문서다. 2건 이상이면 같은 본문의 게이트가 둘이라
-        # 어느 쪽을 승인한 것인지 **판정할 수 없다**. 둘 다 기록하지 않는다. 게이트가 2개뿐인
-        # 지금 이 분기는 사실상 발화하지 않지만, 판정 불가를 기록으로 접는 방어는 남긴다.
+        # 0건이면 편집 승인이거나 다른 문서다 — 정상 경로다.
+        # 2건 이상이면 같은 본문의 게이트가 둘이라 어느 쪽을 승인한 것인지 **판정할 수 없다**.
+        # 게이트가 A·B 둘뿐인 지금 그 분기는 도달 불가능하다: `gate_body` 는 파트 본문을
+        # 헤딩 줄부터 잇고(`_parts_with_lines`), `normalize_text` 는 숫자를 바꾸지 않으므로
+        # A 와 B 의 첫 줄은 서로 다른 `## Part N` 이라 해시가 같아질 수 없다.
+        # 그래도 남긴다 — `GATES` 를 늘리면 그 즉시 되살아나는 방어다.
         if hits:
             io.log("plan-record: 해시 폴백 모호 — 게이트 %s 가 같은 본문이다. 기록하지 않는다"
                    % ", ".join(hits), root)

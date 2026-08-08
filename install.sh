@@ -26,7 +26,9 @@ HARNESS_VERSION="2.0.0"
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TPL="$SRC/template"
 CFG="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
-DRY=0; FORCE=0; CFG_SET=0; SCOPE="user"
+# SCOPE 가 곧 "대상이 정해졌는가" 다 — `user` 는 아무도 지정하지 않은 기본값이다.
+# 별도의 CFG_SET 플래그를 두면 둘이 어긋날 수 있고, 한쪽만 세팅하는 실수가 조용히 통과한다.
+DRY=0; FORCE=0; SCOPE="user"
 
 usage() {
   cat <<'EOF'
@@ -55,20 +57,23 @@ EOF
 say()  { printf '%s\n' "$*"; }
 err()  { printf '%s\n' "$*" >&2; }
 die()  { err "오류: $1"; exit "$2"; }
+# 인자 오류는 전부 사용법을 함께 낸다. 인자 순서에 따라 사용법이 나오기도 하고 안 나오기도 하면
+# 사용자는 그 차이를 자기 실수의 단서로 오해한다.
+die_usage() { err "오류: $1"; usage >&2; exit 1; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run)    DRY=1 ;;
     --force)      FORCE=1 ;;
-    --config-dir) shift; [ $# -gt 0 ] || die "--config-dir 에 경로가 필요하다" 1
-                  [ "$CFG_SET" -eq 0 ] || die "설치 대상이 이미 정해졌다: $CFG" 1
-                  CFG="$1"; CFG_SET=1; SCOPE="explicit" ;;
+    --config-dir) shift; [ $# -gt 0 ] || die_usage "--config-dir 에 경로가 필요하다"
+                  [ "$SCOPE" = user ] || die_usage "설치 대상이 이미 정해졌다: $CFG"
+                  CFG="$1"; SCOPE="explicit" ;;
     -h|--help)    usage; exit 0 ;;
     # 위치 인자 = **레포 경로**. 그 레포에 프로젝트 스코프로 벤더링한다.
     # `install.sh .` / `install.sh "$PWD"` 가 README·commands/sdd/init.md 가 안내하는 형태다.
-    *)            [ "$CFG_SET" -eq 0 ] || { err "설치 대상이 이미 정해졌다: $CFG"; usage >&2; exit 1; }
-                  [ -d "$1" ] || { err "알 수 없는 인자: $1 (디렉토리가 아니다)"; usage >&2; exit 1; }
-                  CFG="$1/.claude"; CFG_SET=1; SCOPE="project" ;;
+    *)            [ "$SCOPE" = user ] || die_usage "설치 대상이 이미 정해졌다: $CFG"
+                  [ -d "$1" ] || die_usage "알 수 없는 인자: $1 (디렉토리가 아니다)"
+                  CFG="$1/.claude"; SCOPE="project" ;;
   esac
   shift
 done

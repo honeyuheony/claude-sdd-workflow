@@ -970,8 +970,13 @@ def cmd_review(ctx: Ctx) -> Dict[str, Any]:
         raise RunnerError("plan.md 에 게이트 %s 의 Part 본문이 없다 — 없는 파트를 제출하지 않는다"
                           % plan.gate_label(gate), 1)
     sid = _session_id(ctx)
+    # 라운드를 여기서 세어 넘긴다. 안 넘기면 `mint_ticket` 이 스스로 `gate_status` 를 부르는데
+    # 그쪽은 `md` 를 몰라 plan.md 를 디스크에서 다시 읽고, 무엇보다 **응답의 `gates` 표와 다른
+    # 스냅샷**이 된다 — 티켓의 round 와 표의 상태가 원칙상 어긋날 수 있다.
+    statuses = plan.gate_status(ctx.root, feat, md)
     try:
-        minted = plan.mint_ticket(ctx.root, sid, gate, feat, ttl_s=ctx.num("ttl", plan.TICKET_TTL_S))
+        minted = plan.mint_ticket(ctx.root, sid, gate, feat, ttl_s=ctx.num("ttl", plan.TICKET_TTL_S),
+                                  round_no=int((statuses.get(gate) or {}).get("rounds") or 0) + 1)
     except plan.PlanError as exc:
         raise RunnerError(str(exc), 2) from exc
     # 티켓과 **같은 자리에서** 세션 활성 feature 를 고정한다. 이것이 없으면 `plan_gate` 와
@@ -979,7 +984,6 @@ def cmd_review(ctx: Ctx) -> Dict[str, Any]:
     # 즉 승인 레코드가 영원히 생기지 않고 phase 는 `planned` 로 갈 수 없다.
     # 여기서 쓰는 이유는 `--feature` 로 값이 **이미 확정**돼 있어 추측이 없기 때문이다.
     active = project.set_active_feature(ctx.root, sid, feat)
-    statuses = plan.gate_status(ctx.root, feat, md)
     return {"ok": True, "feature": feat, "gate": gate, "parts": list(plan.GATES[gate]),
             "session_id": sid,
             "ticket": project.rel(ctx.root, minted["path"]), "round": minted["ticket"]["round"],

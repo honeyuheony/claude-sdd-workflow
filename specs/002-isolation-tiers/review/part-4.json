@@ -1,0 +1,19 @@
+{
+  "schema": 2,
+  "part": 4,
+  "feature": "002-isolation-tiers",
+  "verdict": "approved",
+  "backend": "native",
+  "recorded_by": "hook:post-exit-plan-mode",
+  "session_id": "6dd8f150-080a-47e1-95fa-e1d36fbe8957",
+  "at": "2026-08-08T06:26:11Z",
+  "content": "## Part 4: Risks & Verification\n\n### 위험\n\n| 위험 | 영향 | 완화 | 도메인 |\n|---|---|---|---|\n| 정적 스캐너 **미탐** — 픽스처를 간접 참조(재수출·동적 이름·다른 파일의 헬퍼 경유)하면 못 잡는다. 그 태스크는 L1 로 남는다 | L2 여야 할 두 태스크가 병렬로 돌아 **같은 포트·같은 DB 를 동시에 친다.** 하네스가 막으려던 바로 그 사고이고, 실패가 조용하다 | `docker_test_default` 규칙 4 가 그물이다 — 루트 conftest 에 docker 심볼이 있으면 증명 전까지 전부 L2. 이 그물이 실제로 작동하는지 T003 에서 실측한다. 그래도 남는 구멍은 `isolation:` 명시로 사람이 덮는다 | global |\n| 정적 스캐너 **오탐** — 픽스처 이름이 주석·문자열·무관한 식별자로 등장해도 히트한다(현재 구현은 `\\b이름\\b` 정규식이다) | 불필요한 L2 가 늘어 test-lease 경합으로 빌드가 직렬화된다. 느려질 뿐 틀리지는 않는다 | 보수적 방향의 오차라 수용한다. `isolation_source` 에 **어느 이름이 걸렸는지** 남기므로 사람이 오탐을 즉시 식별할 수 있다 | — |\n| L3 증가 — `pyproject.toml`·`uv.lock` 은 흔한 write 라 예상보다 많은 태스크가 L3 가 될 수 있다 | L3 는 빈 필드를 요구하므로 병렬성이 통째로 사라진다. 4-way 빌드가 사실상 직렬이 된다 | 컴파일 요약에 티어 분포를 인쇄해 **승인 전에** 보이게 한다. 과하면 `shared_build_paths` 를 좁히는 것이 정답이고 그 판단은 사람이 한다 | — |\n| `writes` 글롭과 스캔 결과 경로의 매칭 규칙 불일치 — 글롭 의미론(§5.4)과 `project.rel` 경로 표기가 어긋나면 교차가 언제나 공집합이 된다 | 규칙 3 이 **항상 거짓**이 되어 아무도 L2 가 안 된다. 조용한 무효화라 테스트 없이는 안 보인다 | T001 에 \"히트가 실제로 잡히는\" 양성 케이스와 \"안 걸려야 하는\" 음성 케이스를 **둘 다** 넣는다. 양성 케이스가 없으면 이 위험이 그대로 남는다 | — |\n| 기존 `001-effort-routing` 의 `plan.md` 를 재컴파일하면 티어가 바뀐다 | 001 은 이미 closed 라 실해는 없지만, 재컴파일 시 `state.json` 의 티어가 달라져 기록이 어긋난다 | Part 1 Out-of-Scope 에 소급 재계산을 명시적으로 제외했다. 001 을 재컴파일하지 않는다 | — |\n| 문서를 코드에 맞추면서 `python-conventions` 의 다른 서술과 어긋난다 | SKILL 이 자기모순을 갖게 되고, 다음 사람이 어느 쪽을 믿을지 모른다 | T004 에서 규칙 1·3 만 고치고 그 두 곳이 SKILL 안의 다른 언급(43줄 alembic, 96줄)과 충돌하지 않는지 확인한다 | — |\n\n### 검증 기준\n\n| 검증 항목 | 방법 | 기대 결과 |\n|---|---|---|\n| 판정 순서가 문서와 같다 | `pytest -k isolation_tier` | exit 0 |\n| 공유 빌드 경로 → L3, 근거 문자열에 걸린 글롭이 남는다 | `pytest -k shared_build_path` | exit 0 |\n| 선언이 계산을 이긴다 | `pytest -k declared_beats_computed` | exit 0 |\n| `computed:pending` 0건 | `pytest -k no_pending_isolation_source` | exit 0 |\n| 기존 티어 효과 7건 무손상 | `bash tests/run-all.sh` | exit 0 |\n| docker 픽스처 양성 케이스가 **실제로** L2 를 만든다 | T001 의 양성 케이스 | exit 0 |\n\n### 무효화 신호 (롤백 트리거)\n\n- 규칙 3 이 어떤 입력으로도 발동하지 않는다 → 경로 매칭이 깨진 것이다. 이 계획의 규칙 3 은 무효다.\n- 컴파일 요약의 티어 분포가 **전부 L3** 다 → `shared_build_paths` 기본값이 이 레포에 과하다.\n  계산이 아니라 config 기본값을 다시 봐야 한다.\n- `plan-compile` 이 픽스처 스캔 때문에 눈에 띄게 느려진다(체감 1초 이상) → 컴파일 시점 스캔이\n  틀린 선택이다. 증거 수집을 build 시점으로 옮기는 설계로 되돌아간다.",
+  "content_sha256": "6f3624bd438f4757dea1fb2b5b9bcde144076eb6decc54184a4bb7b5f0c19ca3",
+  "plan_sha256": "ce145ed079e8cb6f27d1d0a6ba76b46a990892033ffcdec520bdf4bbeb159a72",
+  "approved_text_sha256": "6f3624bd438f4757dea1fb2b5b9bcde144076eb6decc54184a4bb7b5f0c19ca3",
+  "edited_by_user": false,
+  "rounds": 1,
+  "identified_by": "ticket",
+  "annotations_open": 0,
+  "bypass_reason": "주석 리뷰가 실제로 있었는지 하네스가 확인할 수 없다 — 승인 자체는 사람이 한 것이 맞다(PostToolUse)"
+}

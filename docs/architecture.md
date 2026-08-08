@@ -391,10 +391,41 @@ L0 의 read-only 성질이 **프롬프트가 아니라 리스 부재로** 강제
 → 그 결과 **L0 태스크에는 `||` 를 달 수 없다**(하드 룰 2: writes 가 없으면 유도도 실패). '읽기 전용이니 당연히
 병렬 안전'이라는 직관과 반대다. writes 없는 태스크는 항상 경고 1건을 동반한다.
 
-**D-28 (티어 계산 — 경로 휴리스틱 → 수집 증거).** `isolation:` 명시 → 그것이 이김 / writes 없음 → L0 /
-`shared_build_paths` 교집합 → L3 / **픽스처 스캔**(`--collect-only --fixtures-per-test` 결과 ∩
-`docker_fixture_names`) → L2 / 루트 `tests/conftest.py` 에 DB·docker 심볼이 있으면 기본값 L2 / 그 외 L1.
-스캔 실행 실패는 **L2 로 보수적 강등 + `degradations.json` 기록**이다.
+L0 는 위 표의 서브에이전트 역할(렌즈·크리틱·저지·드래프터)에만 쓰인다. **티어 계산은 L0 를 내보내지 않는다** —
+`schedule._dispatch` 는 `L3` 만 특별 취급하고 L0/L1/L2 는 전부 같은 경로(풀 슬롯 + 리스)를 타므로,
+계산이 L0 를 찍으면 **기록만 L0 이고 동작은 L1** 인 거짓 티어가 된다. writes 없는 태스크는 `L1` +
+`computed:no-writes` + 경고로 기록한다. L0 를 스케줄러에 배선하는 것은 별개 feature 다.
+
+**D-28 (티어 계산 — 경로 휴리스틱 → 수집 증거).** 판정은 `plan.isolation_for(task, config, evidence)`
+한 곳이고 `(level, source)` 를 돌려준다. `isolation:` 명시 → 그것이 이김(`declared`) / writes 없음 →
+L1 (`computed:no-writes`) / `shared_build_paths` 교집합 → L3 (`computed:shared-build-path:<글롭>`) /
+**정적 픽스처 스캔 히트 ∩ 태스크 소유 파일**(`writes` 글롭 + `verify` 경로 토큰) → L2
+(`computed:docker-fixture:<이름>`) / 루트 `conftest.py`(깊이 ≤ 2) 히트면 `docker_test_default`
+(`computed:docker-default`) / 그 외 L1 (`computed:default`).
+`source` 가 **어느 규칙이 발동했는지** 말하는 것이 계약이다 — `computed:` 하나로 뭉개면 티어가 다시 불투명해진다.
+
+증거 **부재**와 증거 **실패**는 다르다. 부재(단위 테스트·`--no-write` 미리보기)는 규칙 3·4 를 건너뛰고
+L1 (`computed:no-evidence`) + 경고, 수집 실패(스캔 예외·truncated)는 **L2 로 보수적 강등
+(`computed:scan-failed`) + `degradations` 기록**이다. 둘을 같게 처리하면 미리보기 한 번에 전 태스크가
+L2 가 되어 병렬성이 통째로 사라진다. `isolation.fixture_scan = false` 는 규칙 3·4 를 끄고
+L1 (`computed:fixture-scan-off`) + 경고다.
+
+**D-28a (티어 계산 시점과 증거 흐름).** 티어는 **`plan-compile` 시점**에 정해져 `state.tasks[].isolation`
+에 굳는다 — build 시점이 아니다. 사람이 `plan.md` 를 승인할 때 병렬성을 보고 승인해야 하기 때문이다
+(그 대가로 증거는 승인 시점의 스냅샷이다). `plan.compile()` 은 마크다운과 config 만 받는 **순수 함수**로
+남기고, 파일시스템 증거는 러너가 모아 인자로 넘긴다:
+
+```
+cmd_plan_compile (runner.py)
+  └─ _docker_fixture_scan(ctx)      기존 init detect 스캐너 재사용. pytest 를 띄우지 않는다
+       → {"fixtures": {이름: [rel 경로]}, "truncated": bool, "docker_suite": bool}
+  └─ evidence = {"scanned": True, "docker_fixtures": …, "truncated": …, "error": None}
+  └─ plan.compile(md, cfg, evidence=evidence)
+       └─ 태스크마다 isolation_for(task, cfg, evidence) → (level, source)
+```
+
+`compile()` 안에서 직접 FS 를 훑지 않는다 — 그러면 `test_plan.py` 전체가 tmpdir 픽스처를 요구하게 된다.
+스캐너는 정적이라 **미탐**(재수출·동적 이름·헬퍼 경유)이 남고, 그 그물이 규칙 4 다.
 
 **D-29 (슬롯 고정).** `git checkout -B` 는 "already checked out" 가드를 우회해 두 슬롯이 같은 브랜치를
 가리키게 만든다(F-18). 확정: ① 슬롯은 태스크 생애 동안 고정(`state.tasks[].slot` 이 권위),

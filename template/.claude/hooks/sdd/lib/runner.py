@@ -1054,6 +1054,32 @@ def cmd_task(ctx: Ctx) -> Dict[str, Any]:
     return out
 
 
+# ── residue ─────────────────────────────────────────────────────────────────
+def cmd_residue(ctx: Ctx) -> Dict[str, Any]:
+    """`sdd residue [--consume <goal_id|파일명|all> --reason R]`
+
+    인자 없이 부르면 미소비 목록만 낸다(읽기 전용). `--consume` 은 `--skip` 과 같은
+    형태를 쓴다 — 값을 받거나, 대상을 위치 인자로 두고 단독 플래그로 쓴다.
+    """
+    consume = ctx.args.get("consume")
+    if not consume:
+        pending = schedule.pending_residue(ctx.root)
+        return {"ok": True, "pending": len(pending), "list": pending,
+                "degradations": ctx.degradations}
+    sel = consume if isinstance(consume, str) else (ctx.rest[0] if ctx.rest else "")
+    if not sel:
+        raise RunnerError("`sdd residue --consume <goal_id|파일명|all> --reason R`", 2)
+    try:
+        out = schedule.consume_residue(ctx.root, str(sel), str(ctx.opt("reason") or ""),
+                                       by="runner:residue/%s" % ctx.run_id)
+    except ValueError as exc:
+        raise RunnerError(str(exc), 2) from exc
+    except schedule.ScheduleError as exc:
+        raise RunnerError(str(exc), 2) from exc
+    out["degradations"] = ctx.degradations
+    return out
+
+
 # ── testlease ───────────────────────────────────────────────────────────────
 def cmd_testlease(ctx: Ctx) -> Dict[str, Any]:
     action = (ctx.rest[0] if ctx.rest else "").strip()

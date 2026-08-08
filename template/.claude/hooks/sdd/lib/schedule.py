@@ -262,6 +262,50 @@ def pending_residue(root: str) -> "List[Dict[str, Any]]":
     return out
 
 
+def _residue_matches(entry: Dict[str, Any], rel: str, selector: str) -> bool:
+    if selector == "all":
+        return True
+    return selector in (str(entry.get("goal_id") or ""), rel, os.path.basename(rel))
+
+
+def consume_residue(root: str, selector: str, reason: str, *,
+                    by: str = "runner:residue") -> Dict[str, Any]:
+    """미소비 residue 를 소비 처리한다. `selector` 는 goal_id · 파일명 · `all`.
+
+    실주행에서 드러난 구멍: `consumed_at` 은 `write_residue` 가 `None` 으로 쓰는 것이
+    전부였고 **채우는 코드가 어디에도 없었다.** 축소판에는 이것을 소비할 goal 루프가
+    없으므로(위 `pending_residue` 독스트링이 말하는 그 루프다) 잔여물은 원인이 해소된
+    뒤에도 영구히 미소비로 남았고, SessionStart 브리핑이 매 세션 같은 경고를 반복했다.
+    **매번 나오는 경고는 신호가 아니라 소음이다** — 신호를 지키려면 끌 수 있어야 한다.
+
+    이것은 종료 사유를 세탁하지 않는다. 파일은 그대로 남고 `consumed_reason` 에 처분
+    근거가 덧붙을 뿐이다. 그래서 `--reason` 이 필수다 (`--skip` 과 같은 규칙, D-16).
+    """
+    if not str(reason or "").strip():
+        raise ValueError("residue 소비에는 --reason 이 필수다. 사유 없는 소비는 은폐다.")
+    sel = str(selector or "").strip()
+    if not sel:
+        raise ScheduleError("소비 대상을 지정하라: goal_id · 파일명 · all")
+    now = io.now_iso()
+    consumed: List[Dict[str, Any]] = []
+    for entry in pending_residue(root):
+        rel = str(entry.get("path") or "")
+        if not _residue_matches(entry, rel, sel):
+            continue
+        record = {k: v for k, v in entry.items() if k != "path"}   # 조회용 키는 파일에 안 쓴다
+        record.update({"consumed_at": now, "consumed_by": by,
+                       "consumed_reason": str(reason).strip()})
+        io.write_json(os.path.join(root, rel), record)
+        consumed.append({"path": rel, "goal_id": record.get("goal_id"),
+                         "exit_kind": record.get("exit_kind")})
+    remaining = pending_residue(root)
+    io.log("residue consume %s: %d건 소비, %d건 남음 (%s)"
+           % (sel, len(consumed), len(remaining), str(reason).strip()), root)
+    return {"ok": bool(consumed), "selector": sel, "consumed": consumed,
+            "remaining": len(remaining), "reason": str(reason).strip(),
+            "error": None if consumed else "일치하는 미소비 residue 가 없다: %s" % sel}
+
+
 def issue(summary: str, action: str, source: str = "integrator") -> Dict[str, Any]:
     """residue `remaining_issues[]` 1건. blocking 만 자동 수정 라우팅 대상이다 (§11.4)."""
     return {"severity": "blocking", "file": None, "line": None,

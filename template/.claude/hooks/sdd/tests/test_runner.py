@@ -23,7 +23,7 @@ from importlib.machinery import SourceFileLoader
 from tests.conftest import (HOOKS_DIR, SddTestCase, dead_pid, isolated_env,  # noqa: E402
                             make_project)
 
-from lib import doctor, project, runner, spawn, state  # noqa: E402
+from lib import doctor, project, runner, schedule, spawn, state  # noqa: E402
 
 CLI_PATH = os.path.join(HOOKS_DIR, "sdd")
 
@@ -65,7 +65,7 @@ class TestArgParser(unittest.TestCase):
     def test_every_manifest_subcommand_is_dispatchable(self) -> None:
         expected = {"init", "plan-compile", "review", "build", "watch",
                     "verify", "close", "status", "doctor", "task",
-                    "testlease", "abort", "telemetry", "config"}
+                    "testlease", "abort", "telemetry", "config", "residue"}
         self.assertEqual(expected, set(self.cli.COMMANDS))
         for name, (handler, _detach) in self.cli.COMMANDS.items():
             target = "detect" if name == "init" else handler
@@ -427,6 +427,33 @@ class TestCliProcess(SddTestCase):
         payload = json.loads(lines[0])
         self.assertTrue(payload["ok"])
         self.assertEqual(os.path.realpath(root), payload["root"])
+
+    def test_residue_lists_pending_without_arguments(self) -> None:
+        root = self.project()
+        proc = self.run_cli(root, "residue")
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        payload = json.loads(proc.stdout)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(0, payload["pending"])
+        self.assertEqual([], payload["list"])
+
+    def test_residue_consume_without_reason_exits_2(self) -> None:
+        """사유 없는 소비는 종료 사유의 은폐다 — 조용히 성공시키지 않는다 (D-16)."""
+        root = self.project()
+        proc = self.run_cli(root, "residue", "--consume", "all")
+        self.assertEqual(2, proc.returncode, proc.stdout)
+        self.assertIn("reason", json.loads(proc.stdout)["error"])
+
+    def test_residue_consume_marks_the_file(self) -> None:
+        root = self.project()
+        path = schedule.write_residue(root, "001-x", "r_cli", "verify_fail",
+                                      remaining=[schedule.issue("무엇", "어떻게")])
+        proc = self.run_cli(root, "residue", "--consume", "r_cli", "--reason", "재실행으로 해소")
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        payload = json.loads(proc.stdout)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(0, payload["remaining"])
+        self.assertTrue(json.loads(open(path, encoding="utf-8").read())["consumed_at"])
 
     def test_unresolvable_root_exits_3_with_json(self) -> None:
         proc = self.run_cli(self.tmpdir, "status")

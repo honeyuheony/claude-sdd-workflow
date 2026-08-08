@@ -835,6 +835,89 @@ class TestEndToEnd(SddTestCase):
         self.assertTrue(report["residue"])
 
 
+# ── typed residue 처분 ──────────────────────────────────────────────────────
+class TestResidueConsumption(SddTestCase):
+    """실주행 결함: residue 는 **쓰기 전용**이었다.
+
+    `write_residue` 가 `consumed_at: None` 을 쓰는 것이 전부였고 그것을 채우는 코드가
+    레포 어디에도 없었다. 축소판에는 이것을 소비할 goal 루프가 없으므로(`pending_residue`
+    독스트링이 말하는 그 루프다) 잔여물은 원인이 해소된 뒤에도 영구히 미소비로 남았고,
+    SessionStart 브리핑이 매 세션 "미소비 residue N건" 을 반복했다.
+    **매번 나오는 경고는 신호가 아니라 소음이다.**
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.project(git_init=False)
+
+    def _write(self, run_id, exit_kind="verify_fail"):
+        return schedule.write_residue(self.root, FEATURE, run_id, exit_kind,
+                                      remaining=[schedule.issue("무엇이 남았나", "무엇을 하라")],
+                                      next_actions=["처분하라"])
+
+    def _pending_ids(self):
+        return [entry["goal_id"] for entry in schedule.pending_residue(self.root)]
+
+    def test_consumed_entry_drops_out_of_pending(self):
+        path = self._write("r_one")
+        self.assertEqual(["r_one"], self._pending_ids())
+        out = schedule.consume_residue(self.root, "r_one", "T003 이 done 이라 해소됐다")
+        self.assertTrue(out["ok"])
+        self.assertEqual(1, len(out["consumed"]))
+        self.assertEqual([], self._pending_ids())
+        data = io.read_json(path, default={})
+        self.assertTrue(data["consumed_at"])
+        self.assertIn("해소", data["consumed_reason"])
+        # 소비는 종료 사유를 **지우지 않는다** — 파일은 남고 근거만 덧붙는다.
+        self.assertTrue(data["remaining_issues"])
+        self.assertEqual("verify_fail", data["exit_kind"])
+        # `pending_residue` 가 조회용으로 붙이는 `path` 가 파일에 새지 않는다.
+        self.assertNotIn("path", data)
+
+    def test_selector_only_touches_matching_entries(self):
+        self._write("r_one")
+        self._write("r_two")
+        out = schedule.consume_residue(self.root, "r_two", "정리")
+        self.assertTrue(out["ok"])
+        self.assertEqual(["r_one"], self._pending_ids())
+        self.assertEqual(1, out["remaining"])
+
+    def test_all_consumes_every_pending_entry(self):
+        self._write("r_one")
+        self._write("r_two")
+        out = schedule.consume_residue(self.root, "all", "빌드 재실행으로 전부 해소")
+        self.assertEqual(2, len(out["consumed"]))
+        self.assertEqual([], self._pending_ids())
+
+    def test_file_name_selects_a_single_entry(self):
+        path = self._write("r_one")
+        self._write("r_two")
+        out = schedule.consume_residue(self.root, os.path.basename(path), "정리")
+        self.assertTrue(out["ok"])
+        self.assertEqual(["r_two"], self._pending_ids())
+
+    def test_unmatched_selector_is_not_a_silent_success(self):
+        self._write("r_one")
+        out = schedule.consume_residue(self.root, "r_없음", "정리")
+        self.assertFalse(out["ok"])
+        self.assertEqual([], out["consumed"])
+        self.assertEqual(["r_one"], self._pending_ids())
+
+    def test_reason_is_required(self):
+        """사유 없는 소비는 종료 사유의 은폐다 — `--skip` 과 같은 규칙이다 (D-16)."""
+        self._write("r_one")
+        with self.assertRaises(ValueError):
+            schedule.consume_residue(self.root, "all", "   ")
+        self.assertEqual(["r_one"], self._pending_ids())
+
+    def test_consuming_twice_does_not_double_count(self):
+        self._write("r_one")
+        schedule.consume_residue(self.root, "all", "정리")
+        again = schedule.consume_residue(self.root, "all", "또 정리")
+        self.assertFalse(again["ok"])
+        self.assertEqual([], again["consumed"])
+
+
 # ── D-16 / D-17 처분 ────────────────────────────────────────────────────────
 class TestDisposition(SddTestCase):
     def setUp(self):

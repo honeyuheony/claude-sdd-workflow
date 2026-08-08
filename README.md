@@ -225,7 +225,7 @@ Claude Code 를 그 레포에서 열고:
 - 훅 4개의 거부 경로(write-guard / bash-guard / plan-gate / plan-record), 디스패처의 fail-closed 5분기, 합성 자기시험.
 - 리스 바인딩이 `SDD_LEASE` 환경변수라는 것 — 같은 cwd 에서 환경변수 유무만 바꿔 통과/거부가 갈리는 것을 E2E 로 관측.
 - 권위 분리: plan-gate 는 `state.json` 을 읽지도 쓰지도 않고, 전이는 PostToolUse 훅 → `hook-events.jsonl` → 러너 순으로 일어난다.
-- 러너 서브커맨드 14개의 디스패치, `--detach`/`watch` 폴링(0/10/20), `doctor --update` 3분기, `abort` 복구 경로.
+- 러너 서브커맨드 15개의 디스패치, `--detach`/`watch` 폴링(0/10/20), `doctor --update` 3분기, `abort` 복구 경로.
 - **병렬 자식 2개가 실제로 겹쳐 돌았다.** 한 런의 spawn 산출물 타임스탬프로 관측:
   `T001` 10:06:17.14→10:07:33.59, `T002` 10:06:17.20→10:07:37.05 — **겹침 76.4초**.
   `needs:` 가 걸린 `T003` 은 `T001` 종료 1.0초 뒤에 시작했다(슬롯 재사용). 워크트리 슬롯 격리도 같은 런에서 관측.

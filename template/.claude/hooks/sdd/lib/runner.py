@@ -300,7 +300,11 @@ def _place_repo_file(root: str, template_name: str, dest_rel: str,
 
 
 def _merge_repo_settings(root: str, written: List[str], kept: List[str]) -> None:
-    """레포 `.claude/settings.json` 에 permissions 만 넣는다. 훅은 유저 레벨에 있다."""
+    """레포 `.claude/settings.json` 에 permissions 만 넣는다. 훅 배선은 `install.sh` 가 넣는다.
+
+    유저 레벨 설치면 훅은 `$CLAUDE_CONFIG_DIR`(기본 `~/.claude`) 쪽에, 프로젝트 스코프
+    설치면 이 파일에 있다. 어느 쪽이든 **병합**이라 여기서 permissions 를 넣어도 보존된다.
+    """
     path = os.path.join(root, ".claude", "settings.json")
     current: Dict[str, Any] = {}
     if os.path.exists(path):
@@ -318,7 +322,8 @@ def _merge_repo_settings(root: str, written: List[str], kept: List[str]) -> None
 def cmd_init(ctx: Ctx) -> Dict[str, Any]:
     """`sdd init` — 이 레포를 SDD 프로젝트로 준비한다 (D-18 의 PROJECT 마커 생성).
 
-    `install.sh` 는 `~/.claude/` 만 건드리므로 레포 쪽 준비는 전부 여기서 한다.
+    `install.sh` 는 config 디렉토리(`<repo>/.claude` 또는 `~/.claude`)만 건드리므로
+    레포 쪽 준비 — `.sdd/**` · `specs/` · `CLAUDE.md` · `.gitignore` — 는 전부 여기서 한다.
     **멱등이고, 사용자 소유 파일은 이미 있으면 손대지 않는다.**
     """
     probe = gitq.run(["rev-parse", "--show-toplevel"], ctx.root)

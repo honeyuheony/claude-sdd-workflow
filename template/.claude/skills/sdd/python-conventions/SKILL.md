@@ -70,48 +70,26 @@ pytest 의 `conftest.py` 는 상위 디렉토리에서 하위로 **전이적으�
 경로만 보고 "이건 유닛 테스트니 병렬 안전"이라고 판단하면
 두 태스크가 같은 5432 를 동시에 truncate 한다.
 
-티어 계산은 **경로 휴리스틱이 아니라 수집된 증거**로 한다.
-판정하는 것은 `lib/plan.py` 의 순수 함수 `isolation_for(task, config, evidence)` 이고,
-호출 시점은 `plan-compile` 이다. 반환은 `(티어, isolation_source)` 이며 `isolation_source` 는
-**어느 규칙이 발동했는지**를 말한다:
+티어 계산은 **경로 휴리스틱이 아니라 수집된 증거**로 한다:
 
 ```
-0. plan.md 에 `isolation:` 이 명시되면 그것이 이긴다   → 그 값 / declared
-1. writes 없음                                        → L1 / computed:no-writes  + 경고
-2. writes ∩ config.isolation.shared_build_paths ≠ ∅    → L3 (단독 실행)
-                                                        computed:shared-build-path:<걸린 config 글롭>
-3. 정적 픽스처 스캔 결과 ∩ 태스크 소유 파일
-   (= writes 글롭 + verify 명령 안의 경로 토큰)이 있고
-   그 픽스처 이름이 config.isolation.docker_fixture_names 에 있으면 → L2
-                                                        computed:docker-fixture:<이름>
-4. 루트 tests/conftest.py 히트 (경로 깊이 ≤ 2)         → config.isolation.docker_test_default (기본 L2)
-                                                        computed:docker-default
-5. 그 외                                              → L1 / computed:default
-* 증거 **부재**(순수 함수 단위 테스트·미리보기)  → 3·4 를 건너뛰고 L1 / computed:no-evidence + 경고
-* 증거 수집 **실패**(스캔 예외·truncated)        → L2 로 보수적 강등 / computed:scan-failed + degradations 기록
-* config.isolation.fixture_scan: false           → 3·4 를 끈다 → L1 / computed:fixture-scan-off + 경고
+0. plan.md 에 `isolation:` 이 명시되면 그것이 이긴다
+1. writes 없음                                              → L0 (읽기 전용, 리스 없음)
+2. writes ∩ config.isolation.shared_build_paths ≠ ∅          → L3 (단독 실행)
+3. uv run pytest <대상> --collect-only -q --fixtures-per-test
+     수집된 픽스처 이름 ∩ config.isolation.docker_fixture_names ≠ ∅ → L2
+4. 루트 tests/conftest.py 에 DB/docker 심볼이 있으면
+     config.isolation.docker_test_default = "L2"             → 증명 전까지 전부 L2
+5. 그 외                                                     → L1
+* 3단계가 실행 실패하면 L2 로 보수적 강등 + degradations.json 기록
 ```
-
-부재와 실패를 구분하는 것이 핵심이다. 둘을 같게 처리하면 미리보기 한 번에 전 태스크가 L2 가 된다.
-
-**규칙 1 이 L0 가 아닌 것은 의도다.** `schedule._dispatch` 는 `L3` 만 특별 취급하고
-L0/L1/L2 는 전부 같은 경로(풀 슬롯 + 리스)를 탄다. 지금 L0 를 내보내면 **기록만 L0 이고
-동작은 L1** 인 거짓 티어가 된다. L0 의 "리스 없음 / 모든 Write DENY" 배선은 별개 feature 다.
-
-**규칙 3 의 증거는 `pytest --collect-only` 가 아니라 정적 스캐너다.**
-`runner._docker_fixture_scan()` 이 `tests/`·`test/`·`src/` 를 걸어 `\b이름\b` 정규식으로 훑고
-`{픽스처 이름: [경로]}` 를 만들어 `plan.compile(md, config, evidence=…)` 로 넘긴다.
-컴파일 시점에 pytest 를 띄우면 ① 프로젝트 테스트 의존성 설치를 전제하고 ② 느리고
-③ collect 실패가 컴파일 실패로 번진다. 대신 정적 스캔이라 **오탐**(주석·문자열에 이름이
-등장해도 히트)과 **미탐**(재수출·동적 이름)이 있다. 오탐은 `isolation_source` 에 걸린 이름이
-남으므로 사람이 즉시 식별해 `isolation:` 명시로 덮는다. 미탐의 그물은 규칙 4 다.
 
 기본 docker 픽스처 이름:
 `db_session`, `engine`, `async_engine`, `docker_compose`, `testcontainer`, `postgres`, `redis`.
 프로젝트에 다른 이름이 있으면 `.sdd/config.json` 의 `isolation.docker_fixture_names` 에 추가한다.
 
 **그래서 실천 규칙**: DB/docker 를 쓰는 픽스처는 **이름을 위 목록에 맞추거나 config 에 등록한다.**
-그러지 않으면 정적 스캐너가 못 보고, 병렬 실행에서 서로를 깨뜨린다.
+그러지 않으면 병렬 실행에서 서로를 깨뜨린다.
 
 ## alembic
 

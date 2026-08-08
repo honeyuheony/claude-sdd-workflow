@@ -583,6 +583,31 @@ def _merge_acs(old: Sequence[Dict[str, Any]],
     return out
 
 
+def _isolation_evidence(ctx: Ctx) -> Optional[Dict[str, Any]]:
+    """격리 티어 규칙 3·4 가 요구하는 **파일시스템 증거**를 모은다.
+
+    판정은 `plan.isolation_for` 의 순수 함수가 하고 이 함수는 입력만 만든다 — 그 분리가
+    `compile()` 의 순수성(= `test_plan.py` 의 테스트 가능성)을 지키는 유일한 이유다.
+    스캐너는 `init detect` 가 쓰던 `_docker_fixture_scan` 을 **그대로 재사용**한다.
+    새 스캐너를 만들면 두 판정이 갈라진다.
+
+    반환은 세 갈래이고 셋이 서로 다른 뜻이다:
+    - `None`            — 스캔을 하지 않았다(`fixture_scan: false`). 판정은 규칙 3·4 를 건너뛴다.
+    - `error=None`      — 증거가 있다. 규칙 3·4 가 실제로 발동한다.
+    - `error=<메시지>`  — 수집이 **실패**했다. 판정은 L2 로 보수적 강등한다(부재 ≠ 실패).
+    """
+    if not (ctx.cfg.get("isolation") or {}).get("fixture_scan", True):
+        return None
+    try:
+        scan = _docker_fixture_scan(ctx)
+    except Exception as exc:                        # 스캔 실패로 컴파일을 죽이지 않는다
+        ctx.degrade("fixture-scan-failed",
+                    "픽스처 스캔이 실패했다 — 격리 티어를 보수적으로 강등한다: %s" % exc)
+        return {"scanned": True, "docker_fixtures": {}, "truncated": False, "error": str(exc)}
+    return {"scanned": True, "docker_fixtures": scan["fixtures"],
+            "truncated": bool(scan["truncated"]), "error": None}
+
+
 def cmd_plan_compile(ctx: Ctx) -> Dict[str, Any]:
     feat = ctx.feature()
     path = ctx.opt("file")
@@ -597,7 +622,12 @@ def cmd_plan_compile(ctx: Ctx) -> Dict[str, Any]:
             md = plan.read_plan(ctx.root, feat)
         except plan.PlanError as exc:
             raise RunnerError(str(exc), 1) from exc
-    result = plan.compile(md, ctx.cfg)
+    result = plan.compile(md, ctx.cfg, evidence=_isolation_evidence(ctx))
+    for record in result.get("degradations") or []:
+        # 컴파일이 보수적으로 정한 티어는 **여기서 기록에 올라와야** 한다. 결과 dict 안에만
+        # 두면 `sdd plan-compile` 의 degradations 에 나타나지 않아 침묵 강등이 된다.
+        ctx.degrade(str(record.get("kind") or "isolation"), str(record.get("detail") or ""),
+                    tid=record.get("tid"), level=record.get("level"))
     out: Dict[str, Any] = {"ok": bool(result["ok"]), "feature": feat,
                            "tasks": result["tasks"], "acs": result["acs"],
                            "exec_ac": result["exec_ac"], "errors": result["errors"],

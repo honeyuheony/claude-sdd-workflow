@@ -4,9 +4,9 @@
   "slug": "001-effort-routing",
   "title": "",
   "created_at": "2026-08-08T02:43:19Z",
-  "updated_at": "2026-08-08T05:35:55Z",
-  "updated_by": "runner:verify",
-  "phase": "verifying",
+  "updated_at": "2026-08-08T05:56:15Z",
+  "updated_by": "runner:close",
+  "phase": "closed",
   "phase_history": [
     {
       "from": "plan",
@@ -25,6 +25,18 @@
       "to": "verifying",
       "at": "2026-08-08T05:35:55Z",
       "by": "runner:verify"
+    },
+    {
+      "from": "verifying",
+      "to": "closing",
+      "at": "2026-08-08T05:36:29Z",
+      "by": "runner:close"
+    },
+    {
+      "from": "closing",
+      "to": "closed",
+      "at": "2026-08-08T05:36:29Z",
+      "by": "runner:close"
     }
   ],
   "autonomy": "assist",
@@ -238,7 +250,7 @@
       "must_pass": true,
       "line": 52,
       "status": "PASS",
-      "evidence": "/home/kwh1019/proj/claude-sdd-workflow/.sdd/run/r20260808-143237-1b5ef8/verify/ac-AC-01.log"
+      "evidence": "/home/kwh1019/proj/claude-sdd-workflow/.sdd/run/r20260808-145246-1be0d3/verify/ac-AC-01.log"
     },
     {
       "id": "AC-02",
@@ -249,7 +261,7 @@
       "must_pass": true,
       "line": 60,
       "status": "PASS",
-      "evidence": "/home/kwh1019/proj/claude-sdd-workflow/.sdd/run/r20260808-143237-1b5ef8/verify/ac-AC-02.log"
+      "evidence": "/home/kwh1019/proj/claude-sdd-workflow/.sdd/run/r20260808-145246-1be0d3/verify/ac-AC-02.log"
     },
     {
       "id": "AC-03",
@@ -260,7 +272,7 @@
       "must_pass": true,
       "line": 68,
       "status": "PASS",
-      "evidence": "/home/kwh1019/proj/claude-sdd-workflow/.sdd/run/r20260808-143237-1b5ef8/verify/ac-AC-03.log"
+      "evidence": "/home/kwh1019/proj/claude-sdd-workflow/.sdd/run/r20260808-145246-1be0d3/verify/ac-AC-03.log"
     },
     {
       "id": "AC-04",
@@ -271,7 +283,7 @@
       "must_pass": true,
       "line": 76,
       "status": "PASS",
-      "evidence": "/home/kwh1019/proj/claude-sdd-workflow/.sdd/run/r20260808-143237-1b5ef8/verify/ac-AC-04.log"
+      "evidence": "/home/kwh1019/proj/claude-sdd-workflow/.sdd/run/r20260808-145246-1be0d3/verify/ac-AC-04.log"
     },
     {
       "id": "AC-05",
@@ -282,13 +294,13 @@
       "must_pass": true,
       "line": 84,
       "status": "PASS",
-      "evidence": "/home/kwh1019/proj/claude-sdd-workflow/.sdd/run/r20260808-143237-1b5ef8/verify/ac-AC-05.log"
+      "evidence": "/home/kwh1019/proj/claude-sdd-workflow/.sdd/run/r20260808-145246-1be0d3/verify/ac-AC-05.log"
     }
   ],
   "verify": {
     "last_run": {
-      "run_id": "r20260808-143237-1b5ef8",
-      "at": "2026-08-08T05:35:55Z",
+      "run_id": "r20260808-145246-1be0d3",
+      "at": "2026-08-08T05:56:06Z",
       "verdict": {
         "verdict": "PASS",
         "reason": "저지 패널 없이 AC 5건과 배치로만 판정했다 (must-pass 전부 통과)",
@@ -343,7 +355,7 @@
         "binding": false,
         "judge_layer": "absent"
       },
-      "report": "specs/001-effort-routing/verify/r20260808-143237-1b5ef8.json",
+      "report": "specs/001-effort-routing/verify/r20260808-145246-1be0d3.json",
       "tree_key": null
     }
   },
@@ -376,5 +388,5 @@
     ],
     "required_verification": "bash tests/run-all.sh"
   },
-  "snapshot_at": "2026-08-08T05:36:29Z"
+  "snapshot_at": "2026-08-08T05:56:24Z"
 }

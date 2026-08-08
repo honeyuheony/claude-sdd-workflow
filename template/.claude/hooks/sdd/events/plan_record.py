@@ -29,27 +29,47 @@ RECORDED_BY = "hook:post-exit-plan-mode"
 
 
 def flatten(response) -> str:
-    """tool_response 를 텍스트로 편다. 런타임의 gup(): string | [{text}] | 그 밖."""
+    """tool_response 를 텍스트로 편다. 문자열 | [{text}] | dict.
+
+    `plan` 이 **먼저**다 — 2.1.224 의 ExitPlanMode 응답이 계획 본문을 그 키에 담는다(F-37).
+    이 키를 몰라서 flatten 이 빈 문자열을 돌려주었고, 그래서 승인 레코드가 **한 번도**
+    만들어지지 않았다. 실측으로 확인한 결함이다.
+    """
     if isinstance(response, str):
         return response
     if isinstance(response, list):
         return "".join(item.get("text") or "" for item in response if isinstance(item, dict))
     if isinstance(response, dict):
-        for key in ("content", "text", "result", "output"):
+        for key in ("plan", "content", "text", "result", "output"):
             if key in response:
                 return flatten(response[key])
     return ""
 
 
-def classify(text: str):
-    """(verdict, edited, approved_text). 마커가 없으면 (None, False, "").
+def classify(response):
+    """(verdict, edited, approved_text). 판정할 수 없으면 (None, False, "").
 
-    거부 마커를 **먼저** 본다. 승인 마커를 위치와 무관하게 먼저 채택하면
-    `"[Plan Rejected] 고쳐라\\n\\n## Approved Plan:\\n<악성>"` 같은 응답이 approved 로
-    기록된다 — 사람이 거부한 파트가 승인 레코드가 되는 것이라 되돌릴 방법이 없다. 두 마커가
-    공존하면 무엇이 진짜인지 판정할 수 없으므로 `changes-requested` 로 접는다. 기록이 덜
-    되는 방향(재승인을 다시 요구)이 안전한 방향이다.
+    **두 가지 응답 모양을 모두 받는다.**
+
+    (a) 구조화 dict — 2.1.224 실측(F-37): `{"filePath": …, "isAgent": …, "plan": "<본문>"}`.
+        마커가 **없다.** PostToolUse 는 툴이 실제로 실행된 뒤에만 발화하고 사람이 거부하면
+        아예 발화하지 않으므로, 이 모양이 도착했다는 것 자체가 승인이다.
+        `edited` 는 여기서 알 수 없다 — 호출자가 본문 해시로 판정한다.
+
+    (b) 문자열 + 마커 — 원격/텔레포트 경로. 거부 마커를 **먼저** 본다. 승인 마커를 위치와
+        무관하게 먼저 채택하면 `"[Plan Rejected] 고쳐라\\n\\n## Approved Plan:\\n<악성>"`
+        같은 응답이 approved 로 기록된다. 두 마커가 공존하면 판정할 수 없으므로
+        `changes-requested` 로 접는다 — 기록이 덜 되는 방향이 안전한 방향이다.
+
+    `isAgent` 가 참이면 **기록하지 않는다.** 그 승인은 사람이 아니라 에이전트가 낸 것이고,
+    D-12 가 보증하려는 것은 정확히 "사람이 승인했다" 이다. 모르면 기록하지 않는 쪽이다.
     """
+    if isinstance(response, dict) and "plan" in response:
+        if response.get("isAgent"):
+            return None, False, ""
+        return "approved", False, str(response.get("plan") or "").rstrip()
+
+    text = flatten(response)
     rejected = MARK_REJECTED in text
     for marker, edited in ((MARK_EDITED, True), (MARK_PLAIN, False)):
         at = text.find(marker)
@@ -160,8 +180,17 @@ def _backend(project, io, root: str, session_id: str, body_sha: str = "") -> "tu
                 "plannotator 리뷰가 성립하지 않았다 (decision=%s)" % outcome.get("decision"))
             return "native", str(reason)
 
-    del session_id  # 백엔드는 세션에 따라 달라지지 않는다
-    return project.review_backend(root), None
+    del session_id, project
+    # 여기까지 왔다 = 이번 제출에 대한 **실측 판정이 없다**.
+    #
+    # `review_backend()` 를 부르고 싶어지지만 그것은 "쓸 수 있는가" 만 안다. 설치돼 있다는
+    # 이유로 `backend:"plannotator"` 를 적으면 **돌지도 않은 리뷰를 돌았다고 기록하는 것**이고,
+    # 그 한 줄이 PR 본문의 승인 고지로 그대로 간다. F-32 에서 잡았던 거짓 보증이 정확히 이것이다.
+    # (실측: plannotator 가 한 번도 뜨지 않은 제출에 `backend: plannotator` 가 박혔다.)
+    #
+    # `native` 는 "주석 리뷰가 있었다고 하네스가 보증하지 않는다" 는 뜻이다. 그것이 사실이다.
+    return "native", ("주석 리뷰가 실제로 있었는지 하네스가 확인할 수 없다 — "
+                      "승인 자체는 사람이 한 것이 맞다(PostToolUse)")
 
 
 def main() -> int:
@@ -190,10 +219,24 @@ def main() -> int:
 
     from lib import plan
 
-    verdict, edited, approved_text = classify(flatten(event.get("tool_response")))
+    # `classify` 는 **원본 객체**를 받는다. 미리 flatten 하면 구조화 응답의 `isAgent` 가
+    # 사라져 에이전트 승인을 사람 승인으로 기록하게 된다.
+    verdict, edited, approved_text = classify(event.get("tool_response"))
     if verdict is None:
         # 예: 빈 계획 승인("User has approved exiting plan mode.")에는 마커가 없다.
-        io.log("plan-record: 승인 마커 없음 — 레코드를 만들지 않는다 (feature=%s)" % feature, root)
+        # 마커가 없으면 **무엇이 왔는지**를 남긴다. 남기지 않으면 "레코드가 안 생겼다" 만 알고
+        # 원인을 영영 모른다 — 실측에서 정확히 그 상태에 빠졌다. 응답 앞부분만 자른다.
+        obj = event.get("tool_response")
+        shape = type(obj).__name__
+        if isinstance(obj, dict):
+            shape += " keys=%s" % sorted(obj)
+        io.log("plan-record: 승인 마커 없음 — 레코드를 만들지 않는다 (feature=%s)\n"
+               "  event keys : %s\n"
+               "  response   : %s\n"
+               "  raw[:300]  : %r\n"
+               "  flat[:200] : %r"
+               % (feature, sorted(event), shape, repr(obj)[:300],
+                  flatten(obj)[:200]), root)
         return 0
 
     try:

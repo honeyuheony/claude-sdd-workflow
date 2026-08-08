@@ -934,6 +934,60 @@ class TestBypassM10PlanRecordClassify(unittest.TestCase):
         self.assertEqual(self._classify("아무 마커 없음"), (None, False, ""))
 
 
+class TestStructuredExitPlanResponse(unittest.TestCase):
+    """2.1.224 실측(F-37): ExitPlanMode 의 `tool_response` 는 마커 없는 **dict** 다.
+
+        {'filePath': …, 'isAgent': …, 'plan': '<본문>'}
+
+    `flatten` 이 `plan` 키를 몰라 빈 문자열을 돌려주었고, `classify` 는 마커만 찾았다.
+    그래서 **승인 레코드가 한 번도 만들어지지 않았다** — 티켓·해시 폴백·게이트가 전부
+    오지 않는 마커 위에 서 있었다. 이 클래스가 그 회귀를 잠근다.
+    """
+
+    @staticmethod
+    def _mod():
+        from events import plan_record
+        return plan_record
+
+    def test_plan_key_is_flattened(self):
+        self.assertEqual("본문", self._mod().flatten({"plan": "본문", "isAgent": False}))
+
+    def test_structured_response_is_an_approval(self):
+        verdict, edited, text = self._mod().classify(
+            {"filePath": "/x/plan.md", "isAgent": False, "plan": "## Part 1\n본문\n"})
+        self.assertEqual("approved", verdict)
+        self.assertEqual("## Part 1\n본문", text)
+        self.assertFalse(edited)
+
+    def test_agent_approval_is_not_recorded(self):
+        """D-12 가 보증하려는 것은 '사람이 승인했다' 이다. 에이전트 승인은 그것이 아니다."""
+        verdict, _, _ = self._mod().classify(
+            {"filePath": "/x/plan.md", "isAgent": True, "plan": "본문"})
+        self.assertIsNone(verdict)
+
+    def test_marker_path_still_works(self):
+        """원격/텔레포트 경로의 문자열 응답은 그대로 살아 있어야 한다."""
+        self.assertEqual(("approved", False, "본문"),
+                         self._mod().classify("## Approved Plan:\n본문"))
+
+    def test_dict_without_plan_key_is_undecidable(self):
+        self.assertIsNone(self._mod().classify({"filePath": "/x", "isAgent": False})[0])
+
+    def test_backend_is_native_without_positive_evidence(self):
+        """설치돼 있다는 이유로 `plannotator` 를 적으면 돌지도 않은 리뷰를 기록하는 것이다.
+
+        실측 회귀: plannotator 가 한 번도 뜨지 않은 제출의 승인 레코드에
+        `backend: plannotator` 가 박혔고, 그 한 줄이 PR 본문의 승인 고지로 간다.
+        """
+        from lib import project
+
+        mod = self._mod()
+        root = os.path.join(self.tmp, "proj") if hasattr(self, "tmp") else "/nonexistent"
+        backend, reason = mod._backend(project, None, root, "s1", body_sha="")
+        self.assertEqual("native", backend)
+        self.assertTrue(reason, "왜 native 인지 사유가 없으면 침묵 강등이다")
+
+
 class TestBypassL12LeaseNormalization(unittest.TestCase):
     """리눅스에서 `\\` 는 평범한 파일명 문자다. `/` 로 접으면 disjoint 불변식이 깨진다."""
 

@@ -278,8 +278,9 @@ def main() -> int:
             io.log("plan-gate 강등: plannotator 리뷰 불가 — native 로 진행한다 (%s)" % note, root)
             return _pass()
 
-        io.log("plan-gate 통과: 사이클 제출 티켓 part=%s round=%s feature=%s"
-               % (part, data.get("round"), feature), root)
+        io.log("plan-gate 통과: 사이클 제출 티켓 part=%s round=%s feature=%s "
+               "mode=%r backend=%s degraded=%s"
+               % (part, data.get("round"), feature, mode, backend, degraded), root)
         return _pass()  # 3. 티켓 유효 — 소비는 plan_record 가 한다
 
     try:

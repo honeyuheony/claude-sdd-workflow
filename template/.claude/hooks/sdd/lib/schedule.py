@@ -1176,6 +1176,39 @@ class Scheduler:
 
 
 # ── 막힌 태스크의 합법적 처분 (D-16 / D-17) ────────────────────────────────
+def retry(root: str, st: Dict[str, Any], tid: str, reason: str = "", *,
+          config: Optional[dict] = None, save: bool = True) -> Dict[str, Any]:
+    """`--retry TID` — 실패한 태스크를 다시 실행 대상으로 되돌린다.
+
+    실측으로 드러난 구멍: 하네스 버그로 태스크가 실패하면 되살릴 방법이 **없었다.**
+    `failed` 는 종료 상태라 `ready_tasks` 가 잡지 않고, 재컴파일은 `_merge_tasks` 가
+    `status` 를 보존하므로 풀리지 않는다. 남은 선택지는 `--skip`(= "안 한다" — 사실과 다르다)
+    과 `--adopt`(= "이미 됐다" — 거짓이다) 뿐이었다. 둘 다 기록을 틀리게 만든다.
+
+    **이것은 실패를 세탁하지 않는다.** 태스크를 다시 돌릴 뿐이고, 통과하려면 verify 를
+    다시 거쳐야 한다. `attempts` 는 보존해 몇 번 만에 됐는지가 남는다.
+    """
+    task = state.get_task(st, tid)
+    if task is None:
+        raise ScheduleError("알 수 없는 TID: %s" % tid)
+    if task.get("status") in state.DONE_STATES:
+        return {"ok": False, "tid": tid,
+                "reason": "이미 종결된 태스크다 (%s) — 되돌릴 것이 없다" % task.get("status")}
+    previous = task.get("status")
+    task["status"] = "pending"
+    task["lease"] = None
+    task["slot"] = None
+    task["last_error"] = None
+    st.setdefault("residue", [])
+    if save:
+        state.absorb_hook_events(root, st, save=lambda: state.save(root, st, "runner:retry"))
+    io.log("task retry %s: %s → pending%s"
+           % (tid, previous, (" (%s)" % reason.strip()) if str(reason or "").strip() else ""), root)
+    return {"ok": True, "tid": tid, "from": previous, "to": "pending",
+            "attempts": task.get("attempts"), "reason": str(reason or "").strip() or None,
+            "note": "다시 실행된다. 통과하려면 verify 를 다시 거쳐야 한다 — 실패는 세탁되지 않는다"}
+
+
 def skip(root: str, st: Dict[str, Any], tid: str, reason: str, *,
          config: Optional[dict] = None, save: bool = True) -> Dict[str, Any]:
     """`--skip TID --reason` — 진행은 되되 은폐는 불가하다 (D-16)."""

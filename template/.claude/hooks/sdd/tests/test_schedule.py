@@ -1169,3 +1169,42 @@ class TestSourceDiscipline(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestRetry(SddTestCase):
+    """실패한 태스크를 다시 실행 대상으로 되돌린다.
+
+    실측으로 드러난 구멍: 하네스 버그로 태스크가 실패하면 되살릴 방법이 **없었다.**
+    `failed` 는 종료 상태라 `ready_tasks` 가 잡지 않고, 재컴파일은 `_merge_tasks` 가
+    `status` 를 보존하므로 풀리지 않는다. 남은 것은 `--skip`("안 한다" — 사실과 다름)과
+    `--adopt`("이미 됐다" — 거짓)뿐이었다. 둘 다 기록을 틀리게 만든다.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.project()
+        self.st = mkstate([task("T001", writes=["a.py"], status="failed")])
+        state.set_task(self.st, "T001", last_error="스키마 위반", attempts=1)
+        state.save(self.root, self.st, "test")
+
+    def test_failed_task_becomes_runnable_again(self):
+        out = schedule.retry(self.root, self.st, "T001")
+        self.assertTrue(out["ok"])
+        self.assertEqual(("failed", "pending"), (out["from"], out["to"]))
+        self.assertIn("T001", [t["tid"] for t in state.ready_tasks(self.st)])
+
+    def test_attempts_survive_so_the_history_is_not_laundered(self):
+        """몇 번 만에 됐는지가 남아야 한다. 재시도는 실패를 지우는 것이 아니다."""
+        schedule.retry(self.root, self.st, "T001")
+        self.assertEqual(1, state.get_task(self.st, "T001")["attempts"])
+        self.assertIsNone(state.get_task(self.st, "T001")["last_error"])
+
+    def test_done_tasks_are_refused(self):
+        st = mkstate([task("T002", writes=["b.py"], status="done")])
+        out = schedule.retry(self.root, st, "T002", save=False)
+        self.assertFalse(out["ok"])
+        self.assertIn("이미 종결", out["reason"])
+
+    def test_unknown_tid_raises(self):
+        with self.assertRaises(schedule.ScheduleError):
+            schedule.retry(self.root, self.st, "T999", save=False)

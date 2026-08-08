@@ -1028,12 +1028,18 @@ def _why(ctx: Ctx, st: Optional[Dict[str, Any]], target: str) -> Dict[str, Any]:
 def cmd_task(ctx: Ctx) -> Dict[str, Any]:
     """`--skip`/`--adopt` 는 TID 를 값으로 받거나, TID 를 위치 인자로 두고 단독 플래그로 쓴다."""
     skip, adopt = ctx.args.get("skip"), ctx.args.get("adopt")
+    retry = ctx.args.get("retry")
     tid = (skip if isinstance(skip, str) else None) or (adopt if isinstance(adopt, str) else None)
+    tid = tid or (retry if isinstance(retry, str) else None)
     tid = tid or ctx.opt("tid") or (ctx.rest[0] if ctx.rest else None)
     if not tid:
-        raise RunnerError("`sdd task <TID> [--skip --reason R|--adopt --evidence CMD]`", 2)
+        raise RunnerError(
+            "`sdd task <TID> [--skip --reason R|--adopt --evidence CMD|--retry]`", 2)
     st, _ = load_state(ctx)
-    if skip:
+    if retry:
+        out = schedule.retry(ctx.root, st, str(tid), str(ctx.opt("reason") or ""),
+                             config=ctx.cfg)
+    elif skip:
         out = schedule.skip(ctx.root, st, str(tid), str(ctx.opt("reason") or ""), config=ctx.cfg)
     elif adopt:
         out = schedule.adopt(ctx.root, st, str(tid), str(ctx.opt("evidence") or ""),

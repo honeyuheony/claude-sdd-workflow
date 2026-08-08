@@ -38,6 +38,8 @@ sys.pycache_prefix = os.environ["PYTHONPYCACHEPREFIX"]
 BOOL_FLAGS = frozenset((
     "detach", "fresh", "why", "line", "json", "update", "repair", "abort", "resume",
     "off", "from-plan", "no-write", "show", "quiet", "include-partial", "help",
+    # `--retry` 는 `--skip`/`--adopt` 처럼 TID 를 값으로 받을 수도, 단독 플래그일 수도 있다.
+    # 그래서 여기 두지 않는다 — 두면 뒤 토큰(TID)을 삼키지 못한다.
     # `--force` 는 pre-flight 중단 사유를 강등으로 낮춘다(끄지 않는다). 순수 불리언이라
     # 여기 없으면 `sdd build --force --feature X` 가 "force=--feature" 로 파싱된다.
     "force",

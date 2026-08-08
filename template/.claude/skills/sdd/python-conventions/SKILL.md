@@ -70,19 +70,43 @@ pytest 의 `conftest.py` 는 상위 디렉토리에서 하위로 **전이적으�
 경로만 보고 "이건 유닛 테스트니 병렬 안전"이라고 판단하면
 두 태스크가 같은 5432 를 동시에 truncate 한다.
 
-티어 계산은 **경로 휴리스틱이 아니라 수집된 증거**로 한다:
+티어 계산은 **경로 휴리스틱이 아니라 수집된 증거**로 한다.
+판정은 `plan-compile` 시점에 `plan.isolation_for()` 가 하고, 결과는 태스크의
+`isolation` 과 **어느 규칙이 발동했는지** 말하는 `isolation_source` 에 남는다:
 
 ```
-0. plan.md 에 `isolation:` 이 명시되면 그것이 이긴다
-1. writes 없음                                              → L0 (읽기 전용, 리스 없음)
+0. plan.md 에 `isolation:` 이 명시되면 그것이 이긴다        → declared
+1. writes 없음                                              → L1 + 경고 (computed:no-writes)
 2. writes ∩ config.isolation.shared_build_paths ≠ ∅          → L3 (단독 실행)
-3. uv run pytest <대상> --collect-only -q --fixtures-per-test
-     수집된 픽스처 이름 ∩ config.isolation.docker_fixture_names ≠ ∅ → L2
-4. 루트 tests/conftest.py 에 DB/docker 심볼이 있으면
+                                          computed:shared-build-path:<걸린 config 글롭>
+3. 정적 픽스처 스캔 결과(runner._docker_fixture_scan) 중
+     config.isolation.docker_fixture_names 히트 경로
+     ∩ 태스크 소유 파일(writes 글롭 + verify 안의 경로 토큰) ≠ ∅ → L2
+                                          computed:docker-fixture:<픽스처 이름>
+4. 히트 경로에 루트 conftest.py (`conftest.py` 또는 `tests/conftest.py`, 깊이 ≤2) 가 있으면
      config.isolation.docker_test_default = "L2"             → 증명 전까지 전부 L2
-5. 그 외                                                     → L1
-* 3단계가 실행 실패하면 L2 로 보수적 강등 + degradations.json 기록
+                                          computed:docker-default
+5. 그 외                                                     → L1 (computed:default)
+
+* 증거 부재 ≠ 증거 실패다.
+  - config.isolation.fixture_scan: false → 3·4 를 끈다 → L1 + 경고 (computed:fixture-scan-off)
+  - 증거 없음(`plan-compile --no-write` 미리보기, 순수 함수 단위 테스트)
+                                        → 3·4 건너뜀 → L1 + 경고 (computed:no-evidence)
+  - 스캔 예외·truncated                 → L2 로 보수적 강등 (computed:scan-failed)
+                                          + degradations 기록
 ```
+
+**규칙 1 이 L0 가 아니라 L1 인 것은 의도된 정정이다.** `schedule._dispatch` 는 `L3` 만 특별
+취급하고 L0/L1/L2 는 전부 같은 경로(풀 슬롯 + 리스)를 탄다 — L0 를 계산해서 내보내면
+기록만 L0 이고 동작은 L1 인 **거짓 티어**가 된다. L0 는 `isolation:` 으로 **선언**할 때만
+나오며, 그 런타임 배선(리스 부재 → 모든 Write DENY)은 별개 feature 다.
+
+**규칙 3 의 증거는 `pytest --collect-only --fixtures-per-test` 가 아니라 정적 스캐너다.**
+컴파일 시점에 pytest 를 띄우면 프로젝트 테스트 의존성 설치를 전제하고, 느리고, collect
+실패가 컴파일 실패로 번진다. 대신 `tests/`·`test/`·`src/` 의 소스를 훑어 픽스처 **이름**을
+`\b이름\b` 정규식으로 찾는다. 그래서 주석·문자열에 이름이 있어도 히트하는 **오탐 방향**의
+오차가 있다 — 보수적이라 수용하고, 어느 이름이 걸렸는지가 `isolation_source` 에 남으므로
+사람이 즉시 식별할 수 있다.
 
 기본 docker 픽스처 이름:
 `db_session`, `engine`, `async_engine`, `docker_compose`, `testcontainer`, `postgres`, `redis`.

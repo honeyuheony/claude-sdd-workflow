@@ -368,31 +368,36 @@ class HookCase(SddTestCase):
         event.update(over)
         return event
 
-    def approve(self, part: int, *, verdict: str = "approved", sha=None) -> str:
-        body = plan.parse_parts(self.md).get(part) or ""
-        record = {"schema": 2, "part": part, "feature": self.FEATURE, "verdict": verdict,
+    def body(self, gate: str) -> str:
+        """게이트 본문 — 구성 파트를 이어붙인 단일 문자열. 승인 해시의 유일한 입력이다."""
+        return plan.gate_body(plan.parse_parts(self.md), gate) or ""
+
+    def approve(self, gate: str, *, verdict: str = "approved", sha=None) -> str:
+        body = self.body(gate)
+        record = {"schema": 2, "gate": gate, "parts": list(plan.GATES[gate]),
+                  "feature": self.FEATURE, "verdict": verdict,
                   "backend": "native", "recorded_by": "hook:post-exit-plan-mode",
                   "session_id": self.SESSION, "at": "2026-08-06T00:00:00Z",
                   "content": body,
                   "content_sha256": sha if sha is not None else plan.sha256_normalized(body),
                   "plan_sha256": plan.sha256_normalized(self.md), "rounds": 1,
                   "annotations_open": 0, "bypass_reason": None}
-        path = plan.review_path(self.root, self.FEATURE, part)
+        path = plan.review_path(self.root, self.FEATURE, gate)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as handle:
             json.dump(record, handle, ensure_ascii=False)
         return path
 
     def approve_all(self) -> None:
-        for part in plan.PARTS:
-            self.approve(part)
+        for gate in plan.GATES:
+            self.approve(gate)
 
-    def ticket(self, part: int, *, expires_at: str = "2099-01-01T00:00:00Z",
-               round_: int = 2, part_field=None) -> str:
-        path = plan.ticket_path(self.root, self.SESSION, part)
+    def ticket(self, gate: str, *, expires_at: str = "2099-01-01T00:00:00Z",
+               round_: int = 2, gate_field=None) -> str:
+        path = plan.ticket_path(self.root, self.SESSION, gate)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as handle:
-            json.dump({"part": part if part_field is None else part_field, "round": round_,
+            json.dump({"gate": gate if gate_field is None else gate_field, "round": round_,
                        "issued_at": "2026-08-06T00:00:00Z", "expires_at": expires_at,
                        "nonce": "n1"}, handle)
         return path
@@ -425,12 +430,17 @@ class TestPlanGate(HookCase):
     def test_non_sdd_plan_exits_zero(self) -> None:
         self.assertPass(self.gate(session_id="other-session"))
 
-    def test_missing_approvals_denies_with_part_table(self) -> None:
+    def test_missing_approvals_denies_with_gate_table(self) -> None:
+        """거부 본문은 **모든 게이트**와 그 상태를 빠짐없이 인쇄해야 한다.
+
+        사용자가 게이트에 관해 읽는 유일한 설명이 이 표다. 게이트 하나가 표에서 빠지면
+        사람은 무엇이 남았는지 모른 채 같은 거부를 반복해서 본다.
+        """
         proc = self.gate()
         self.assertEqual(self.decision(proc), "deny")
         reason = json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
-        for part in plan.PARTS:
-            self.assertIn("Part %d" % part, reason)
+        for gate in plan.GATES:
+            self.assertIn(plan.gate_label(gate), reason)
         self.assertIn("pending", reason)
 
     def test_all_approved_and_hash_match_exits_zero(self) -> None:
@@ -439,7 +449,7 @@ class TestPlanGate(HookCase):
 
     def test_stale_approved_reopens_the_gate(self) -> None:
         self.approve_all()
-        self.approve(3, sha="0" * 64)  # 승인 이후 Part 3 본문이 바뀐 상태를 흉내낸다
+        self.approve("B", sha="0" * 64)  # 승인 이후 Part 2+3+4 본문이 바뀐 상태를 흉내낸다
         proc = self.gate()
         self.assertEqual(self.decision(proc), "deny")
         self.assertIn("stale-approved",
@@ -454,12 +464,12 @@ class TestPlanGate(HookCase):
 
     def test_changes_requested_record_is_not_approval(self) -> None:
         self.approve_all()
-        self.approve(2, verdict="changes-requested")
+        self.approve("B", verdict="changes-requested")
         self.assertEqual(self.decision(self.gate()), "deny")
 
     def test_malformed_review_record_denies(self) -> None:
         self.approve_all()
-        with open(plan.review_path(self.root, self.FEATURE, 1), "w", encoding="utf-8") as handle:
+        with open(plan.review_path(self.root, self.FEATURE, "A"), "w", encoding="utf-8") as handle:
             handle.write("{ not json")
         proc = self.gate()
         self.assertEqual(self.decision(proc), "deny")
@@ -467,24 +477,29 @@ class TestPlanGate(HookCase):
                       json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecisionReason"])
 
     def test_valid_ticket_opens_the_gate(self) -> None:
-        self.ticket(2)
+        self.ticket("B")
         self.assertPass(self.gate())
 
     def test_ticket_is_not_consumed_by_the_gate(self) -> None:  # D-15: 소비는 plan_record 가 한다
-        path = self.ticket(2)
+        path = self.ticket("B")
         self.gate()
         self.assertTrue(os.path.exists(path))
 
     def test_expired_ticket_does_not_open_the_gate(self) -> None:
-        self.ticket(2, expires_at="2000-01-01T00:00:00Z")
+        self.ticket("B", expires_at="2000-01-01T00:00:00Z")
         self.assertEqual(self.decision(self.gate()), "deny")
 
-    def test_ticket_part_mismatch_does_not_open_the_gate(self) -> None:
-        self.ticket(2, part_field=3)
+    def test_ticket_gate_mismatch_does_not_open_the_gate(self) -> None:
+        """파일명과 내용의 게이트 id 가 어긋난 티켓은 통과권이 아니다.
+
+        게이트 id 는 **문자열**이다. 이 검사를 `int()` 로 되돌리면 언제나 0 == 0 이 되어
+        검사가 통째로 사라진다.
+        """
+        self.ticket("B", gate_field="A")
         self.assertEqual(self.decision(self.gate()), "deny")
 
     def test_malformed_ticket_does_not_open_the_gate(self) -> None:
-        path = plan.ticket_path(self.root, self.SESSION, 2)
+        path = plan.ticket_path(self.root, self.SESSION, "B")
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as handle:
             handle.write("{{{")
@@ -530,7 +545,7 @@ class TestPlanGate(HookCase):
         """모드가 무엇이든 티켓이 유효하면 통과한다. 게이트는 모드로 갈라지지 않는다."""
         for mode in ("auto", "default", "plan", "bypassPermissions"):
             with self.subTest(mode=mode):
-                self.ticket(2)
+                self.ticket("B")
                 self.assertPass(self.gate(permission_mode=mode))
 
     def test_other_tool_name_is_ignored(self) -> None:
@@ -557,8 +572,8 @@ class TestPlanRecord(HookCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         return proc
 
-    def read_record(self, part: int):
-        path = plan.review_path(self.root, self.FEATURE, part)
+    def read_record(self, gate: str):
+        path = plan.review_path(self.root, self.FEATURE, gate)
         if not os.path.exists(path):
             return None
         with open(path, "r", encoding="utf-8") as handle:
@@ -572,55 +587,78 @@ class TestPlanRecord(HookCase):
             return [json.loads(line) for line in handle if line.strip()]
 
     def test_approved_marker_writes_record(self) -> None:
-        self.ticket(2, round_=3)
+        self.ticket("B", round_=3)
         self.record(self.APPROVED)
-        record = self.read_record(2)
+        record = self.read_record("B")
         self.assertIsNotNone(record)
         self.assertEqual(record["verdict"], "approved")
         self.assertEqual(record["recorded_by"], "hook:post-exit-plan-mode")
-        self.assertEqual(record["part"], 2)
+        self.assertEqual(record["gate"], "B")
+        self.assertEqual(record["parts"], [2, 3, 4])
         self.assertEqual(record["feature"], self.FEATURE)
         self.assertEqual(record["rounds"], 3)
         self.assertIs(record["edited_by_user"], False)
 
-    def submit(self, part: int) -> subprocess.CompletedProcess:
-        """실제 `/sdd:review` 절차대로 **Part 본문 그대로** 제출한다.
+    def submit(self, gate: str) -> subprocess.CompletedProcess:
+        """실제 `/sdd:review` 절차대로 **게이트 본문 그대로** 제출한다.
 
         예전 픽스처는 `"## Approved Plan:\\n본문 2"` 처럼 plan.md 와 다른 텍스트를 보냈고,
         그런데도 통과했다 — 코드가 `approved_text` 를 무시했기 때문이다. 즉 픽스처가
         **절차가 금지하는 제출**(요약본 제출)을 모델링하면서 통과하고 있었다.
         """
-        body = plan.parse_parts(self.md).get(part) or ""
-        return self.record("User has approved your plan.\n\n## Approved Plan:\n" + body)
+        return self.record("User has approved your plan.\n\n## Approved Plan:\n"
+                           + self.body(gate))
 
     def test_recorded_hash_matches_the_approved_body(self) -> None:
-        self.ticket(2)
-        self.submit(2)
-        body = plan.parse_parts(self.md)[2]
-        self.assertEqual(self.read_record(2)["content_sha256"], plan.sha256_normalized(body))
+        self.ticket("B")
+        self.submit("B")
+        body = self.body("B")
+        self.assertEqual(self.read_record("B")["content_sha256"], plan.sha256_normalized(body))
         # `content` 는 승인 텍스트의 감사 사본이고 `classify()` 가 rstrip 한다.
         # 게이트가 보는 것은 정규화 해시(위 줄)이므로 끝 공백 차이는 계약이 아니다.
-        self.assertEqual(self.read_record(2)["content"], body.rstrip())
+        self.assertEqual(self.read_record("B")["content"], body.rstrip())
+
+    def test_gate_b_hash_is_the_concatenation_of_its_parts(self) -> None:
+        """게이트 B 의 권위는 Part 2·3·4 를 이어붙인 **단일 해시** 하나다.
+
+        파트별 해시는 레코드에 실리지만 감사용이고 판정에 쓰이지 않는다 — 쓰이는 순간
+        승인 텍스트를 다시 파트로 쪼개는 두 번째 파서가 필요해지고 판정 경로가 둘이 된다.
+        """
+        self.ticket("B")
+        self.submit("B")
+        record = self.read_record("B")
+        bodies = plan.parse_parts(self.md)
+        joined = "\n".join(bodies[p] for p in (2, 3, 4))
+        self.assertEqual(record["content_sha256"], plan.sha256_normalized(joined))
+        self.assertEqual(sorted(record["part_sha256"]), ["2", "3", "4"])
+        for part in (2, 3, 4):
+            self.assertEqual(record["part_sha256"][str(part)],
+                             plan.sha256_normalized(bodies[part]))
 
     def test_recorded_record_satisfies_the_gate(self) -> None:
-        for part in plan.PARTS:
-            self.ticket(part)
-            self.submit(part)
-        statuses = plan.part_status(self.root, self.FEATURE)
+        for gate in plan.GATES:
+            self.ticket(gate)
+            self.submit(gate)
+        statuses = plan.gate_status(self.root, self.FEATURE)
         self.assertTrue(plan.all_approved(statuses), statuses)
 
     def test_summarised_submission_never_satisfies_the_gate(self) -> None:
-        """요약본 제출은 게이트를 통과하지 못한다 — 절차 문서가 약속하는 그대로."""
-        for part in plan.PARTS:
-            self.ticket(part)
-            self.record("## Approved Plan:\n요약본 %d\n" % part)
-        self.assertFalse(plan.all_approved(plan.part_status(self.root, self.FEATURE)))
+        """요약본 제출은 게이트를 통과하지 못한다 — 절차 문서가 약속하는 그대로.
+
+        게이트 B 는 본문이 3배 길어져 요약 제출의 유혹이 그만큼 커진다. 이 단언이
+        약해지면 하네스가 보증하는 것은 "사람이 무언가를 승인했다" 뿐이고, **무엇을**
+        승인했는지는 아무도 모르게 된다.
+        """
+        for gate in plan.GATES:
+            self.ticket(gate)
+            self.record("## Approved Plan:\n요약본 %s\n" % gate)
+        self.assertFalse(plan.all_approved(plan.gate_status(self.root, self.FEATURE)))
 
     def test_edited_marker_sets_edited_flag(self) -> None:
-        self.ticket(2)
+        self.ticket("B")
         self.record(self.EDITED)
-        self.assertIs(self.read_record(2)["edited_by_user"], True)
-        self.assertEqual(self.read_record(2)["verdict"], "approved")
+        self.assertIs(self.read_record("B")["edited_by_user"], True)
+        self.assertEqual(self.read_record("B")["verdict"], "approved")
 
     def test_approved_text_that_differs_from_plan_md_does_not_certify_plan_md(self) -> None:
         """코드 리뷰 critical #2 — 레코드는 **사람이 실제로 승인한 것**을 증언해야 한다.
@@ -634,64 +672,61 @@ class TestPlanRecord(HookCase):
         `stale-approved` 로 막는다 — 사람의 편집이 조용히 버려지지 않고 plan.md 동기화를
         강제한다.
         """
-        self.ticket(2)
+        self.ticket("B")
         self.record(self.EDITED)          # 다이얼로그에서 고친 본문 = plan.md 와 다르다
-        record = self.read_record(2)
+        record = self.read_record("B")
         self.assertEqual(record["verdict"], "approved")      # 승인 자체는 사실이다
         self.assertIs(record["edited_by_user"], True)
-        body = plan.parse_parts(self.md)[2]
-        self.assertNotEqual(record["content_sha256"], plan.sha256_normalized(body),
+        self.assertNotEqual(record["content_sha256"], plan.sha256_normalized(self.body("B")),
                             "고쳐진 승인이 plan.md 를 인증했다")
-        statuses = plan.part_status(self.root, self.FEATURE)
-        self.assertEqual(statuses[2]["status"], "stale-approved")
+        statuses = plan.gate_status(self.root, self.FEATURE)
+        self.assertEqual(statuses["B"]["status"], "stale-approved")
         self.assertFalse(plan.all_approved(statuses))
 
     def test_approved_text_equal_to_plan_md_certifies_it(self) -> None:
         """반대편 단언 — 정상 경로(본문 그대로 승인)는 그대로 통과해야 한다."""
-        body = plan.parse_parts(self.md)[2]
-        self.ticket(2)
+        body = self.body("B")
+        self.ticket("B")
         self.record("User has approved your plan.\n\n## Approved Plan:\n" + body)
-        record = self.read_record(2)
+        record = self.read_record("B")
         self.assertEqual(record["content_sha256"], plan.sha256_normalized(body))
-        self.assertEqual(plan.part_status(self.root, self.FEATURE)[2]["status"], "approved")
+        self.assertEqual(plan.gate_status(self.root, self.FEATURE)["B"]["status"], "approved")
 
     def test_rejected_marker_records_changes_requested(self) -> None:
-        self.ticket(2)
+        self.ticket("B")
         self.record(self.REJECTED)
-        self.assertEqual(self.read_record(2)["verdict"], "changes-requested")
+        self.assertEqual(self.read_record("B")["verdict"], "changes-requested")
         self.assertFalse(any(e["type"] == "phase" for e in self.events()))
 
     def test_no_marker_records_nothing(self) -> None:
-        self.ticket(2)
+        self.ticket("B")
         self.record(self.NO_MARKER)
-        self.assertIsNone(self.read_record(2))
+        self.assertIsNone(self.read_record("B"))
 
     def test_ticket_is_consumed_atomically(self) -> None:
-        path = self.ticket(2)
+        path = self.ticket("B")
         self.record(self.APPROVED)
         self.assertFalse(os.path.exists(path))
 
     def test_second_call_without_ticket_does_not_rewrite(self) -> None:
-        self.ticket(2)
+        self.ticket("B")
         self.record(self.APPROVED)
-        first = self.read_record(2)["at"]
+        first = self.read_record("B")["at"]
         self.record(self.EDITED)  # 티켓이 없으므로 레코드는 그대로여야 한다
-        self.assertEqual(self.read_record(2)["at"], first)
-        self.assertIs(self.read_record(2)["edited_by_user"], False)
+        self.assertEqual(self.read_record("B")["at"], first)
+        self.assertIs(self.read_record("B")["edited_by_user"], False)
 
     def test_expired_ticket_is_consumed_but_not_recorded(self) -> None:
-        path = self.ticket(2, expires_at="2000-01-01T00:00:00Z")
+        path = self.ticket("B", expires_at="2000-01-01T00:00:00Z")
         self.record(self.APPROVED)
         self.assertFalse(os.path.exists(path))
-        self.assertIsNone(self.read_record(2))
+        self.assertIsNone(self.read_record("B"))
 
-    def test_phase_event_only_when_all_four_approved(self) -> None:
-        self.approve(1)
-        self.approve(2)
-        self.approve(3)
+    def test_phase_event_only_when_both_gates_approved(self) -> None:
+        self.approve("A")
         self.record(self.APPROVED)
         self.assertFalse(any(e["type"] == "phase" for e in self.events()))
-        self.approve(4)
+        self.approve("B")
         self.record(self.APPROVED)
         phases = [e for e in self.events() if e["type"] == "phase"]
         self.assertEqual(len(phases), 1)
@@ -700,29 +735,34 @@ class TestPlanRecord(HookCase):
         self.assertEqual(phases[0]["feature"], self.FEATURE)
 
     def test_review_event_is_appended_for_the_runner(self) -> None:
-        self.ticket(2)
+        """이벤트의 `gate` 키는 `state._apply_event` 의 소비자와 **짝**이다.
+
+        한쪽만 이름을 바꾸면 이벤트가 조용히 버려지고(`return False`) absorb 의 skipped 가
+        올라 `hook-events-skipped` 강등이 발동한다. 그래서 여기서 소비까지 확인한다.
+        """
+        self.ticket("B")
         self.record(self.APPROVED)
         reviews = [e for e in self.events() if e["type"] == "review"]
         self.assertEqual(len(reviews), 1)
-        self.assertEqual(reviews[0]["part"], "2")
+        self.assertEqual(reviews[0]["gate"], "B")
         self.assertEqual(reviews[0]["status"], "approved")
         self.assertEqual(reviews[0]["approved_sha256"], reviews[0]["current_sha256"])
 
     def test_record_writes_no_state_json(self) -> None:  # D-20
-        for part in plan.PARTS:
-            self.ticket(part)
+        for gate in plan.GATES:
+            self.ticket(gate)
             self.record(self.APPROVED)
         self.assertFalse(os.path.exists(
             os.path.join(self.root, ".sdd", "features", self.FEATURE, "state.json")))
 
     def test_non_sdd_session_records_nothing(self) -> None:
         self.record(self.APPROVED, session_id="other-session")
-        self.assertIsNone(self.read_record(2))
+        self.assertIsNone(self.read_record("B"))
 
     def test_other_tool_name_records_nothing(self) -> None:
-        self.ticket(2)
+        self.ticket("B")
         self.record(self.APPROVED, tool_name="Bash")
-        self.assertIsNone(self.read_record(2))
+        self.assertIsNone(self.read_record("B"))
 
     def test_malformed_stdin_is_silent(self) -> None:
         env = dict(os.environ)
@@ -734,7 +774,7 @@ class TestPlanRecord(HookCase):
 
 
 class TestEndToEnd(HookCase):
-    """게이트 거부 → 훅이 4파트를 기록 → 게이트 개방 → plan.md 수정 → 다시 거부."""
+    """게이트 거부 → 훅이 두 게이트를 기록 → 게이트 개방 → plan.md 수정 → 다시 거부."""
 
     def gate_decision(self, **over) -> str:
         proc = run_hook("plan_gate.py", self.payload(**over))
@@ -746,15 +786,14 @@ class TestEndToEnd(HookCase):
 
     def test_full_cycle(self) -> None:
         self.assertEqual(self.gate_decision(), "deny")
-        for part in plan.PARTS:
-            self.ticket(part)
+        for gate in plan.GATES:
+            self.ticket(gate)
             self.assertEqual(self.gate_decision(), "pass")  # 티켓 유효 → 제출 허용
-            # 절차대로 **Part 본문 그대로** 제출한다. 요약본을 보내면 승인 텍스트와
+            # 절차대로 **게이트 본문 그대로** 제출한다. 요약본을 보내면 승인 텍스트와
             # plan.md 가 어긋나 게이트가 막는다 — 그것이 D-12 의 요점이다.
-            body = plan.parse_parts(self.md).get(part) or ""
             proc = run_hook("plan_record.py", self.payload(
                 hook_event_name="PostToolUse",
-                tool_response="## Approved Plan:\n" + body))
+                tool_response="## Approved Plan:\n" + self.body(gate)))
             self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(self.gate_decision(), "pass")
 
@@ -767,48 +806,49 @@ class TestTicketProducer(HookCase):
     """D-15 의 **생산자**가 실재하는지 고정한다.
 
     다른 테스트는 전부 티켓을 손으로 위조하므로(`HookCase.ticket`), 생산자가 통째로
-    없어도 전부 green 이었다. 실제로 없었고 그 결과 `review/part-N.json` 이 영원히
+    없어도 전부 green 이었다. 실제로 없었고 그 결과 `review/gate-<id>.json` 이 영원히
     생기지 않아 phase 는 `planned` 로 갈 수 없었다. 여기서만 진짜 경로를 때린다.
     """
 
     def test_runner_mints_a_ticket_the_gate_accepts(self) -> None:
-        minted = plan.mint_ticket(self.root, self.SESSION, 2, self.FEATURE)
-        self.assertEqual(minted["path"], plan.ticket_path(self.root, self.SESSION, 2))
+        minted = plan.mint_ticket(self.root, self.SESSION, "B", self.FEATURE)
+        self.assertEqual(minted["path"], plan.ticket_path(self.root, self.SESSION, "B"))
         self.assertTrue(os.path.exists(minted["path"]))
         proc = run_hook("plan_gate.py", self.payload())
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(proc.stdout.strip(), PASS_SENTINEL)
 
     def test_minted_ticket_drives_plan_record_to_write_the_record(self) -> None:
-        plan.mint_ticket(self.root, self.SESSION, 3, self.FEATURE)
+        plan.mint_ticket(self.root, self.SESSION, "A", self.FEATURE)
         proc = run_hook("plan_record.py", self.payload(
             hook_event_name="PostToolUse", tool_response="## Approved Plan:\n본문"))
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        path = plan.review_path(self.root, self.FEATURE, 3)
+        path = plan.review_path(self.root, self.FEATURE, "A")
         self.assertTrue(os.path.exists(path), "생산자 티켓으로 레코드가 생겨야 한다")
         with open(path, "r", encoding="utf-8") as handle:
-            self.assertEqual(json.load(handle)["part"], 3)
-        self.assertFalse(os.path.exists(plan.ticket_path(self.root, self.SESSION, 3)),
+            self.assertEqual(json.load(handle)["gate"], "A")
+        self.assertFalse(os.path.exists(plan.ticket_path(self.root, self.SESSION, "A")),
                          "소비는 plan_record 가 한다")
 
     def test_round_increments_from_the_prior_record(self) -> None:
-        self.assertEqual(plan.mint_ticket(self.root, self.SESSION, 1,
+        self.assertEqual(plan.mint_ticket(self.root, self.SESSION, "A",
                                           self.FEATURE)["ticket"]["round"], 1)
-        self.approve(1)          # rounds: 1
-        self.assertEqual(plan.mint_ticket(self.root, self.SESSION, 1,
+        self.approve("A")        # rounds: 1
+        self.assertEqual(plan.mint_ticket(self.root, self.SESSION, "A",
                                           self.FEATURE)["ticket"]["round"], 2)
 
     def test_only_one_ticket_is_live_per_session(self) -> None:
-        plan.mint_ticket(self.root, self.SESSION, 1, self.FEATURE)
-        plan.mint_ticket(self.root, self.SESSION, 4, self.FEATURE)
-        self.assertFalse(os.path.exists(plan.ticket_path(self.root, self.SESSION, 1)))
-        self.assertTrue(os.path.exists(plan.ticket_path(self.root, self.SESSION, 4)))
+        plan.mint_ticket(self.root, self.SESSION, "A", self.FEATURE)
+        plan.mint_ticket(self.root, self.SESSION, "B", self.FEATURE)
+        self.assertFalse(os.path.exists(plan.ticket_path(self.root, self.SESSION, "A")))
+        self.assertTrue(os.path.exists(plan.ticket_path(self.root, self.SESSION, "B")))
 
-    def test_bad_part_and_missing_session_are_refused(self) -> None:
+    def test_bad_gate_and_missing_session_are_refused(self) -> None:
+        for bad in ("C", "1", "", None):
+            with self.assertRaises(plan.PlanError):
+                plan.mint_ticket(self.root, self.SESSION, bad, self.FEATURE)
         with self.assertRaises(plan.PlanError):
-            plan.mint_ticket(self.root, self.SESSION, 5, self.FEATURE)
-        with self.assertRaises(plan.PlanError):
-            plan.mint_ticket(self.root, "", 1, self.FEATURE)
+            plan.mint_ticket(self.root, "", "A", self.FEATURE)
 
 
 @unittest.skipUnless(os.path.isfile(DISPATCHER), "sdd-hook.sh 가 아직 없다")
@@ -833,20 +873,20 @@ class TestThroughDispatcher(HookCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         payload = json.loads(proc.stdout)["hookSpecificOutput"]
         self.assertEqual(payload["permissionDecision"], "deny")
-        self.assertIn("Part 1", payload["permissionDecisionReason"])
+        self.assertIn(plan.gate_label("A"), payload["permissionDecisionReason"])
 
     def test_non_sdd_pass_is_also_swallowed(self) -> None:
         proc = self.dispatch("plan-gate", self.payload(session_id="other-session"))
         self.assertEqual(proc.stdout, "")
 
     def test_plan_record_is_observational_and_silent(self) -> None:
-        self.ticket(2)
+        self.ticket("B")
         payload = self.payload(hook_event_name="PostToolUse",
                                tool_response="## Approved Plan:\n본문\n")
         proc = self.dispatch("plan-record", payload)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(proc.stdout, "")
-        self.assertTrue(os.path.exists(plan.review_path(self.root, self.FEATURE, 2)))
+        self.assertTrue(os.path.exists(plan.review_path(self.root, self.FEATURE, "B")))
 
 
 class TestMarkerContract(unittest.TestCase):

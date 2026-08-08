@@ -43,7 +43,7 @@ def new_state(feature: str, slug: str = "", title: str = "") -> Dict[str, Any]:
             "created_at": now, "updated_at": now, "updated_by": "runner:init",
             "phase": "plan", "phase_history": [],
             "plan_path": "", "plan_sha256": "",
-            "review": {"backend": "auto", "parts": {}},
+            "review": {"backend": "auto", "gates": {}},
             "integration_branch": "", "base_sha": "", "integration_sha": "",
             "tasks": [], "acs": [],
             "verify": {"last_run": None},
@@ -304,11 +304,13 @@ def _apply_event(state: Dict[str, Any], event: Dict[str, Any]) -> bool:
         counters["denied_bash"] = int(counters.get("denied_bash", 0)) + 1
         return True
     if kind == "review":
-        part = str(event.get("part") or "")
-        if not part:
+        # 키 이름은 `plan_record` 의 append 와 **짝**이다. 한쪽만 바꾸면 여기서 False 가
+        # 나가고 absorb 의 skipped 가 올라 `hook-events-skipped` 강등이 발동한다.
+        gate = str(event.get("gate") or "")
+        if not gate:
             return False
-        parts = state.setdefault("review", {}).setdefault("parts", {})
-        parts[part] = {k: event.get(k) for k in
+        gates = state.setdefault("review", {}).setdefault("gates", {})
+        gates[gate] = {k: event.get(k) for k in
                        ("status", "record", "approved_sha256", "current_sha256", "at", "rounds")
                        if event.get(k) is not None}
         return True

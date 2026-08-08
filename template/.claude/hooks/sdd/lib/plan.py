@@ -14,7 +14,15 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from lib import io, leases, project
 
 SCHEMA = 2
+#: 문서 구조. 파서는 이 4개를 그대로 읽는다 — plan.md 는 여전히 4-Part 다.
 PARTS: Tuple[int, ...] = (1, 2, 3, 4)
+
+#: **승인 입도**. 문서 구조(PARTS)와 독립이다. 승인은 게이트 단위로만 일어난다.
+#: 게이트 B 의 본문은 구성 파트를 PARTS 순서로 이어붙인 **단일 문자열**이고, 그 정규화
+#: 해시 하나가 권위다 — 파트별 해시는 레코드의 감사 필드(`part_sha256`)일 뿐이다.
+#: 4승인을 2승인으로 줄인 근거는 실측이다: 002·003 의 승인 제출 8회에서 변경요청 0회,
+#: 전부 1라운드 통과였다. 왕복 3회는 값을 만들지 않았다.
+GATES: Dict[str, Tuple[int, ...]] = {"A": (1,), "B": (2, 3, 4)}
 
 ALLOWED_TASK_KEYS = ("writes", "needs", "verify", "ac", "tdd", "isolation", "model", "effort")
 ALLOWED_AC_KEYS = ("verify", "expect_exit", "class", "must_pass")
@@ -83,46 +91,62 @@ def plan_path(root: str, feature: str) -> str:
     return os.path.join(spec_dir(root, feature), "plan.md")
 
 
-def review_path(root: str, feature: str, part: int) -> str:
-    return os.path.join(spec_dir(root, feature), "review", "part-%d.json" % int(part))
+def gate_id(value: Any) -> str:
+    """게이트 식별자를 정규화한다. 알 수 없는 값은 PlanError 다 (fail-closed).
+
+    게이트 id 는 **문자열**이다. 정수 비교(`int(...) != part`)를 되살리지 마라 —
+    문자열 id 를 정수로 읽으면 0 이 되어 판정이 조용히 통과하거나 조용히 막힌다.
+    """
+    gid = str(value or "").strip().upper()
+    if gid not in GATES:
+        raise PlanError("gate 는 %s 중 하나여야 한다: %r" % (" | ".join(GATES), value))
+    return gid
 
 
-def ticket_path(root: str, session_id: str, part: int) -> str:
-    return os.path.join(project.session_dir(root, session_id), "expect-part-%d.json" % int(part))
+def gate_label(gate: str) -> str:
+    """사람이 읽는 게이트 이름 — `A (Part 1)` / `B (Part 2+3+4)`."""
+    return "%s (Part %s)" % (gate, "+".join(str(p) for p in GATES[gate]))
+
+
+def review_path(root: str, feature: str, gate: str) -> str:
+    return os.path.join(spec_dir(root, feature), "review", "gate-%s.json" % gate_id(gate))
+
+
+def ticket_path(root: str, session_id: str, gate: str) -> str:
+    return os.path.join(project.session_dir(root, session_id),
+                        "expect-gate-%s.json" % gate_id(gate))
 
 
 TICKET_TTL_S = 3600
 
 
-def mint_ticket(root: str, session_id: str, part: int, feature: str,
+def mint_ticket(root: str, session_id: str, gate: str, feature: str,
                 ttl_s: float = TICKET_TTL_S, round_no: Optional[int] = None) -> Dict[str, Any]:
     """1회용 제출 티켓을 **러너만** 만든다 (D-15).
 
     이 함수가 없으면 `plan_gate` 는 통과권을 보지 못하고 `plan_record._claim_ticket` 은
-    언제나 None 을 돌려주므로 `review/part-N.json` 이 **영원히 생기지 않는다** — 즉
+    언제나 None 을 돌려주므로 `review/gate-<id>.json` 이 **영원히 생기지 않는다** — 즉
     phase 는 `planned` 로 갈 수 없다. 소비(unlink)는 plan_record 가 하고 여기서는
-    같은 세션의 남은 다른 파트 티켓을 먼저 지운다: 통과권은 한 번에 하나여야 한다.
+    같은 세션의 남은 다른 게이트 티켓을 먼저 지운다: 통과권은 한 번에 하나여야 한다.
     """
-    part = int(part)
-    if part not in PARTS:
-        raise PlanError("part 는 1~4 여야 한다: %r" % part)
+    gate = gate_id(gate)
     session_id = str(session_id or "")
     if not session_id:
         raise PlanError("티켓에는 session_id 가 필요하다")
-    for other in PARTS:
-        if other == part:
+    for other in GATES:
+        if other == gate:
             continue
         try:
             os.unlink(ticket_path(root, session_id, other))
         except OSError:
             pass
     if round_no is None:
-        prior = part_status(root, feature).get(part) or {}
+        prior = gate_status(root, feature).get(gate) or {}
         round_no = int(prior.get("rounds") or 0) + 1
-    ticket = {"schema": 2, "part": part, "feature": feature, "session_id": session_id,
+    ticket = {"schema": 2, "gate": gate, "feature": feature, "session_id": session_id,
               "round": int(round_no), "issued_at": io.now_iso(),
               "expires_at": io.iso_after(float(ttl_s))}
-    path = ticket_path(root, session_id, part)
+    path = ticket_path(root, session_id, gate)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     io.write_json(path, ticket)
     return {"path": path, "ticket": ticket}
@@ -193,8 +217,24 @@ def _parts_with_lines(md: str) -> Tuple[Dict[int, str], Dict[int, int]]:
 
 
 def parse_parts(md: str) -> Dict[int, str]:
-    """파트 번호 → 본문(헤딩 줄 포함). 승인 해시의 입력이다 (§6.4)."""
+    """파트 번호 → 본문(헤딩 줄 포함). 게이트 본문의 입력이다 (§6.4)."""
     return _parts_with_lines(md)[0]
+
+
+def gate_body(bodies: Dict[int, str], gate: str) -> Optional[str]:
+    """게이트 본문 = 구성 파트를 **PARTS 순서로 이어붙인 단일 문자열**. 승인 해시의 입력이다.
+
+    한 파트라도 없으면 None 이다(= `missing`). 부분만 이어붙여 해시를 내면 "없는 파트를
+    승인" 하는 경로가 생긴다 — 그것이 정확히 게이트가 막아야 하는 것이다.
+
+    구분자가 `\\n` 인지 `\\n\\n` 인지는 해시에 영향을 주지 않는다. `normalize_text` 가 빈 줄
+    런을 1개로 접기 때문이다. 그래서 게이트 B 의 해시는 plan.md 의 "Part 2 헤딩부터 EOF
+    까지" 슬라이스와 문자 단위로 같다 — 사람이 그 구간을 그대로 복사해 제출하면 맞는다.
+    """
+    parts = GATES[gate_id(gate)]
+    if any(bodies.get(p) is None for p in parts):
+        return None
+    return "\n".join(bodies[p] for p in parts)
 
 
 #: 「한눈에」 — Part 1 맨 앞에 오는 사람이 읽는 요약. 하드 룰 12 가 존재를 강제한다.
@@ -788,18 +828,22 @@ def format_summary(result: Dict[str, Any]) -> str:
 # ── 승인 레코드 판정 (plan_gate · plan_record 공용) ──────────────────────────
 NEXT_ACTION = {
     "approved": "조치 없음",
-    "pending": "이 파트를 리뷰 사이클에 제출하라 (/sdd:review <N>)",
-    "missing": "plan.md 에 이 파트 본문이 없다. 먼저 작성하라",
+    "pending": "이 게이트를 리뷰 사이클에 제출하라 (/sdd:review <A|B>)",
+    "missing": "plan.md 에 이 게이트의 Part 본문이 없다. 먼저 작성하라",
     "malformed": "승인 레코드가 손상됐다. 파일을 지우고 다시 리뷰하라",
-    "changes-requested": "지적사항을 반영한 뒤 다시 제출하라 (/sdd:review <N>)",
-    "stale-approved": "승인 이후 본문이 바뀌었다. 재승인 대상이다 (/sdd:review <N>)",
+    "changes-requested": "지적사항을 반영한 뒤 다시 제출하라 (/sdd:review <A|B>)",
+    "stale-approved": "승인 이후 본문이 바뀌었다. 재승인 대상이다 (/sdd:review <A|B>)",
 }
 
 
-def part_status(root: str, feature: str, md: Optional[str] = None) -> Dict[int, Dict[str, Any]]:
-    """파트별 상태. 권위는 review/part-N.json 파일과 plan.md 실측 해시뿐이다 (§6.4).
+def gate_status(root: str, feature: str, md: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
+    """게이트별 상태. 권위는 review/gate-<id>.json 파일과 plan.md 실측 해시뿐이다 (§6.4).
 
     status: approved | stale-approved | changes-requested | pending | missing | malformed
+
+    판정 순서와 상태 6종은 게이트 입도와 **무관**하다 — `current` 가 무엇의 해시인지에
+    의존하지 않는 코드이기 때문이다. 입도를 바꾸면서 이 아래를 고치게 된다면 그때는
+    무언가를 잘못 옮기고 있는 것이다.
     """
     if md is None:
         try:
@@ -807,15 +851,16 @@ def part_status(root: str, feature: str, md: Optional[str] = None) -> Dict[int, 
         except PlanError:
             md = ""
     bodies = parse_parts(md)
-    out: Dict[int, Dict[str, Any]] = {}
-    for part in PARTS:
-        body = bodies.get(part)
+    out: Dict[str, Dict[str, Any]] = {}
+    for gate in GATES:
+        body = gate_body(bodies, gate)
         current = sha256_normalized(body) if body is not None else None
-        record = review_path(root, feature, part)
-        entry: Dict[str, Any] = {"part": part, "record": record, "current_sha256": current,
+        record = review_path(root, feature, gate)
+        entry: Dict[str, Any] = {"gate": gate, "parts": list(GATES[gate]), "record": record,
+                                 "current_sha256": current,
                                  "approved_sha256": None, "at": None, "rounds": 0,
                                  "verdict": None, "backend": None, "status": "pending"}
-        out[part] = entry
+        out[gate] = entry
         if not os.path.exists(record):
             entry["status"] = "missing" if body is None else "pending"
             continue
@@ -840,12 +885,12 @@ def part_status(root: str, feature: str, md: Optional[str] = None) -> Dict[int, 
     return out
 
 
-def all_approved(statuses: Dict[int, Dict[str, Any]]) -> bool:
-    return all((statuses.get(p) or {}).get("status") == "approved" for p in PARTS)
+def all_approved(statuses: Dict[str, Dict[str, Any]]) -> bool:
+    return all((statuses.get(g) or {}).get("status") == "approved" for g in GATES)
 
 
-def format_part_table(statuses: Dict[int, Dict[str, Any]]) -> str:
-    return "\n".join("  Part %d : %-18s %s"
-                     % (p, (statuses.get(p) or {}).get("status", "missing"),
-                        NEXT_ACTION.get((statuses.get(p) or {}).get("status", "missing"), ""))
-                     for p in PARTS)
+def format_gate_table(statuses: Dict[str, Dict[str, Any]]) -> str:
+    return "\n".join("  게이트 %-14s : %-18s %s"
+                     % (gate_label(g), (statuses.get(g) or {}).get("status", "missing"),
+                        NEXT_ACTION.get((statuses.get(g) or {}).get("status", "missing"), ""))
+                     for g in GATES)

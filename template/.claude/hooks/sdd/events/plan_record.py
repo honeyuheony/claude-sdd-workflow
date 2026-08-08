@@ -9,7 +9,7 @@ PostToolUse 는 툴이 **실제로 실행된 뒤에만** 발화한다 → 인간
     `[Plan Rejected] ${feedback||"Please revise your plan"}`
 런타임 자신도 edited 형태를 먼저 찾고 그다음 평문 형태를 찾는다 — 그 순서를 그대로 따른다.
 
-불변식: state.json 을 쓰지 않는다(D-20). 부작용은 review/part-N.json(단독 소유) + 티켓 unlink +
+불변식: state.json 을 쓰지 않는다(D-20). 부작용은 review/gate-<id>.json(단독 소유) + 티켓 unlink +
 hook-events.jsonl append 뿐이다. PostToolUse 는 게이팅 경로가 아니므로 실패는 "기록하지 않음"으로
 접히고(=승인이 생기지 않는다) exit 0 한다.
 """
@@ -88,8 +88,8 @@ def _claim_ticket(plan, io, root: str, session_id: str):
     """티켓을 먼저 원자 소비한 뒤 기록한다. unlink 가 claim 이므로 이중 기록이 불가능하다."""
     if not session_id:
         return None
-    for part in plan.PARTS:
-        path = plan.ticket_path(root, session_id, part)
+    for gate in plan.GATES:
+        path = plan.ticket_path(root, session_id, gate)
         if not os.path.exists(path):
             continue
         try:
@@ -102,51 +102,54 @@ def _claim_ticket(plan, io, root: str, session_id: str):
             return None  # 다른 프로세스가 먼저 소비했다
         except OSError:
             return None
-        if not isinstance(data, dict) or int(data.get("part") or 0) != part:
+        # 게이트 id 는 문자열이다 — int() 로 읽으면 이 불일치 검사가 조용히 무효화된다.
+        if not isinstance(data, dict) or str(data.get("gate") or "").strip().upper() != gate:
             return None
         if io.expired(data.get("expires_at")):
-            io.log("plan-record: 만료된 티켓 part=%d 를 소비만 하고 기록하지 않는다" % part, root)
+            io.log("plan-record: 만료된 티켓 gate=%s 를 소비만 하고 기록하지 않는다" % gate, root)
             return None
-        return part, data
+        return gate, data
     return None
 
 
-def _match_part_by_hash(plan, io, root: str, feature: str, md: str, approved_text: str):
-    """티켓이 없을 때의 폴백 — 승인된 본문의 해시로 파트를 식별한다 (F-25 이후).
+def _match_gate_by_hash(plan, io, root: str, feature: str, md: str, approved_text: str):
+    """티켓이 없을 때의 폴백 — 승인된 본문의 해시로 게이트를 식별한다 (F-25 이후).
 
     2.1.224 부터 `ExitPlanMode` 는 계획 본문을 인자로 받지 않고 **런타임 플랜 파일**을 읽는다.
-    그래서 커맨드가 Part N 본문을 그 파일에 그대로 복사해 넣으면, 승인 결과 텍스트가
-    Part N 본문과 정규화 해시까지 일치한다. 그 일치를 파트 식별에 쓴다.
+    그래서 커맨드가 게이트 본문을 그 파일에 그대로 복사해 넣으면, 승인 결과 텍스트가
+    게이트 본문과 정규화 해시까지 일치한다. 그 일치를 게이트 식별에 쓴다.
 
     **티켓이 우선이다.** 사람이 다이얼로그에서 본문을 편집해 승인하면 해시가 어긋나므로
     이 경로는 아무것도 찾지 못한다 — 그때는 기록이 덜 되는 쪽(재승인 요구)이 안전하다.
-    반환: `(part, rounds)` 또는 None.
+    반환: `(gate, rounds)` 또는 None.
     """
     if not approved_text:
         return None
     try:
         target = plan.sha256_normalized(approved_text)
         bodies = plan.parse_parts(md)
+        gate_bodies = {g: plan.gate_body(bodies, g) for g in plan.GATES}
     except Exception as exc:
         io.log("plan-record: 해시 폴백 실패 — %s" % exc, root)
         return None
-    hits = [p for p in plan.PARTS
-            if bodies.get(p) is not None and plan.sha256_normalized(bodies[p]) == target]
+    hits = [g for g, body in gate_bodies.items()
+            if body is not None and plan.sha256_normalized(body) == target]
     if len(hits) != 1:
-        # 0건이면 편집 승인이거나 다른 문서다. 2건 이상이면 같은 본문의 파트가 둘이라
-        # 어느 쪽을 승인한 것인지 **판정할 수 없다**. 둘 다 기록하지 않는다.
+        # 0건이면 편집 승인이거나 다른 문서다. 2건 이상이면 같은 본문의 게이트가 둘이라
+        # 어느 쪽을 승인한 것인지 **판정할 수 없다**. 둘 다 기록하지 않는다. 게이트가 2개뿐인
+        # 지금 이 분기는 사실상 발화하지 않지만, 판정 불가를 기록으로 접는 방어는 남긴다.
         if hits:
-            io.log("plan-record: 해시 폴백 모호 — 파트 %s 가 같은 본문이다. 기록하지 않는다"
-                   % ", ".join(str(h) for h in hits), root)
+            io.log("plan-record: 해시 폴백 모호 — 게이트 %s 가 같은 본문이다. 기록하지 않는다"
+                   % ", ".join(hits), root)
         return None
-    part = hits[0]
+    gate = hits[0]
     try:
-        prior = plan.part_status(root, feature, md).get(part) or {}
+        prior = plan.gate_status(root, feature, md).get(gate) or {}
         rounds = int(prior.get("rounds") or 0) + 1
     except Exception:
         rounds = 1
-    io.log("plan-record: 티켓 없이 해시로 part=%d 를 식별했다 (rounds=%d)" % (part, rounds), root)
-    return part, rounds
+    io.log("plan-record: 티켓 없이 해시로 gate=%s 를 식별했다 (rounds=%d)" % (gate, rounds), root)
+    return gate, rounds
 
 
 def _gate_outcome(project, io, root: str, body_sha: str):
@@ -248,18 +251,20 @@ def main() -> int:
     claimed = _claim_ticket(plan, io, root, session_id)
     identified_by = "ticket"
     if claimed is None:
-        # 티켓이 없거나 만료됐다 → 승인 본문 해시로 파트를 찾아본다 (F-25/F-27).
-        fallback = _match_part_by_hash(plan, io, root, feature, md, approved_text)
+        # 티켓이 없거나 만료됐다 → 승인 본문 해시로 게이트를 찾아본다 (F-25/F-27).
+        fallback = _match_gate_by_hash(plan, io, root, feature, md, approved_text)
         if fallback is not None:
-            part_no, rounds = fallback
-            claimed = (part_no, {"round": rounds, "part": part_no, "feature": feature})
+            gate_id_, rounds = fallback
+            claimed = (gate_id_, {"round": rounds, "gate": gate_id_, "feature": feature})
             identified_by = "content-hash"
 
     if claimed is not None:
-        part, ticket = claimed
-        body = plan.parse_parts(md).get(part)
+        gate, ticket = claimed
+        bodies = plan.parse_parts(md)
+        body = plan.gate_body(bodies, gate)
         if body is None:
-            io.log("plan-record: plan.md 에 Part %d 본문이 없다 — 기록하지 않는다" % part, root)
+            io.log("plan-record: plan.md 에 게이트 %s 의 Part 본문이 없다 — 기록하지 않는다"
+                   % plan.gate_label(gate), root)
         else:
             # ★ 레코드는 **사람이 실제로 승인한 것**을 증언한다. 예전에는 plan.md 본문에서
             #   해시를 뽑고 `approved_text` 와 대조하지 않았다 — `approved_text_sha256` 는
@@ -267,7 +272,7 @@ def main() -> int:
             #   지우고 승인해도 **plan.md 가 승인된 것으로** 기록됐다. D-12 가 보증하려는
             #   대상이 정확히 그 대조인데 그것이 없었다 (코드 리뷰 critical).
             #
-            #   승인 텍스트가 오면 그것의 해시를 쓴다. plan.md 와 다르면 `part_status` 가
+            #   승인 텍스트가 오면 그것의 해시를 쓴다. plan.md 와 다르면 `gate_status` 가
             #   `stale-approved` 로 접어 게이트가 막는다 — 사람의 편집이 조용히 버려지지
             #   않고 plan.md 동기화를 강제한다.
             #
@@ -277,14 +282,20 @@ def main() -> int:
             body_sha = plan.sha256_normalized(certified)
             backend, bypass_reason = _backend(project, io, root, session_id, body_sha)
             record = {
-                "schema": 2, "part": part, "feature": feature, "verdict": verdict,
+                "schema": 2, "gate": gate, "parts": list(plan.GATES[gate]),
+                "feature": feature, "verdict": verdict,
                 "backend": backend,
                 "recorded_by": RECORDED_BY, "session_id": session_id, "at": io.now_iso(),
                 "content": certified,
                 "content_sha256": body_sha,
                 # plan.md 쪽 본문도 함께 남긴다 — 둘이 다르면 무엇이 어긋났는지 감사에서
                 # 곧바로 보인다. 게이트는 `content_sha256` 만 본다.
-                "plan_part_sha256": plan.sha256_normalized(body),
+                "plan_gate_sha256": plan.sha256_normalized(body),
+                # 감사 전용 파트별 해시. **권위가 아니다** — 게이트 B 의 본문은 하나이고
+                # 그 해시도 하나다. 이것을 판정에 쓰려 들면 승인 텍스트를 다시 파트로
+                # 쪼개는 두 번째 파서가 필요해지고, 판정 경로가 둘이 된다.
+                "part_sha256": {str(p): plan.sha256_normalized(bodies[p])
+                                for p in plan.GATES[gate]},
                 "plan_sha256": plan.sha256_normalized(md),
                 # 감사용: 다이얼로그에서 승인된 텍스트의 해시. 게이트는 이것을 읽지 않는다.
                 "approved_text_sha256": plan.sha256_normalized(approved_text) if approved_text else None,
@@ -297,30 +308,33 @@ def main() -> int:
                 # PR 본문의 승인 고지 절이 이것을 그대로 싣는다.
                 "annotations_open": 0, "bypass_reason": bypass_reason,
             }
-            path = plan.review_path(root, feature, part)
+            path = plan.review_path(root, feature, gate)
             io.write_json(path, record)
+            # ★ 이벤트의 `gate` 키는 `lib/state.py` 의 `_apply_event(kind == "review")` 가
+            #   읽는다. 한쪽만 이름을 바꾸면 이벤트가 조용히 `return False` 로 버려지고
+            #   absorb 의 skipped 가 올라 `hook-events-skipped` 강등이 발동한다.
             io.append_event(project.hook_events_path(root, os.environ.get("SDD_RUN_ID")), {
-                "type": "review", "part": str(part), "feature": feature, "session_id": session_id,
+                "type": "review", "gate": gate, "feature": feature, "session_id": session_id,
                 "status": "approved" if verdict == "approved" else verdict,
                 "record": os.path.relpath(path, root),
                 "approved_sha256": record["content_sha256"],
                 "current_sha256": record["content_sha256"],
                 "at": record["at"], "rounds": record["rounds"],
             })
-            io.log("plan-record: part=%d verdict=%s edited=%s by=%s 기록"
-                   % (part, verdict, edited, identified_by), root)
+            io.log("plan-record: gate=%s verdict=%s edited=%s by=%s 기록"
+                   % (gate, verdict, edited, identified_by), root)
 
     if verdict != "approved":
         return 0
 
-    statuses = plan.part_status(root, feature, md)
+    statuses = plan.gate_status(root, feature, md)
     if plan.all_approved(statuses):
-        # 4파트 전부 approved + 해시 일치 → phase 전이 이벤트. 적용(과 합법성 검사)은 러너가 한다.
+        # 두 게이트 다 approved + 해시 일치 → phase 전이 이벤트. 적용(과 합법성 검사)은 러너가 한다.
         io.append_event(project.hook_events_path(root, os.environ.get("SDD_RUN_ID")), {
             "type": "phase", "to": "planned", "by": RECORDED_BY, "at": io.now_iso(),
             "feature": feature, "session_id": session_id,
         })
-        io.log("plan-record: 4파트 전부 approved → phase:planned 이벤트 append (feature=%s)"
+        io.log("plan-record: 게이트 A·B 전부 approved → phase:planned 이벤트 append (feature=%s)"
                % feature, root)
     return 0
 

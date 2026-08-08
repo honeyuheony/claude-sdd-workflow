@@ -2,7 +2,7 @@
 """PreToolUse / ExitPlanMode 게이트 (§6.4, D-11, D-13, D-22).
 
 불변식 4개:
-  * state.json 을 **읽지 않는다**. 권위는 specs/*/review/part-N.json + plan.md 실측 해시다.
+  * state.json 을 **읽지 않는다**. 권위는 specs/*/review/gate-<id>.json + plan.md 실측 해시다.
   * 어떤 상태도 **쓰지 않는다**(D-22). 전이는 PostToolUse plan_record 가 한다.
   * 어떤 경로에서도 명시 허용 결정을 내지 않는다(D-11) — 명시 허용은 permission request 를
     건너뛰어 plannotator 훅을 무력화한다.
@@ -39,11 +39,11 @@ def _pass() -> int:
 
 
 def _ticket(plan, root: str, session_id: str):
-    """유효한 1회용 티켓이 있으면 (part, data). 소비는 plan_record 가 한다 (D-15)."""
+    """유효한 1회용 티켓이 있으면 (gate, data). 소비는 plan_record 가 한다 (D-15)."""
     from lib import io
 
-    for part in plan.PARTS:
-        path = plan.ticket_path(root, session_id, part)
+    for gate in plan.GATES:
+        path = plan.ticket_path(root, session_id, gate)
         if not os.path.exists(path):
             continue
         try:
@@ -52,11 +52,13 @@ def _ticket(plan, root: str, session_id: str):
             return None  # 손상된 티켓은 통과권이 아니다 (fail-closed)
         if not isinstance(data, dict):
             return None
-        if int(data.get("part") or 0) != part:
+        # 게이트 id 는 **문자열**이다. 여기서 int() 로 읽으면 언제나 0 이 되어 이 검사가
+        # 통째로 무효화된다 — 티켓 파일명과 내용의 불일치를 잡는 것이 이 줄의 전부다.
+        if str(data.get("gate") or "").strip().upper() != gate:
             return None
         if io.expired(data.get("expires_at")):
             return None
-        return part, data
+        return gate, data
     return None
 
 
@@ -67,8 +69,9 @@ def _deny_body(plan, statuses, feature: str, root: str) -> str:
         "  feature   : %s" % feature,
         "  plan      : %s" % os.path.relpath(plan.plan_path(root, feature), root),
         "",
-        plan.format_part_table(statuses), "",
-        "4개 파트가 전부 approved 이고 승인 해시가 현재 본문과 일치해야 계획 모드를 나갈 수 있다.",
+        plan.format_gate_table(statuses), "",
+        "게이트 A(Part 1)·B(Part 2+3+4) 가 둘 다 approved 이고 승인 해시가 현재 본문과 "
+        "일치해야 계획 모드를 나갈 수 있다.",
         "승인 레코드는 모델이 쓸 수 없다 — PostToolUse 훅만 기록한다(D-12).",
         "복구: 위 표의 조치를 수행한 뒤 다시 ExitPlanMode 를 호출하라.",
     ])
@@ -104,9 +107,9 @@ def main() -> int:
 
     ticket = _ticket(plan, root, session_id)
     if ticket is not None:
-        part, data = ticket
-        io.log("plan-gate 통과: 사이클 제출 티켓 part=%s round=%s feature=%s mode=%r"
-               % (part, data.get("round"), feature,
+        gate, data = ticket
+        io.log("plan-gate 통과: 사이클 제출 티켓 gate=%s round=%s feature=%s mode=%r"
+               % (gate, data.get("round"), feature,
                   str(event.get("permission_mode") or "")), root)
         return _pass()  # 3. 티켓 유효 — 소비는 plan_record 가 한다
 
@@ -116,12 +119,12 @@ def main() -> int:
         return io.deny("%s\n\n  %s" % (HEAD, exc))
 
     try:
-        statuses = plan.part_status(root, feature, md)
+        statuses = plan.gate_status(root, feature, md)
     except Exception as exc:
         return io.deny("%s\n\n  승인 레코드를 판정할 수 없다: %s" % (HEAD, exc))
 
     if plan.all_approved(statuses):
-        return _pass()  # 4. 전부 approved + 해시 일치 — 상태 전이는 하지 않는다(D-22)
+        return _pass()  # 4. 두 게이트 다 approved + 해시 일치 — 상태 전이는 하지 않는다(D-22)
 
     return io.deny(_deny_body(plan, statuses, feature, root))  # 5.
 

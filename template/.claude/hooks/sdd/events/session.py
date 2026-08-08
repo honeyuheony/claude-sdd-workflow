@@ -65,7 +65,8 @@ def _lines_for(feature: str, state, residue_n: int) -> "list":
                     "`sdd residue --consume <goal_id|파일명|all> --reason R` 로 처분한다"
                     % residue_n)
     if phase == "plan":
-        rows.append("  다음: 4파트 승인이 남았다 → `/sdd:review <N>`")
+        rows.append("  다음: 계획 승인 게이트 2개(A=Part 1, B=Part 2+3+4)가 남았다 "
+                    "→ `/sdd:review <A|B>`")
     elif phase in ("planned", "implementing"):
         rows.append("  다음: `/sdd:build` — 완료분은 건너뛰고 pending 부터 이어간다")
     elif phase == "verifying":
@@ -120,7 +121,7 @@ def main() -> int:
         rows.extend(_lines_for(feature, state, residue_n))
     for feature in drafting:
         rows.append("- %s · 계획 작성 중 (아직 컴파일 전이라 state 가 없다)" % feature)
-        rows.append("  다음: 리뷰 사이클 → `/sdd:review <N>`, 끝나면 `sdd plan-compile`")
+        rows.append("  다음: 리뷰 사이클 → `/sdd:review <A|B>`, 끝나면 `sdd plan-compile`")
 
     restored = None
     if session_id and not project.active_feature(root, session_id):
@@ -144,7 +145,7 @@ def main() -> int:
     # exit 2 로 끊긴다 — 즉 리뷰 사이클이 통째로 막힌다. 훅은 payload 로 받으므로 안다.
     if session_id:
         rows.append("이 세션 id 는 `%s` 다. 리뷰 제출은 "
-                    "`sdd review --feature <f> --part <N> --session %s` 로 한다."
+                    "`sdd review --feature <f> --gate <A|B> --session %s` 로 한다."
                     % (session_id, session_id))
     rows.append("자세히: `.claude/hooks/sdd/sdd status`. 이 요약을 사용자에게 그대로 옮기지 말고, "
                 "물어보면 답하라.")

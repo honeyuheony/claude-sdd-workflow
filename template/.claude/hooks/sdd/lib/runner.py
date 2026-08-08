@@ -902,7 +902,7 @@ def _pr_body(feat: str, st: Dict[str, Any], last: Dict[str, Any],
     lines += ["- `%s`: %s" % (u["id"], u.get("reason") or "") for u in unverified] or ["- 없음"]
     lines += ["", "## 승인 고지 (D-12)",
               "계획 승인은 `%s` 백엔드의 ExitPlanMode 레코드로 기록되었다 "
-              "(`specs/%s/review/part-N.json`)." % (backend, feat),
+              "(`specs/%s/review/gate-A.json` · `gate-B.json`)." % (backend, feat),
               "", "## @DEBT"]
     lines += ["- `%s:%s` %s" % (d["file"], d["line"], d["text"]) for d in debt[:20]] or ["- 없음"]
     if len(debt) > 20:
@@ -945,28 +945,33 @@ def _session_id(ctx: Ctx) -> str:
 
 
 def cmd_review(ctx: Ctx) -> Dict[str, Any]:
-    """Part N 제출 티켓을 발급한다. **verdict 는 만들지 않는다** (D-12).
+    """게이트 제출 티켓을 발급한다. **verdict 는 만들지 않는다** (D-12).
 
     승인 레코드의 유일한 writer 는 PostToolUse `plan-record` 훅이고, 이 커맨드는 그 훅이
     소비할 1회용 통과권만 만든다. 티켓이 있어도 사람이 ESC 로 거부하면 PostToolUse 가
     발화하지 않아 레코드는 생기지 않는다.
+
+    게이트 id 는 **문자열**이다(`A` | `B`). 여기가 유일한 티켓 발급자이므로 이 파싱이
+    틀리면 새 입도가 아예 발화하지 않는다.
     """
     feat = ctx.feature()
-    raw = ctx.opt("part") or (ctx.rest[0] if ctx.rest else None)
+    raw = ctx.opt("gate") or (ctx.rest[0] if ctx.rest else None)
     try:
-        part = int(str(raw))
-    except (TypeError, ValueError) as exc:
-        raise RunnerError("`sdd review --part <1-4>` — 파트 번호가 필요하다", 2) from exc
+        gate = plan.gate_id(raw)
+    except plan.PlanError as exc:
+        raise RunnerError("`sdd review --gate <A|B>` — 게이트 id 가 필요하다 "
+                          "(A = Part 1, B = Part 2+3+4)", 2) from exc
     try:
         md = plan.read_plan(ctx.root, feat)
     except plan.PlanError as exc:
         raise RunnerError(str(exc), 1) from exc
-    body = plan.parse_parts(md).get(part)
+    body = plan.gate_body(plan.parse_parts(md), gate)
     if body is None:
-        raise RunnerError("plan.md 에 Part %d 본문이 없다 — 없는 파트를 제출하지 않는다" % part, 1)
+        raise RunnerError("plan.md 에 게이트 %s 의 Part 본문이 없다 — 없는 파트를 제출하지 않는다"
+                          % plan.gate_label(gate), 1)
     sid = _session_id(ctx)
     try:
-        minted = plan.mint_ticket(ctx.root, sid, part, feat, ttl_s=ctx.num("ttl", plan.TICKET_TTL_S))
+        minted = plan.mint_ticket(ctx.root, sid, gate, feat, ttl_s=ctx.num("ttl", plan.TICKET_TTL_S))
     except plan.PlanError as exc:
         raise RunnerError(str(exc), 2) from exc
     # 티켓과 **같은 자리에서** 세션 활성 feature 를 고정한다. 이것이 없으면 `plan_gate` 와
@@ -974,15 +979,16 @@ def cmd_review(ctx: Ctx) -> Dict[str, Any]:
     # 즉 승인 레코드가 영원히 생기지 않고 phase 는 `planned` 로 갈 수 없다.
     # 여기서 쓰는 이유는 `--feature` 로 값이 **이미 확정**돼 있어 추측이 없기 때문이다.
     active = project.set_active_feature(ctx.root, sid, feat)
-    statuses = plan.part_status(ctx.root, feat, md)
-    return {"ok": True, "feature": feat, "part": part, "session_id": sid,
+    statuses = plan.gate_status(ctx.root, feat, md)
+    return {"ok": True, "feature": feat, "gate": gate, "parts": list(plan.GATES[gate]),
+            "session_id": sid,
             "ticket": project.rel(ctx.root, minted["path"]), "round": minted["ticket"]["round"],
             "active_feature": project.rel(ctx.root, active),
             "expires_at": minted["ticket"]["expires_at"],
             "body_sha256": plan.sha256_normalized(body),
-            "parts": {str(p): statuses[p]["status"] for p in plan.PARTS},
-            "parts_table": plan.format_part_table(statuses),
-            "next": "ExitPlanMode 로 Part %d 본문 그대로를 제출한다" % part,
+            "gates": {g: statuses[g]["status"] for g in plan.GATES},
+            "gates_table": plan.format_gate_table(statuses),
+            "next": "ExitPlanMode 로 게이트 %s 본문 그대로를 제출한다" % plan.gate_label(gate),
             "degradations": ctx.degradations}
 
 
@@ -1028,12 +1034,12 @@ def cmd_status(ctx: Ctx) -> Dict[str, Any]:
     lease_list = _lease_summary(ctx.root)
     residue = schedule.pending_residue(ctx.root)
     spend = budget.status(ctx.root, ctx.opt("run"), ctx.cfg)
-    parts = plan.part_status(ctx.root, feat) if feat else {}
+    gates = plan.gate_status(ctx.root, feat) if feat else {}
     out: Dict[str, Any] = {
         "ok": True, "root": ctx.root, "feature": feat,
         "phase": (st or {}).get("phase"),
-        "parts": {str(k): v for k, v in parts.items()},
-        "parts_table": plan.format_part_table(parts) if parts else "",
+        "gates": {str(k): v for k, v in gates.items()},
+        "gates_table": plan.format_gate_table(gates) if gates else "",
         "tasks": {"total": len(tasks), "done": len(done),
                   "blocked": state.blocking_set(st or {}) if st else {},
                   "list": [{"tid": t.get("tid"), "status": t.get("status"),

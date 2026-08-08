@@ -350,6 +350,18 @@ class Scheduler:
     def _save(self) -> None:
         state.save(self.root, self.st, "runner:build")
 
+    def _enter_implementing(self) -> None:
+        """phase 를 `implementing` 으로 올린다. 이미 그 상태면 아무것도 하지 않는다.
+
+        저장은 하지 않는다 — 호출부가 자기 시점에 `_save()` 한다.
+        """
+        if self.st.get("phase") == "implementing":
+            return
+        try:
+            state.transition(self.st, "implementing", "runner:build")
+        except state.IllegalTransition as exc:
+            self._degrade("phase", "phase 를 implementing 으로 올리지 못했다: %s" % exc)
+
     def _residue(self, exit_kind: str, remaining: Iterable[Dict[str, Any]] = (),
                  next_actions: Iterable[str] = ()) -> str:
         path = write_residue(self.root, self.feature, self.run_id, exit_kind,
@@ -1121,11 +1133,7 @@ class Scheduler:
                                        % info.get("reason"),
                                        "후보 태스크의 교차 파손을 손으로 확인하라")],
                       next_actions=["후보: %s" % ", ".join(candidates)])
-        if self.st.get("phase") != "implementing":
-            try:
-                state.transition(self.st, "implementing", "runner:build")
-            except state.IllegalTransition as exc:
-                self._degrade("phase", "phase 를 implementing 으로 되돌리지 못했다: %s" % exc)
+        self._enter_implementing()
         self._save()
         return {"ok": False, "attributed": None, "bisect": info,
                 "candidates": candidates, **verdict}

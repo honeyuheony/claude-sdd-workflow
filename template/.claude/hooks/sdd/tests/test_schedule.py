@@ -435,6 +435,44 @@ class TestIntegrate(IntegrateBase):
         self.assertEqual(gitq.head(self.root), self.base)      # 머지하지 않았다
         self.assertTrue(self.sch.residue)
 
+    def test_harness_own_session_log_is_not_a_lease_violation(self):
+        """실주행 결함: 하네스가 **자기가 쓴 파일** 때문에 태스크를 죽였다.
+
+        `_log_line()` 이 태스크 결말마다 `specs/<feature>/session-log.md` 에 한 줄을
+        덧붙인다. 그 파일은 추적되므로 관측 write-set(커밋 diff ∪ 워킹트리 status)에
+        들어오는데, **어떤 태스크도 그것을 선언하지 않았고 선언할 수도 없다** —
+        `writes:` 는 태스크의 산출물이지 하네스의 기록이 아니다.
+
+        실측(002 빌드): T003·T004 가 이것 하나로 전부 lease-violation 이 됐다.
+        태스크가 많을수록 로그가 길어지므로 **뒤에 오는 태스크일수록 확실히 죽는다.**
+        """
+        self.lease(["src/t001/**"])
+        state.set_task(self.st, "T001", verify="exit 0")
+        self.touch("src/t001/a.py")
+        self.touch("specs/%s/session-log.md" % FEATURE)     # 러너가 쓴 것과 같은 경로
+        out = self.sch.integrate("T001", {"files_written": ["src/t001/a.py"]})
+        self.assertEqual(out["outcome"], "done", out.get("detail"))
+        self.assertEqual(state.get_task(self.st, "T001")["status"], "done")
+
+    def test_other_specs_paths_are_still_violations(self):
+        """면제는 session-log 한 경로뿐이다. `specs/**` 를 통째로 열면 태스크가
+        승인 레코드와 verdict 를 덮어쓸 수 있다 (D-12)."""
+        self.lease(["src/t001/**"])
+        self.touch("src/t001/a.py")
+        self.touch("specs/%s/review/part-1.json" % FEATURE)
+        out = self.sch.integrate("T001", {"files_written": ["src/t001/a.py"]})
+        self.assertEqual(out["outcome"], "failed")
+        self.assertEqual(out["kind"], "lease-violation")
+
+    def test_other_features_session_log_is_still_a_violation(self):
+        """면제는 **이 feature 의** session-log 다. 남의 feature 기록을 건드리면 위반이다."""
+        self.lease(["src/t001/**"])
+        self.touch("src/t001/a.py")
+        self.touch("specs/999-other/session-log.md")
+        out = self.sch.integrate("T001", {"files_written": ["src/t001/a.py"]})
+        self.assertEqual(out["outcome"], "failed")
+        self.assertEqual(out["kind"], "lease-violation")
+
     def test_readonly_task_with_empty_writes_can_integrate(self):
         # 회귀: `writes:` 가 빈 태스크(읽기 전용)를 통합에서 하드 실패로 접으면
         # plan.py(경고만) / write_guard(match(rel,[])=False 로 이미 전면 거부) 와

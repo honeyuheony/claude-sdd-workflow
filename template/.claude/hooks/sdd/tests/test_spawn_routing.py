@@ -101,7 +101,16 @@ class TestTaskCellReachesArgv(unittest.TestCase):
     def test_new_subkeys_do_not_leak_into_isolation(self) -> None:
         # Part 4 위험: `_apply_task_key` 의 마지막 else 가 isolation 전용이라 새 키가
         # 그리로 흘러 오파싱되면 컴파일이 엉뚱한 에러를 낸다.
-        self.assertIsNone(self.task["isolation"])
+        #
+        # 이 단언은 원래 `isolation is None` 이었다. 그때는 티어를 **아무도 계산하지
+        # 않았기 때문에** None 이 맞았고, 즉 이 테스트는 결함(002)을 사실로 박제하고
+        # 있었다. 002 가 계산을 붙인 지금은 값이 있는 것이 정상이므로, 원래 의도인
+        # "새 키가 isolation 자리로 흘러들지 않는다" 를 그 의도대로 다시 쓴다.
+        self.assertIn(self.task["isolation"], plan.ISOLATION_LEVELS)
+        self.assertTrue(str(self.task["isolation_source"]).startswith("computed:"),
+                        self.task["isolation_source"])
+        # 오파싱이면 `model`/`effort` 값이 isolation 자리에 박힌다 — 그것만 아니면 된다.
+        self.assertNotIn(self.task["isolation"], ("claude-opus-4-6", "high"))
         self.assertEqual([], [e for e in self.result["errors"] if "isolation" in e["message"]],
                          plan.format_summary(self.result))
 

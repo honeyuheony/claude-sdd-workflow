@@ -72,3 +72,7 @@ plan-record 이벤트가 중복 흡수된 것으로 보이나 확인하지 않�
 
 001 은 AC 5건이 **전부 같은 명령**(`bash tests/run-all.sh`)이라 AC 별 판별력이 0이었다.
 002 는 AC-01~04 가 각각 다른 `-k` 선택자를 쓰고 AC-05 만 전체 스위트다.
+- `T001` **done** · attempt 0 · 27fa1eba3a36  (2026-08-08T06:41:16Z)
+- `T002` **done** · attempt 0 · 764a033593f3  (2026-08-08T06:48:50Z)
+- `T003` **failed** · attempt 0 · 선언되지 않은 경로가 관측되었다 (머지하지 않는다): specs/002-isolation-tiers/session-log.md  (2026-08-08T07:21:02Z)
+- `T004` **failed** · attempt 0 · 선언되지 않은 경로가 관측되었다 (머지하지 않는다): specs/002-isolation-tiers/session-log.md, template/.claude/hooks/sdd/lib/runner.py, template/.claude/hooks/sdd/tests/test_runner.p  (2026-08-08T07:25:13Z)

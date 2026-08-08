@@ -262,6 +262,32 @@ def pending_residue(root: str) -> "List[Dict[str, Any]]":
     return out
 
 
+def harness_owned_paths(feature: str) -> "Tuple[str, ...]":
+    """빌드 도중 **러너 자신이** 쓰는 추적 파일. 관측 write-set 에서 뺀다.
+
+    `_log_line()` 이 태스크 결말마다 `specs/<feature>/session-log.md` 에 한 줄을 덧붙인다.
+    그 파일은 추적되므로 관측 write-set(커밋 diff ∪ 워킹트리 status)에 들어오는데,
+    **어떤 태스크도 그것을 선언하지 않았고 선언할 수도 없다** — `writes:` 는 태스크의
+    산출물이지 하네스의 기록이 아니다.
+
+    실측(002 빌드): T003·T004 가 이것 하나로 전부 lease-violation 이 됐다. 로그는 태스크가
+    끝날 때마다 길어지므로 **뒤에 오는 태스크일수록 확실히 죽는다** — 즉 이 결함은
+    태스크가 3개 이상인 첫 빌드에서 거의 반드시 터진다.
+
+    목록은 **이 한 경로로 끝낸다.** `specs/**` 를 통째로 열면 태스크가 승인 레코드
+    (`review/**`)와 verdict(`verify/**`)를 덮어쓸 수 있고, 그것이 D-12 의 근간이다.
+    """
+    return ("specs/%s/session-log.md" % feature,)
+
+
+def _drop_harness_owned(observed: "gitq.ChangeSet", feature: str) -> "gitq.ChangeSet":
+    owned = set(harness_owned_paths(feature))
+    if not owned.intersection(observed.paths):
+        return observed
+    return gitq.ChangeSet(tuple(p for p in observed.paths if p not in owned),
+                          observed.unbounded, observed.reasons, observed.ignored)
+
+
 def _residue_matches(entry: Dict[str, Any], rel: str, selector: str) -> bool:
     if selector == "all":
         return True
@@ -984,6 +1010,7 @@ class Scheduler:
             observed = gitq.changed_paths(slot, base, "HEAD" if l3 else branch)
         except gitq.GitError as exc:
             return self._fail(tid, "observe-failed", "관측 write-set 을 만들 수 없다: %s" % exc)
+        observed = _drop_harness_owned(observed, self.feature)
         try:
             covered = leases.subset(observed, declared or [])
         except leases.GlobSyntaxError as exc:

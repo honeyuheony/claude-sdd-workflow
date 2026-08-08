@@ -434,6 +434,59 @@ class TestBashGuardAllows(GuardCase):
         self.assertIn("기본 브랜치 보호", reason(proc))
 
 
+class TestBashGuardLexicalState(GuardCase):
+    """줄 단위 전처리가 인용·주석 상태를 잃으면 **명령이 통째로 사라진다** (fail-open).
+
+    `strip_quoted_heredocs` 와 `strip_continuations` 는 전처리다. 전처리가 텍스트를 지우면
+    그 텍스트는 판정자에게 도달하지 않는다 — 즉 여기서 잘못 지우는 것은 오탐이 아니라 **우회**다.
+    """
+
+    def test_heredoc_inside_quotes_does_not_swallow_commands(self):
+        """AC-02: 여러 줄 문자열 **안의** `<<'EOF'` 는 heredoc 연산자가 아니다.
+
+        `_heredoc_ops` 는 줄마다 인용 상태를 초기화한다. 그래서 앞 줄에서 열린 따옴표가
+        보이지 않고, 문자열 **내부의** `<<'EOF'` 를 진짜 heredoc 으로 읽는다. 그 순간
+        뒤따르는 줄이 전부 "인용 heredoc 본문" 으로 분류돼 삭제되고, 실제로 실행되는
+        `git push origin main` 은 판정자에게 도달조차 하지 않는다.
+        """
+        cases = (
+            "echo \"첫 줄\n둘째 줄 <<'EOF' 는 문자열 안이다\"\ngit push origin main",
+            "echo \"열림\n<<'EOF' 닫힘\"\ngit push -f origin HEAD:main",
+        )
+        for command in cases:
+            with self.subTest(command=command.replace("\n", "⏎")):
+                proc = self.b(command)
+                self.assertEqual(verdict(proc), DENY, command + " -> " + reason(proc))
+
+    def test_comment_continuation_does_not_swallow_the_next_line(self):
+        """AC-04: 주석 안의 말미 `\\` 는 줄 연속이 아니다 — 주석은 개행에서 끝난다.
+
+        `strip_continuations` 가 주석을 모르면 `# 주석 \\` + 개행을 이어 붙여 다음 줄을
+        주석 안으로 끌어들인다. 그 뒤 `shlex(comments=True)` 가 `#` 부터 잘라내므로
+        다음 줄의 명령이 흔적 없이 사라진다. bash 는 그 줄을 **실행한다**.
+        """
+        cases = (
+            ("echo hi # 주석 끝의 백슬래시 \\\ngit push origin main", "기본 브랜치 보호"),
+            ("ls -la # 주석 \\\ngit push -f origin HEAD:main", "force push 금지"),
+        )
+        for command, head in cases:
+            with self.subTest(command=command.replace("\n", "⏎")):
+                proc = self.b(command)
+                self.assertEqual(verdict(proc), DENY, command + " -> " + reason(proc))
+                self.assertIn(head, reason(proc))
+
+    def test_comment_continuation_keeps_ordinary_commands_passing(self):
+        """주석을 알아본다고 해서 평범한 줄 연속·인용까지 막으면 안 된다."""
+        cases = ("ls -la # 주석 \\\ngit status --porcelain",
+                 "git log \\\n  --oneline \\\n  -5   # 마지막 줄 주석",
+                 "grep -rn 'a#b' . | head -5",
+                 'echo "안쪽 # 은 주석이 아니다 \\\n계속"')
+        for command in cases:
+            with self.subTest(command=command.replace("\n", "⏎")):
+                proc = self.b(command)
+                self.assertEqual(verdict(proc), PASS, command + " -> " + reason(proc))
+
+
 class TestBashGuardArmed(GuardCase):
     def setUp(self):
         super().setUp()

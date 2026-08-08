@@ -67,8 +67,16 @@ sed -n '<시작줄>,<다음 파트 시작줄 - 1>p' specs/NNN-slug/plan.md
 ## 3. 제출 티켓 발급 (D-15)
 
 ```bash
-.claude/hooks/sdd/sdd review --feature NNN-slug --part <N>
+.claude/hooks/sdd/sdd review --feature NNN-slug --part <N> --session <session_id>
 ```
+
+**`--session` 은 생략할 수 없다.** 런타임은 `CLAUDE_SESSION_ID` 를 Bash 환경에 내보내지
+않으므로(실측) 러너가 스스로 알아낼 방법이 없고, 없으면 exit 2 로 끊긴다.
+세션 id 는 **SessionStart 브리핑이 알려준다** — 이 세션 시작 시 주입된 컨텍스트에
+`이 세션 id 는 …` 한 줄이 있다. 그 값을 그대로 쓴다.
+
+브리핑이 없으면(진행 중 feature 가 없어 훅이 조용히 빠진 경우) 사용자에게 물어라.
+`.sdd/**` 는 모델이 읽을 수도 쓸 수도 없으므로 디렉토리 이름으로 추측하지 마라.
 
 이 명령이 **두 가지**를 한다. 둘 다 러너만 할 수 있다.
 

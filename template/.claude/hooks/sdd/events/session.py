@@ -92,7 +92,18 @@ def main() -> int:
         return 0
 
     live = [(f, s) for f, s in found if str(s.get("phase") or "") not in DORMANT]
-    if not live:
+
+    # 계획을 쓰는 중인 feature 는 `state.json` 이 **아직 없다** — P5 컴파일이 처음 만든다(D-07).
+    # 그런데 세션 id 가 필요한 시점은 P2~P4 리뷰이고, 그것은 P5 보다 **앞이다**.
+    # state.json 만 보면 정확히 필요한 구간에서 브리핑이 침묵한다(실측: 그래서 리뷰가 막혔다).
+    try:
+        drafting = sorted(os.path.basename(os.path.dirname(p)) for p in
+                          glob.glob(os.path.join(root, "specs", "[0-9]*", "plan.md"))
+                          if not any(f == os.path.basename(os.path.dirname(p)) for f, _ in found))
+    except Exception:
+        drafting = []
+
+    if not live and not drafting:
         return 0                      # 알릴 것이 없으면 아무것도 넣지 않는다
 
     try:
@@ -103,6 +114,9 @@ def main() -> int:
     rows = ["[SDD] 진행 중인 작업이 있다. 지금 상태:"]
     for feature, state in live:
         rows.extend(_lines_for(feature, state, residue_n))
+    for feature in drafting:
+        rows.append("- %s · 계획 작성 중 (아직 컴파일 전이라 state 가 없다)" % feature)
+        rows.append("  다음: 리뷰 사이클 → `/sdd:review <N>`, 끝나면 `sdd plan-compile`")
 
     restored = None
     if session_id and not project.active_feature(root, session_id):
@@ -112,12 +126,22 @@ def main() -> int:
                 restored = live[0][0]
             except Exception:
                 restored = None
-        else:
+        elif len(live) > 1:
             rows.append("활성 feature 후보가 %d개라 자동 지정하지 않았다 — "
                         "`/sdd:review` 가 정확히 지정한다." % len(live))
+        # live 가 0 이면(계획 작성 중뿐) 지정할 대상이 없다. "0개라 지정 안 했다" 는
+        # 사실이지만 사용자에게 아무 정보도 주지 않는다 — 말하지 않는다.
     if restored:
         rows.append("세션 활성 feature 를 %s 로 복원했다 (후보가 하나였다)." % restored)
 
+    # ★ 세션 id 를 모델에게 알려 주는 **유일한 채널**이다.
+    # 런타임은 `CLAUDE_SESSION_ID` 를 Bash 환경에 내보내지 않는다(실측). 그래서 모델은
+    # 자기 세션 id 를 알 방법이 없고, `sdd review` 는 그것 없이는 티켓을 발급할 수 없어
+    # exit 2 로 끊긴다 — 즉 리뷰 사이클이 통째로 막힌다. 훅은 payload 로 받으므로 안다.
+    if session_id:
+        rows.append("이 세션 id 는 `%s` 다. 리뷰 제출은 "
+                    "`sdd review --feature <f> --part <N> --session %s` 로 한다."
+                    % (session_id, session_id))
     rows.append("자세히: `.claude/hooks/sdd/sdd status`. 이 요약을 사용자에게 그대로 옮기지 말고, "
                 "물어보면 답하라.")
 

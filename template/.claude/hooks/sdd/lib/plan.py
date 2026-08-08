@@ -630,8 +630,14 @@ def _cycle_path(tasks: Sequence[Dict[str, Any]]) -> Optional[List[str]]:
     return None
 
 
-def compile(md: str, config: Optional[dict] = None) -> Dict[str, Any]:  # noqa: A001 (계약 이름)
-    """plan.md 전문을 컴파일한다. errors[] 가 비어야만 phase 전이가 허용된다 (D-49)."""
+def compile(md: str, config: Optional[dict] = None,  # noqa: A001 (계약 이름)
+            evidence: Optional[dict] = None) -> Dict[str, Any]:
+    """plan.md 전문을 컴파일한다. errors[] 가 비어야만 phase 전이가 허용된다 (D-49).
+
+    `evidence` 는 격리 티어 규칙 3·4 가 요구하는 **파일시스템 증거**다. 이 함수는 여전히
+    순수 함수이고, 증거는 러너(`cmd_plan_compile`)가 모아 넘긴다 — 형태는 `isolation_for`
+    참조. 넘기지 않으면 규칙 3·4 를 건너뛰고 그 사실이 경고에 남는다(부재 ≠ 실패).
+    """
     cfg = config or {}
     parts, starts = _parts_with_lines(md)
     acs, exec_ac, errors, warnings = parse_acs(parts.get(1, ""), starts.get(1, 1))
@@ -665,6 +671,7 @@ def compile(md: str, config: Optional[dict] = None) -> Dict[str, Any]:  # noqa: 
 
     candidates = part2_paths(parts.get(2, ""))
     suggestions: List[Dict[str, Any]] = []
+    degradations: List[Dict[str, Any]] = []
     defaults = cfg.get("defaults") or {}
     for task in tasks:  # D-50 유도 + rule 2
         if not task["writes"]:
@@ -689,7 +696,21 @@ def compile(md: str, config: Optional[dict] = None) -> Dict[str, Any]:  # noqa: 
                 warnings.append("태스크 %s: `verify:` 없음 → 통합 후 done-unverified" % task["tid"])
         if task["tdd"] is None:
             task["tdd"] = bool(defaults.get("tdd", True))
-        task["isolation_source"] = "declared" if task["isolation"] else "computed:pending"
+        # 티어 판정은 이 루프의 **끝**이어야 한다 — 유도된 writes(D-50)가 규칙 2·3 의
+        # 입력이기 때문이다. 앞으로 옮기면 유도된 태스크가 전부 no-writes 로 접힌다.
+        # 예전에는 여기서 `computed:pending` 을 박고 아무도 그것을 풀지 않아, 소비자들의
+        # `or "L1"` 폴백을 타고 모든 태스크가 조용히 L1 이 됐다 (AC-04).
+        task["isolation"], task["isolation_source"] = isolation_for(task, cfg, evidence)
+        source = task["isolation_source"]
+        if source in ISOLATION_DEGRADE_SOURCES:
+            # 침묵 강등은 없다. 보수적으로 정한 값이라는 사실이 기록에 남아야 한다.
+            degradations.append({"kind": "isolation:%s" % source.split(":", 1)[-1],
+                                 "tid": task["tid"], "level": task["isolation"],
+                                 "detail": "픽스처 증거 수집 실패 → %s 로 보수적 강등"
+                                           % task["isolation"]})
+        if source in ISOLATION_WARN_SOURCES + ISOLATION_DEGRADE_SOURCES:
+            warnings.append("태스크 %s: 격리 티어 %s (%s) — 증거 없이 정해진 값이다"
+                            % (task["tid"], task["isolation"], source))
 
     for task in tasks:  # rule 4
         for need in task["needs"]:
@@ -731,7 +752,8 @@ def compile(md: str, config: Optional[dict] = None) -> Dict[str, Any]:  # noqa: 
     result: Dict[str, Any] = {
         "schema": SCHEMA, "frontmatter": parse_frontmatter(md), "parts_present": sorted(parts),
         "tasks": tasks, "acs": acs, "exec_ac": exec_ac, "errors": errors, "warnings": warnings,
-        "ignored_lines": ignored, "suggestions": suggestions, "ok": not errors,
+        "ignored_lines": ignored, "suggestions": suggestions, "degradations": degradations,
+        "ok": not errors,
     }
     # D-51: 사람이 plan.md 와 눈으로 대조할 요약을 항상 만든다.
     result["summary"] = {"tasks": len(tasks), "acs": len(acs),
@@ -744,6 +766,12 @@ def format_summary(result: Dict[str, Any]) -> str:
     lines = ["{tasks: %d, acs: %d, ignored_lines: %d, warnings: %d}"
              % (summary["tasks"], summary["acs"], summary["ignored_lines"],
                 len(summary["warnings"]))]
+    # 티어 분포는 **승인 전에** 보여야 한다. L3 가 많으면 병렬성이 통째로 사라지는데,
+    # 그 사실을 빌드가 직렬로 기어갈 때 알게 되면 늦다 (Part 4 위험 완화).
+    tiers = [str(t.get("isolation") or "") for t in result.get("tasks") or []]
+    counted = [(lv, tiers.count(lv)) for lv in ISOLATION_LEVELS if tiers.count(lv)]
+    if counted:
+        lines.append("  격리 티어: %s" % ", ".join("%s×%d" % pair for pair in counted))
     lines += ["  무시된 줄 %d: %s" % (i["line"], i["text"].strip()) for i in result["ignored_lines"]]
     lines += ["  경고: %s" % w for w in result["warnings"]]
     for error in result["errors"]:

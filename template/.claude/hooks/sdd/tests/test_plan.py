@@ -1029,5 +1029,147 @@ class TestIsolationTier(unittest.TestCase):
             self.assertEqual(level, "L3", repr(empty))
 
 
+class TestNoPendingIsolationSource(unittest.TestCase):
+    """AC-04: `compile()` 산출물에 `computed:pending` 이 **0건**이다.
+
+    `computed:pending` 은 "계산을 기다린다" 는 표식이었는데 그것을 바꾸는 코드가 없었다.
+    그래서 모든 태스크가 소비자의 `or "L1"` 폴백으로 조용히 L1 이 됐다. 이 클래스는 그
+    표식이 산출물에서 사라졌고, 그 자리에 **어느 규칙이 발동했는지 말하는 근거**가
+    들어왔다는 것을 컴파일 **호출부** 수준에서 잡는다. 판정 자체는 `TestIsolationTier` 다.
+    """
+
+    P3 = """## Part 3: Tasks
+### Phase 1: 판정
+- [ ] [T001] 선언이 붙은 태스크
+  - writes: src/base.py
+  - isolation: L2
+  - verify: uv run pytest tests/base -q
+- [ ] [T002] 공유 빌드 경로를 건드린다
+  - writes: pyproject.toml
+  - verify: uv run pytest -q
+- [ ] [T003] 평범한 구현
+  - writes: src/auth/**
+  - verify: uv run pytest tests/auth/test_refresh.py -q
+- [ ] [T004] writes 를 선언하지 않았다
+  - verify: echo ok
+"""
+
+    #: 근거 문자열의 유일한 계약. 이 셋 밖의 접두사는 소비자가 해석할 수 없다.
+    PREFIXES = ("declared", "computed:", "escalated:")
+
+    def evidence(self, fixtures=None, *, truncated: bool = False, error=None) -> dict:
+        return {"scanned": True, "docker_fixtures": dict(fixtures or {}),
+                "truncated": truncated, "error": error}
+
+    def compile(self, part3=None, **kwargs) -> dict:
+        return plan.compile(doc(part3 or self.P3), CFG, **kwargs)
+
+    def by_tid(self, result) -> dict:
+        return {t["tid"]: t for t in result["tasks"]}
+
+    def assertNoPending(self, result) -> None:
+        for task in result["tasks"]:
+            source = task["isolation_source"]
+            self.assertNotEqual(source, "computed:pending",
+                                "%s 의 근거가 아직 pending 이다" % task["tid"])
+            self.assertTrue(source.startswith(self.PREFIXES), "%s: %s" % (task["tid"], source))
+            # `computed:` 하나로 뭉개면 지금 고치는 불투명이 그대로 재발한다.
+            self.assertNotEqual(source, "computed:", task["tid"])
+            self.assertIn(task["isolation"], plan.ISOLATION_LEVELS, task["tid"])
+
+    # ── 산출물에 pending 이 없다 ────────────────────────────────────────────
+    def test_no_pending_isolation_source_in_compiled_tasks(self) -> None:
+        result = self.compile()
+        self.assertEqual(result["errors"], [], plan.format_summary(result))
+        self.assertEqual(len(result["tasks"]), 4)
+        self.assertNoPending(result)
+
+    def test_no_pending_isolation_source_even_when_hard_rules_fail(self) -> None:
+        # 컴파일이 에러로 끝나도 태스크 레코드는 그대로 흘러간다(`--no-write` 미리보기·리포트).
+        # pending 을 여기 남기면 사람이 보는 첫 화면에 그대로 뜬다.
+        p3 = "## Part 3: Tasks\n- [ ] [T001] 없는 의존을 가리킨다\n  - writes: src/a.py\n  - needs: T099\n"
+        result = self.compile(p3)
+        self.assertFalse(result["ok"])
+        self.assertNoPending(result)
+
+    def test_no_pending_isolation_source_for_every_repo_plan(self) -> None:
+        # 이 레포의 실제 plan.md 로도 확인한다 — 합성 픽스처만으로는 "정상 종료하면 0건"
+        # 이라는 AC 를 사람이 쓰는 입력에 대해 주장할 수 없다.
+        specs = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
+            os.path.dirname(HOOKS_DIR)))), "specs")
+        paths = [os.path.join(specs, d, "plan.md") for d in sorted(os.listdir(specs))] \
+            if os.path.isdir(specs) else []
+        paths = [p for p in paths if os.path.isfile(p)]
+        if not paths:
+            self.skipTest("레포에 plan.md 가 없다")
+        for path in paths:
+            with self.subTest(plan=path), open(path, "r", encoding="utf-8") as handle:
+                self.assertNoPending(plan.compile(handle.read(), CFG))
+
+    # ── 그 자리에 무엇이 들어왔는가 ─────────────────────────────────────────
+    def test_no_pending_isolation_source_keeps_declared_untouched(self) -> None:
+        task = self.by_tid(self.compile())["T001"]
+        self.assertEqual((task["isolation"], task["isolation_source"]), ("L2", "declared"))
+
+    def test_no_pending_isolation_source_writes_computed_level_onto_task(self) -> None:
+        tasks = self.by_tid(self.compile())
+        self.assertEqual(tasks["T002"]["isolation"], "L3")
+        self.assertTrue(tasks["T002"]["isolation_source"]
+                        .startswith("computed:shared-build-path:"), tasks["T002"])
+        # 증거 없이 컴파일하면 규칙 3·4 는 건너뛴다 — 부재는 실패가 아니다.
+        self.assertEqual((tasks["T003"]["isolation"], tasks["T003"]["isolation_source"]),
+                         ("L1", "computed:no-evidence"))
+        self.assertEqual((tasks["T004"]["isolation"], tasks["T004"]["isolation_source"]),
+                         ("L1", "computed:no-writes"))
+
+    def test_no_pending_isolation_source_consumes_the_evidence_argument(self) -> None:
+        # T003 은 verify 경로로 픽스처와 교차한다 → L2. 이 인자가 배선되지 않으면
+        # 규칙 3 은 어떤 입력으로도 발동하지 않는다(Part 4 무효화 신호).
+        ev = self.evidence({"db_session": ["tests/auth/test_refresh.py"]})
+        tasks = self.by_tid(self.compile(evidence=ev))
+        self.assertEqual((tasks["T003"]["isolation"], tasks["T003"]["isolation_source"]),
+                         ("L2", "computed:docker-fixture:db_session"))
+        self.assertEqual(tasks["T001"]["isolation_source"], "declared")
+        self.assertEqual(tasks["T002"]["isolation"], "L3")
+
+    def test_no_pending_isolation_source_derived_writes_feed_the_computation(self) -> None:
+        # writes 유도(D-50)가 먼저 끝난 뒤에 판정해야 한다. 순서가 뒤집히면 유도된
+        # 태스크가 전부 `computed:no-writes` 로 접힌다.
+        p3 = ("## Part 3: Tasks\n- [ ] [T001] 유도로 pyproject 를 잡는다\n"
+              "  - verify: uv run pytest pyproject.toml/x -q\n")
+        task = self.compile(p3)["tasks"][0]
+        self.assertEqual(task["writes_source"], "derived")
+        self.assertNotEqual(task["isolation_source"], "computed:no-writes")
+
+    # ── 조용하지 않다 ───────────────────────────────────────────────────────
+    def test_no_pending_isolation_source_warns_when_computed_without_evidence(self) -> None:
+        warnings = self.compile()["warnings"]
+        for tid in ("T003", "T004"):
+            hits = [w for w in warnings if tid in w and "격리" in w]
+            self.assertTrue(hits, "%s 의 티어가 경고 없이 정해졌다: %s" % (tid, warnings))
+        # 근거가 확실한 태스크까지 경고하면 경고가 소음이 되어 아무도 읽지 않는다.
+        self.assertFalse([w for w in warnings if "T002" in w and "격리" in w], warnings)
+
+    def test_no_pending_isolation_source_records_scan_failure_as_degradation(self) -> None:
+        result = self.compile(evidence=self.evidence(error="OSError: boom"))
+        tasks = self.by_tid(result)
+        self.assertEqual(tasks["T003"]["isolation_source"], "computed:scan-failed")
+        self.assertEqual(tasks["T003"]["isolation"], "L2")
+        degraded = [d for d in result["degradations"] if d.get("tid") == "T003"]
+        self.assertTrue(degraded, "보수적 강등이 degradations 에 남지 않았다: %s"
+                        % result["degradations"])
+        self.assertIn("isolation", degraded[0]["kind"])
+        self.assertNoPending(result)
+
+    def test_no_pending_isolation_source_degradations_are_empty_when_clean(self) -> None:
+        self.assertEqual(self.compile(evidence=self.evidence())["degradations"], [])
+
+    def test_no_pending_isolation_source_tier_distribution_is_printed(self) -> None:
+        # Part 4 위험(L3 증가)의 완화: 승인 전에 분포가 보여야 한다.
+        report = plan.format_summary(self.compile())
+        self.assertIn("L3", report, report)
+        self.assertIn("L1", report, report)
+
+
 if __name__ == "__main__":
     unittest.main()

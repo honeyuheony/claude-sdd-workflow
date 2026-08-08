@@ -190,13 +190,8 @@ def _stack(root: str) -> Tuple[str, str, str]:
     return "unknown", "", ""
 
 
-def _docker_fixture_scan(ctx: Ctx, limit: int = 600, keep: int = 5) -> Dict[str, Any]:
-    """픽스처 스캔으로 docker 스위트를 판정한다 (경로 정규식이 아니라 실측 이름).
-
-    `keep` 은 픽스처 이름당 남길 경로 수다. `init detect` 는 "docker 스위트냐" 만 물으므로
-    맛보기 5개면 충분하지만, 격리 티어 규칙 3 은 **태스크가 소유한 경로와 교차**해야 하므로
-    잘라낸 경로가 곧 놓친 L2 가 된다 — `_isolation_evidence` 는 더 크게 잡는다.
-    """
+def _docker_fixture_scan(ctx: Ctx, limit: int = 600) -> Dict[str, Any]:
+    """픽스처 스캔으로 docker 스위트를 판정한다 (경로 정규식이 아니라 실측 이름)."""
     names = list(((ctx.cfg.get("isolation") or {}).get("docker_fixture_names")) or [])
     hits: Dict[str, List[str]] = {}
     scanned = 0
@@ -228,50 +223,8 @@ def _docker_fixture_scan(ctx: Ctx, limit: int = 600, keep: int = 5) -> Dict[str,
     if truncated:
         ctx.degrade("fixture-scan-truncated",
                     "픽스처 스캔이 %d 파일에서 잘렸다 — docker 판정이 불완전할 수 있다" % limit)
-    return {"fixtures": {k: v[:keep] for k, v in sorted(hits.items())}, "scanned": scanned,
+    return {"fixtures": {k: v[:5] for k, v in sorted(hits.items())}, "scanned": scanned,
             "truncated": truncated, "docker_suite": bool(hits)}
-
-
-#: 티어 판정용 스캔이 픽스처 이름당 남길 경로 수. 규칙 3 은 태스크 소유 경로와 교차하므로
-#: 잘린 경로는 그대로 놓친 L2 다. 스캔 자체의 파일 상한(`limit`)이 이미 있으므로 여기서
-#: 크게 잡아도 비용은 리스트 길이뿐이다.
-_ISOLATION_FIXTURE_KEEP = 200
-
-
-def _isolation_evidence(ctx: Ctx) -> Dict[str, Any]:
-    """격리 티어 규칙 3·4 가 요구하는 파일시스템 증거를 모은다 → `plan.isolation_for(evidence=)`.
-
-    판정(`plan.isolation_for`)은 순수 함수라 FS 를 볼 수 없다. 증거를 모을 수 있는 지점은
-    러너뿐이고, 러너가 넘기지 않으면 규칙 3·4 는 **어떤 입력으로도 발동하지 않는다**
-    (Part 4 의 무효화 신호). 그래서 이 함수가 그 유일한 다리다.
-
-    **부재와 실패를 구분한다** — 둘을 같게 처리하면 한쪽은 전 태스크가 L2 가 되고
-    다른 쪽은 그물이 통째로 사라진다:
-
-    | 상황 | 결과 | 판정 |
-    |---|---|---|
-    | `fixture_scan: false` | `scanned=False` | 규칙 3·4 를 건너뛴다 (L1) |
-    | 스캔 예외 | `error` 채움 | L2 보수적 강등 + degradations |
-    | truncated | `truncated=True` | L2 보수적 강등 |
-    | 정상 | `docker_fixtures` | 규칙 3·4 정상 판정 |
-    """
-    absent: Dict[str, Any] = {"scanned": False, "docker_fixtures": {},
-                              "truncated": False, "error": None}
-    enabled = (ctx.cfg.get("isolation") or {}).get("fixture_scan")
-    if enabled is None:                      # 미설정은 기본값(켬)이지 끔이 아니다
-        enabled = True
-    if not enabled:
-        return absent
-    try:
-        scan = _docker_fixture_scan(ctx, keep=_ISOLATION_FIXTURE_KEEP)
-    except Exception as exc:                 # 스캔 실패로 컴파일을 죽이지 않는다 — 보수적으로 격리한다
-        ctx.degrade("fixture-scan-failed",
-                    "픽스처 스캔이 실패했다 — 격리 티어를 보수적으로(L2) 판정한다: %s" % exc)
-        return {"scanned": True, "docker_fixtures": {}, "truncated": False, "error": str(exc)}
-    fixtures = {str(name): list(paths)
-                for name, paths in (scan.get("fixtures") or {}).items()}
-    return {"scanned": True, "docker_fixtures": fixtures,
-            "truncated": bool(scan.get("truncated")), "error": None}
 
 
 # ── init (레포 준비) ────────────────────────────────────────────────────────
@@ -644,16 +597,8 @@ def cmd_plan_compile(ctx: Ctx) -> Dict[str, Any]:
             md = plan.read_plan(ctx.root, feat)
         except plan.PlanError as exc:
             raise RunnerError(str(exc), 1) from exc
-    # 격리 티어 규칙 3·4 의 증거. 미리보기(`--no-write`)에서도 모은다 — 미리보기가 다른
-    # 티어를 보여 주면 사람은 승인할 때 본 것과 다른 병렬성으로 빌드하게 된다.
-    evidence = _isolation_evidence(ctx)
-    result = plan.compile(md, ctx.cfg, evidence=evidence)
+    result = plan.compile(md, ctx.cfg)
     out: Dict[str, Any] = {"ok": bool(result["ok"]), "feature": feat,
-                           "isolation_evidence": {
-                               "scanned": evidence["scanned"],
-                               "fixtures": sorted(evidence["docker_fixtures"]),
-                               "truncated": evidence["truncated"],
-                               "error": evidence["error"]},
                            "tasks": result["tasks"], "acs": result["acs"],
                            "exec_ac": result["exec_ac"], "errors": result["errors"],
                            "warnings": result["warnings"],

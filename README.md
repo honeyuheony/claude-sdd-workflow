@@ -3,8 +3,9 @@
 계획을 사람이 승인하고, 그 계획을 기계가 병렬로 실행하고, 통과 여부를 사람이 아니라 **파일과 exit code** 가 결정하게 하는 하네스다.
 
 - 제어 평면은 **python3 표준 라이브러리 러너 1개**(`.claude/hooks/sdd/sdd`)다. `jq`·`node`·Go 바이너리·컴파일 산출물이 없다.
-- 강제 평면은 **훅 4개**다(`PreToolUse` 3 = write/bash/plan-gate, `PostToolUse` 1 = plan-record).
-  산문이 아니라 훅이 거부한다. 관측용 훅은 두지 않는다 — 값보다 배선 비용이 컸다.
+- 강제 평면은 **훅 5개**다(`PreToolUse` 3 = write/bash/plan-gate, `PostToolUse` 1 = plan-record,
+  `SessionStart` 1 = session-start). 산문이 아니라 훅이 거부한다. 거부하는 것은 앞의 셋뿐이고
+  나머지 둘은 관측·기록이다. Stop/StopFailure/SessionEnd/PreCompact 는 배선하지 않는다 — 값보다 배선 비용이 컸다.
 - 설치 단위는 **프로젝트 스코프 `.claude/`** 다. `~/.claude/` 전역 설치를 전제하지 않는다.
 - 에이전트는 워크트리 슬롯 안에서 도는 **자식 `claude -p` 프로세스**이고, 쓰기 권한은 write-lease 로 제한된다.
 
@@ -84,16 +85,16 @@ Claude Code 를 그 레포에서 열고:
 /sdd:doctor
 ```
 
-검사 23건(`bin:` 5종, 훅 배선 4개, 실행 권한, 합성 자기시험, 항상 로딩 예산, 채택 비용, 매니페스트 드리프트,
-`sdd` 이름 충돌, stale enforce, 고아 compose 스택, CEILING clamp …)을 한 번에 돈다.
+설치 검사를 한 번에 돈다 — `bin:` 5종, 훅 배선, 실행 권한, 합성 자기시험, 항상 로딩 예산, 채택 비용, 매니페스트
+드리프트, `sdd` 이름 충돌, stale enforce, 고아 compose 스택, CEILING clamp 등. **항목 수는 그 출력이 정본이다.**
 **합성 자기시험**은 실제 payload 를 `sdd-hook.sh write-guard` 의 stdin 에 먹여 deny JSON 이 나오는지 본다 —
 "훅이 등록되어 있다"가 아니라 "훅이 실제로 거부한다"를 확인하는 항목이다.
 
-> **알려진 FAIL 2건(v2.0.0).** 깨끗한 프로젝트 스코프 설치에서도 `hooks` 와 `manifest` 두 검사가 FAIL 한다.
-> `hooks` 는 템플릿이 배선하는 `SessionStart` 를 `doctor.EXPECTED_HOOKS` 가 세지 않아서고,
-> `manifest` 는 `install.sh` 가 매니페스트를 `.claude/hooks/sdd/manifest.json` 에 쓰는데
-> doctor 가 `.sdd/manifest.json` 에서 찾아서다. **둘 다 검사 쪽 결함이고 강제 평면은 정상 동작한다** —
-> 나머지 21건은 통과한다. 고쳐지기 전까지는 `/sdd:doctor` 의 이 두 줄을 설치 실패로 읽지 마라.
+> **알려진 FAIL 1건(v2.0.0).** 깨끗한 프로젝트 스코프 설치에서도 `manifest` 검사가 FAIL 한다.
+> `install.sh` 가 매니페스트를 `.claude/hooks/sdd/manifest.json` 에 쓰는데
+> doctor 는 `.sdd/manifest.json` 에서 찾아서다. **검사 쪽 결함이고 강제 평면은 정상 동작한다.**
+> (`hooks` FAIL 은 `doctor.EXPECTED_HOOKS` 에 `SessionStart` 를 더해 해소했다.)
+> 고쳐지기 전까지는 `/sdd:doctor` 의 이 한 줄을 설치 실패로 읽지 마라.
 
 ### 3. 첫 기능
 
@@ -158,7 +159,7 @@ Claude Code 를 그 레포에서 열고:
 
 ## 강제력
 
-훅 4개의 계약·발화 조건·fail 정책은 [`docs/hooks.md`](docs/hooks.md) 에 있다. 요점만:
+훅 5개의 계약·발화 조건·fail 정책은 [`docs/hooks.md`](docs/hooks.md) 에 있다. 요점만:
 
 - **write-guard** — 무장 중 `Write/Edit/MultiEdit/NotebookEdit` 은 리스가 선언한 glob 안에서만 허용된다.
   리스 바인딩 키는 `cwd` 도 `agent_id` 도 아닌 **`SDD_LEASE` 환경변수**다(모델이 셸에서 위조할 수 없다).
@@ -197,8 +198,9 @@ Claude Code 를 그 레포에서 열고:
 | 하네스 자산 | `.claude/{hooks,agents,skills,commands,scripts}/sdd/` | 추적 |
 | 사용자 자산 | `.claude/{agents,skills,commands}/local/**` | 추적. 하네스가 절대 안 건드리고 **모델도 쓸 수 없다**(`.claude/**` 무조건 deny). 사람이 직접 편집한다 |
 
-`.sdd/` 를 git 에 넣지 않는 이유는 취향이 아니라 실측이다 — 추적하면 `tree_key` 가 매 태스크 전이마다 깨지고(F-15),
-워크트리 슬롯마다 `.sdd/` 사본이 생겨 프로젝트 루트 해석이 오염된다(F-17). `docs/runtime-facts.md` 참조.
+`.sdd/` 를 git 에 넣지 않는 이유는 취향이 아니라 실측이다 — 추적하면 워크트리 슬롯마다 `.sdd/` 사본이 생겨
+프로젝트 루트 해석이 오염되고(F-17), 작업 트리 해시가 매 태스크 전이마다 깨진다(F-15).
+`docs/runtime-facts.md` 참조.
 
 ---
 
@@ -210,13 +212,13 @@ Claude Code 를 그 레포에서 열고:
 | `/moai plan` (15 phase, 6 산출물) | `/sdd:plan` | 산출물은 `plan.md` **1개**. feature 당 다중 파일 SPEC 코퍼스를 만들지 않는다 |
 | `/moai run` (20 phase) | `/sdd:build` | 번호 파이프라인 폐기. 제어 흐름은 산문이 아니라 러너에 있다 |
 | `/moai sync` (14 phase) | `/sdd:close` | 드래프터 병렬 → 단일 어플라이어 → PR |
-| `/moai gate` | `/sdd:verify` | 스냅샷 재사용 + `--fresh` 최종 패스를 그대로 계승 |
+| `/moai gate` | `/sdd:verify` | 결정적 배치 + AC 러너, 그리고 `--fresh` 최종 패스 |
 | `/moai loop`, `/moai goal` | **없음 (의도적)** | 무인 루프는 값이 증명되기 전에 넣지 않는다. 축소판에서 뺐다 |
 | `/moai fix` | **없음 (의도적)** | 계획 없는 수정 경로는 대화형 편집으로 충분하다. 축소판에서 뺐다 |
 | `/moai review`, `/moai e2e` | 네이티브 `/code-review`, `/security-review` + verify 배치 | 자체 SAST 룰셋을 만들지 않는다. 호출 시점이 커맨드에 배선돼 있다: Phase 완료 시 `/code-review`(`/sdd:verify` §6), close 직전 `/security-review`(`/sdd:close` §1-A) |
 | `/moai mx`, `/moai clean`, `/moai codemaps` | `rg`(또는 `git grep`) | `@DEBT` 만 살아남아 PR 본문에 게재된다 |
 | `moai update` | `/sdd:doctor --update` | 독립 커맨드를 만들지 않고 doctor 에 흡수 |
-| `/moai session`, `/moai worktree`, `/moai verify` | 리스 + 워크트리 풀 + 스냅샷 (하네스 내부) | 사용자 커맨드 표면에서 사라졌다 |
+| `/moai session`, `/moai worktree`, `/moai verify` | 리스 + 워크트리 풀 (하네스 내부) | 사용자 커맨드 표면에서 사라졌다 |
 | `/moai harness`, `/moai web`, `/moai doctor`, `moai cc/glm/cg` | 폐기 | 프로필은 환경변수 1개. 진단은 `/sdd:doctor` + `claude doctor` |
 | `/moai spec …` (audit/lint/status/drift/close/archive) | **폐기** | SPEC 체계와 함께 사라졌다. 상태는 `state.json`, 드리프트는 승인 해시 불일치로 무료 감지 |
 | `/moai feedback` | 폐기 | `gh issue create` 를 감쌀 이유가 없다 |
@@ -240,10 +242,11 @@ Claude Code 를 그 레포에서 열고:
 정직하게 구분해 적는다. "동작한다"는 단정은 실제로 돌려본 것에만 쓴다.
 
 **실행으로 확인됨**
-- 훅 4개의 거부 경로(write-guard / bash-guard / plan-gate / plan-record), 디스패처의 fail-closed 5분기, 합성 자기시험.
+- 게이팅 훅 3개의 거부 경로(write-guard / bash-guard / plan-gate)와 plan-record 의 기록 경로,
+  디스패처의 fail-closed 5분기, 합성 자기시험.
 - 리스 바인딩이 `SDD_LEASE` 환경변수라는 것 — 같은 cwd 에서 환경변수 유무만 바꿔 통과/거부가 갈리는 것을 E2E 로 관측.
 - 권위 분리: plan-gate 는 `state.json` 을 읽지도 쓰지도 않고, 전이는 PostToolUse 훅 → `hook-events.jsonl` → 러너 순으로 일어난다.
-- 러너 서브커맨드 15개의 디스패치, `--detach`/`watch` 폴링(0/10/20), `doctor --update` 3분기, `abort` 복구 경로.
+- 러너 서브커맨드 14개의 디스패치, `--detach`/`watch` 폴링(0/10/20), `doctor --update` 3분기, `abort` 복구 경로.
 - **병렬 자식 2개가 실제로 겹쳐 돌았다.** 한 런의 spawn 산출물 타임스탬프로 관측:
   `T001` 10:06:17.14→10:07:33.59, `T002` 10:06:17.20→10:07:37.05 — **겹침 76.4초**.
   `needs:` 가 걸린 `T003` 은 `T001` 종료 1.0초 뒤에 시작했다(슬롯 재사용). 워크트리 슬롯 격리도 같은 런에서 관측.
@@ -275,14 +278,14 @@ Claude Code 를 그 레포에서 열고:
 
 - `sdd build` **성공 완주** — 한 런에서 자식 3개가 전부 성공하고, 3건이 통합 브랜치에 머지되고
   (`merged_sha` 3개), 최종 독립 검증 `python3 -m pytest -q` 가 exit 0 으로 끝나 `report.ok: true` 가 나왔다.
-- `verify` 의 **PASS 경로** — 저지 패널로 관측했다(그 기능은 축소판에서 제거됐고, 지금은 AC 러너가 판정한다).
-  집계가 조화평균 0.7500 ≥ 임계 0.7500 으로 `PASS` 를 냈고 `binding: true` 였다.
-  단 이 런은 기본 3차원 중 **2차원만** 띄웠다(비용) — 3인 패널 전체는 아직 돌려본 적이 없다.
+- `verify` 의 **PASS 경로** — 관측 당시에는 저지 패널이 판정했고, 집계가 조화평균 0.7500 ≥ 임계 0.7500 으로
+  `PASS` 를 냈다. **그 경로는 지금 존재하지 않는다** — 저지 패널은 `a52bfee` 에서 제거됐고 판정은 AC 러너가 한다.
+  이 항목은 "지금도 이렇게 통과한다" 가 아니라 "그때 이렇게 통과했다" 로만 읽어라.
 
 **아직 실증되지 않음 — 단위 테스트로만 덮여 있음**
-- `close` **게이트 통과와 랜딩**. 위 런은 verify PASS 까지 갔고 그 다음에서 멈췄다 — `state.pr` 은 `null` 이고
+- `close` **게이트 통과와 랜딩**. 위 런은 verify PASS 까지 갔고 그 다음에서 멈췄다 —
   close 런은 리포트를 남기지 않았다. PR 생성·push 경로는 한 번도 완주한 적이 없다.
-- 판정이 FAIL 로 갈리는 경로 (must-pass AC 실패). 저지 패널은 하네스에 없다.
+- 판정이 FAIL 로 갈리는 경로 (must-pass AC 실패).
 - test-lease(docker 스위트 직렬화)의 실제 경합·teardown. 이 머신에 compose 스위트가 없어 코드 검토까지만 했다.
 - `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP` 을 올리면 실제로 먹는지. 가정이 틀리면 방향은 항상 '더 일찍 멈춤'(안전)이다.
 - plannotator 탐지의 **참(true) 경로**. 이 머신에 설치되어 있지 않아 거짓 경로만 실행했다. 미탐의 결과는 네이티브 리뷰이고 게이트가 열리지는 않는다.
@@ -300,12 +303,12 @@ Claude Code 를 그 레포에서 열고:
 
 | 문서 | 언제 읽나 |
 |---|---|
-| 이 README 의 **빠른 시작** | 설치부터 첫 PR 까지. 이것 + 커맨드 12개면 시작할 수 있다 |
+| 이 README 의 **빠른 시작** | 설치부터 첫 PR 까지. 이것 + `/sdd:` 커맨드 파일이면 시작할 수 있다 |
 | [`docs/architecture.md`](docs/architecture.md) | 왜 이렇게 만들었는지. 결정 `D-nn` 번호로 참조 가능 |
 | [`docs/hooks.md`](docs/hooks.md) | 훅을 고치거나 매처를 바꾸기 전에 |
 | [`docs/runtime-facts.md`](docs/runtime-facts.md) | 설계를 되돌리기 전에. `F-nn` 은 전부 재현 명령이 붙어 있다 |
 | [`docs/migration-from-v1.md`](docs/migration-from-v1.md) | v1(`~/.claude/` 사본) 또는 `.moai/` 프로젝트에서 넘어올 때 |
-| `sdd:*` 스킬 9개 | 작업 중. 사이클 프로토콜·태스크 실행·문제 해결의 단일 소스 |
+| `sdd:*` 스킬 | 작업 중. 사이클 프로토콜·태스크 실행·문제 해결의 단일 소스 |
 
 **채택 비용(D-47)**: `/sdd:init` 부터 첫 PR 까지 읽어야 하는 줄 수. 상한 400줄, 초과하면 WARN 이다.
 계산식은 `README.md` 의 Quickstart 절 + `<!-- sdd:required-reading -->` 마커가 있는 `docs/*.md` 전체 + 커맨드 파일 개수다.
@@ -319,13 +322,15 @@ docs 를 필독으로 승격하려면 그 파일 앞 20줄 안에 마커를 넣�
 | 하네스 레포 — `tests/test_template_tree.py` | **105줄** (Quickstart 97 + 필독 docs 0 + 커맨드 8) | 여기에는 `README.md`·`docs/` 가 있다. **이것이 예산의 권위 있는 수치**다 |
 | 설치된 타깃 레포 — `/sdd:doctor` | **8줄** (Quickstart 0 + docs 0 + 커맨드 8) | `install.sh` 는 `README.md`·`docs/` 를 벤더링하지 않는다. 못 잰 항목은 doctor 가 `unmeasured` 로 명시한다 |
 
-즉 타깃 레포의 `12줄` 은 "읽을 것이 12줄"이 아니라 **"여기서 잴 수 있는 것이 그것뿐"**이다. 오해를 막으려고
-doctor 메시지에 `— 부분 측정: …` 이 붙는다. `커맨드 12` 항은 **파일 개수**이지 줄 수가 아니다 —
+즉 타깃 레포의 값은 "읽을 것이 그만큼"이 아니라 **"여기서 잴 수 있는 것이 그것뿐"**이다. 오해를 막으려고
+doctor 메시지에 `— 부분 측정: …` 이 붙는다. `커맨드` 항은 **파일 개수**이지 줄 수가 아니다 —
 커맨드 본문(합계 1,034줄)은 사람이 아니라 모델이 읽으므로 사람의 읽기 비용에 넣지 않는다.
 사람이 실제로 읽는 것은 Quickstart 97줄 + 커맨드 표 1개다.
 
-**항상 로딩 예산(D-46)**: `CLAUDE.md` 2,234 B + 스킬 description 1,153 B + 커맨드 description 689 B +
-에이전트 description 493 B + SessionStart 주입 예약 2,000 B = **6,569 B / 상한 10,500 B**.
+**항상 로딩 예산(D-46)**: `CLAUDE.md` 바이트 + 스킬·커맨드·에이전트의 `description` 바이트 +
+SessionStart 주입 예약 2,000 B 의 합이고 **상한은 10,500 B** 다. 상한은 `doctor.ALWAYS_LOADED_MAX` 와
+`tests/test_template_tree.py` 에 하드코딩돼 있으므로 여기 적어도 썩지 않는다.
+**현재 합계는 `sdd doctor` 의 `budget:always-loaded` 검사가 인쇄한다** — 이 문서는 수치를 복사하지 않는다.
 v1 은 이 레이어가 23 KB(항상 로딩 `rules/` 4개, 그중 12.5 KB 가 3중 중복)였다.
 
 ---

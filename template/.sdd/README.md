@@ -21,11 +21,9 @@ PR 에 남는 산출물은 `specs/<feature>/state-snapshot.json` 이며 그것�
 | `run/hook-events.jsonl` | 훅 → 러너 단방향 채널 (O_APPEND) |
 | `run/<runId>/` | 실행별 report·progress·caps·degradations·results |
 | `leases/` | write-lease 파일 + `_test.json` (test-lease) |
-| `verify/<tree_key>/` | 검증 스냅샷 캐시 |
 | `evidence/<runId>/` | 명령 원본 출력. 항상 PROJECT 절대경로 |
 | `worktrees/pool-<i>/` | 병렬 구현 워크트리 슬롯 |
 | `logs/` | 훅 stderr (`hook.log`, 10 MB 1단 로테이션) |
-| `telemetry/` | 자가진화 수집 데이터 |
 
 지우면 안 되는 것: `.root`, `config.json`.
 나머지는 실행 중이 아닐 때 지워도 되지만, 미소비 residue 와 증거가 함께 사라진다.

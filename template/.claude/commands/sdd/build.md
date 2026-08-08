@@ -45,15 +45,11 @@ git status --porcelain
 
 ### pre-flight 는 러너가 강제한다 (읽고 넘길 수 없다)
 
-`sdd build` 는 시작 전에 `lib/preflight.py` 의 검사 4건을 스스로 돌린다. `status` 의
+`sdd build` 는 시작 전에 `lib/preflight.py` 의 검사를 스스로 돌린다. `status` 의
 `preflight` 키에 같은 결과가 미리보기로 실린다(단 `fetch` 는 하지 않는다).
 
-| id | 실패 시 |
-|---|---|
-| `worktree-dirty` | **중단** — 되돌림이 revert 뿐이라(D-33) 추적 파일 수정분이 있으면 시작하지 않는다 |
-| `fetch` | 강등 — 짧은 타임아웃으로 원격을 갱신한다. 실패해도 빌드를 막지 않는다 |
-| `behind` | **중단** — 통합 브랜치가 upstream 보다 뒤졌다. `git pull --rebase` 후 재실행 |
-| `foreign-lease` | **중단** — 다른 run_id 의 활성 리스가 있다. 다른 세션이 같은 트리를 쓰고 있다 → `sdd abort` |
+**검사 목록과 그 사유를 여기에 옮겨 적지 않는다.** 각 메시지가 id·원인·복구 명령을 이미
+담고 있으므로 러너가 낸 것을 그대로 읽는다.
 
 `report.error` 에 중단 사유가 **전부** 한 번에 들어온다. 그대로 사용자에게 보여준다.
 우회는 `--force` 뿐이고, 우회하면 `degradations[]` 와 `preflight-forced` residue 가 남는다 —

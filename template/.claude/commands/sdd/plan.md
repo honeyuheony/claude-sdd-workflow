@@ -1,6 +1,6 @@
 ---
 description: 기능 계획 수립 — 리서치 팬아웃, 3사이클 리뷰, 컴파일.
-argument-hint: "<기능 설명> [--feature NNN-slug] [--cycles N] [--adopt-branch <브랜치>]"
+argument-hint: "<기능 설명> [--feature NNN-slug] [--adopt-branch <브랜치>]"
 ---
 
 # /sdd:plan — P0 ~ P7
@@ -11,7 +11,6 @@ argument-hint: "<기능 설명> [--feature NNN-slug] [--cycles N] [--adopt-branc
 |---|---|
 | `<기능 설명>` | 자연어. 나머지 플래그를 뺀 전부 |
 | `--feature NNN-slug` | feature 디렉토리 이름을 고정한다. 생략하면 P0 에서 정한다 |
-| `--cycles N` | 리뷰 사이클 수. 기본 3 (`.sdd/config.json` 의 `review.cycles`) |
 | `--adopt-branch <br>` | 이미 진행 중인 브랜치를 인수한다 (§P0.5) |
 
 산출물은 `specs/NNN-slug/plan.md` 하나이고, 승인 레코드는 `specs/NNN-slug/review/part-N.json` 이다.

@@ -11,15 +11,33 @@ SDD v2 설계의 **기반 사실**을 재현 명령과 함께 보존한다. `doc
   `gh` 는 2.4.0 이 있으나 `gh attestation verify`(2.49+) 는 없다.
   **`uv` 는 0.12.2 가 있다**(2026-08-08 `sdd init detect` 가 `caps.uv: true` 로 잡았다).
   2026-08-06 기준으로 "없다" 고 적혀 있던 것을 정정한다 — 실주행이 문서 오류를 잡은 사례다.
-- 아래 모든 명령은 이 머신에서 **그대로 실행해 통과시킨 것**이다. 복사해 붙여넣으면 재현된다.
+- 아래 모든 명령은 **캡처 시점에** 그대로 실행해 통과시킨 것이다.
+  **지금 이 레포에서 그대로 재현되지는 않는다** — 아래 "재현 가능성" 을 먼저 읽어라.
 - 커밋 sha·md5 는 실행마다 다르다. 고정된 것은 **패턴**이다. 관측 출력의 절대경로는 명령의 `$P`/`$G`
   값(`/tmp/sdd-probe`, `/tmp/sdd-gitfacts`)에 맞춰 치환했다 — 원 캡처는 다른 스크래치 경로에서 이뤄졌다.
 - `console` 블록의 `$` 는 입력, 나머지는 관측 출력이다. 긴 출력은 폭에 맞춰 손으로 줄바꿈했다(내용은 verbatim).
 
-바이너리 조회는 `grep` 이 아니라 아래 `S` 함수로 한다. 이 머신의 `grep` 은 ugrep 이라 넓은 컨텍스트 패턴에서
+## 재현 가능성 — **33개 F 중 17개는 지금 그대로는 돌지 않는다**
+
+정직하게 적는다. 이 문서의 값은 "언제든 다시 돌릴 수 있다" 가 아니라 **"그때 이것을 봤다"** 에 있다.
+
+- 아래 `S` 함수에 하드코딩된 `BIN` 경로는 **캡처 당시 사용자의 홈**(`/home/kwh1019/…`)이고, 캡처 당시
+  설치돼 있던 **버전**(`2.1.222` / `2.1.224`)을 가리킨다. 둘 다 지금 이 머신에 없다.
+  `S` 를 쓰는 F 는 **17개**다: F-01 ~ F-06, F-12 ~ F-14, F-20, F-21, F-22, F-26, F-29, F-30, F-32, F-35.
+  돌리려면 `BIN` 을 **자기 머신의 실제 경로**(`ls ~/.local/share/claude/versions/`)로 바꾸고,
+  **버전이 다르면 결과도 다를 수 있다는 것을 전제로** 읽어라. 문자열이 사라졌다고 사실이 뒤집힌 것은 아니고,
+  문자열이 남아 있다고 계약이 유지되는 것도 아니다 — 바이너리 문자열 조회는 **정황 증거**다.
+- 나머지 16개는 `git`·`claude -p`·플러그인 CLI 를 직접 돌린 것이라 명령 자체는 지금도 실행 가능하지만,
+  출력의 sha·경로·타임스탬프는 당연히 다르다.
+- **처방이 뒤집힌 F 가 둘 있다** — F-32 와 F-33. 두 절의 조치 문단은 **더 이상 유효하지 않고 지금은
+  테스트가 그것을 금지한다**(`5423145`). 취소선과 `정정` 블록을 각 절 안에 붙여 두었다.
+  **관측 자체는 그대로 유효하다** — 뒤집힌 것은 "그래서 무엇을 하자" 쪽뿐이다.
+
+바이너리 조회는 `grep` 이 아니라 아래 `S` 함수로 한다. 캡처 머신의 `grep` 은 ugrep 이라 넓은 컨텍스트 패턴에서
 `exceeds complexity limits` 로 죽고, 바이너리는 1바이트 문자열과 UTF-16LE 문자열을 섞어 담고 있다.
 
 ```bash
+# 캡처 당시의 경로다. 그대로 붙여넣으면 파일이 없다 — 자기 머신 경로로 바꿔라.
 BIN=/home/kwh1019/.local/share/claude/versions/2.1.224   # 단일 파일, 295,676,936 B
 S(){ python3 -c "
 import re,sys
@@ -683,10 +701,18 @@ ExitPlanMode 를 승인했으나 **plannotator 는 실행되지 않았다**(`pla
 `auto` 는 모델 분류기가 판정하므로 **사람에게 가는 권한 프롬프트가 존재하지 않고**,
 `PermissionRequest` 훅이 붙을 지점도 없다.
 
-→ **`plan_gate.NO_PROMPT_MODES = ("bypassPermissions",)` 는 불충분하다.**
-최소한 `auto` 와 `dontAsk` 를 포함해야 한다. 지금 배선에서는 `auto` 모드 + `backend:"plannotator"` 조합이
-게이트를 **통과**하고, 승인 레코드에 `backend:"plannotator"` 가 박힌다 —
-**plannotator 가 돌지도 않았는데 돌았다고 기록하는 것**이며, D-12 가 막으려는 거짓 보증 그 자체다.
+→ ~~**`plan_gate.NO_PROMPT_MODES = ("bypassPermissions",)` 는 불충분하다.**
+최소한 `auto` 와 `dontAsk` 를 포함해야 한다.~~
+
+> **정정 (2026-08-08, `5423145`).** 이 처방은 **되돌렸고 지금은 테스트가 금지한다.**
+> `NO_PROMPT_MODES` 라는 상수 자체가 `events/plan_gate.py` 에서 사라졌고,
+> `tests/test_plan.py::test_gate_never_spawns_a_process` 가 그 이름의 재등장을 실패로 만든다
+> (`for banned in ("import subprocess", "Popen", "NO_PROMPT_MODES", "start_new_session")`).
+> 되돌린 이유는 **모드 분기가 한 번도 참이 되지 않았기 때문**이다 — ExitPlanMode 시점의
+> `permission_mode` 는 플랜모드 자체라 **언제나 `'plan'`** 이고, 그 밑에 깔린 auto/manual 은 그 순간
+> 보이지 않는다. `tests/test_plan.py::test_ticket_passes_regardless_of_permission_mode` 가
+> "게이트는 모드로 갈라지지 않는다" 를 반대 방향으로 못박는다.
+> **위의 관측(auto 모드에서 plannotator 가 돌지 않았다)은 여전히 참이다.** 뒤집힌 것은 조치뿐이다.
 
 이 사실은 백엔드 판정 전반에도 걸린다: `project.plannotator()` 는 **설치 여부**만 본다.
 설치돼 있어도 현재 세션의 권한 모드에서 **발화하지 않을 수 있다**는 것이 여기서 처음 관측됐다.
@@ -694,9 +720,19 @@ ExitPlanMode 를 승인했으나 **plannotator 는 실행되지 않았다**(`pla
 
 ### F-33 ★ `plannotator annotate --gate --json --require-approval` 이 모드 독립 리뷰 경로다
 
-`PermissionRequest` 가 죽는 모드(F-32)에서도 리뷰를 성립시킬 유일한 방법이다.
+~~`PermissionRequest` 가 죽는 모드(F-32)에서도 리뷰를 성립시킬 유일한 방법이다.
 `PreToolUse` 는 모든 권한 모드에서 발화하므로(F-10), SDD 의 `plan_gate` 가 plannotator 를
-**직접 호출**하면 된다. CLI 계약을 실측했다:
+**직접 호출**하면 된다.~~
+
+> **정정 (2026-08-08, `5423145`).** "게이트가 plannotator 를 직접 몬다" 는 처방은 **되돌렸고 지금은
+> 테스트가 금지한다** — `test_gate_never_spawns_a_process` 가 `plan_gate.py` 안의 `import subprocess` ·
+> `Popen` · `start_new_session` 을 전부 실패로 만든다. 게이트가 외부 프로세스를 띄우면 훅 타임아웃과
+> 무한 deny 루프가 생기고, 애초에 그 분기는 발화하지 않았다(F-32 정정 참조).
+> **화면과 승인은 다른 층이다** — 화면을 무엇으로 띄울지는 메인 세션의 판단이고(로컬이면 plannotator,
+> 원격·모바일이면 Artifact), 승인 신호는 어느 화면을 쓰든 ExitPlanMode 하나다(F-34).
+> 아래 CLI 계약 실측은 그대로 유효하다. 다만 **그것을 부르는 주체는 게이트가 아니라 사람/메인 세션**이다.
+
+CLI 계약을 실측했다:
 
 ```console
 $ plannotator annotate --help

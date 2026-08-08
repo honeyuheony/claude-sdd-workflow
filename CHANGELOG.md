@@ -11,14 +11,14 @@ v1 은 `~/.claude/` 에 파일을 손으로 복사해 넣는 산문 워크플로
 | # | v1 | v2 | 이유 |
 |---|---|---|---|
 | 1 | `~/.claude/` 에 `cp` 설치 | `install.sh` (유저 레벨 1회) + `sdd init` (레포마다) | `/sdd:` 가 어느 레포에서나 보이고 버전이 한 곳이다. 게이팅 훅은 `.sdd/.root` 가 없으면 조용히 통과하므로 SDD 를 안 쓰는 레포에 영향이 없다 |
-| 2 | 항상 로딩 `rules/` 4개 (23 KB, 12.5 KB 가 3중 중복) | `CLAUDE.md` ≤4 KB + 필요할 때 읽는 스킬 9개 | 항상 로딩 상한 10,500 B 를 `/sdd:doctor` 가 기계 검사한다(D-46). 현재 실측 6,569 B |
-| 3 | `/start-session`, `/end-session` 2개 | `/sdd:*` 12개 | 계획·실행·검증·종료가 각자 커맨드를 갖는다 |
+| 2 | 항상 로딩 `rules/` 4개 (23 KB, 12.5 KB 가 3중 중복) | `CLAUDE.md` ≤4 KB + 필요할 때 읽는 스킬 | 항상 로딩 상한 10,500 B 를 `/sdd:doctor` 가 기계 검사한다(D-46). 현재 합계는 `sdd doctor` 가 인쇄한다 |
+| 3 | `/start-session`, `/end-session` 2개 | `/sdd:*` 커맨드 | 계획·실행·검증·종료가 각자 커맨드를 갖는다 |
 | 4 | Quick / Standard 2-tier + `tier: Quick` 키워드 우회 | 티어 없음. 자율성만 `assist`/`auto` 2등급 | 자기 신고로 게이트를 넘는 경로를 제거했다(반-목표 24) |
 | 5 | 사이클 프로토콜이 README·`rules/04-integration.md`·`standard-plan-mode` 3곳에 중복 | 단일 소스 `sdd:review-cycle` 스킬 | 3중 사본은 이미 서로 드리프트해 있었다 |
 | 6 | 승인 여부를 `parts_reviewed` 프론트매터로 자기 신고 | `specs/*/review/part-N.json` 을 **PostToolUse 훅만** 쓴다 | 모델이 자기 승인을 발급할 수 없다. 사람이 거부하면 레코드가 생기지 않는다(D-12) |
 | 7 | 상태를 `find specs -name plan.md` + 프론트매터 grep 으로 추정 | `.sdd/features/<f>/state.json`(러너가 유일한 writer) | v1 은 `status = in-progress` 소문자 필터라 `In-Progress` 를 놓쳤다 |
 | 8 | 병렬 실행 개념 없음 | write-lease + 워크트리 풀 + DAG 스케줄러 | 선언된 write-set 밖의 쓰기는 훅이 거부한다 |
-| 9 | 검증 = 모델의 자기 신고 | 배치 + AC 러너 + 저지 패널 + 순수 python 집계 | `INCONCLUSIVE` 는 PASS 와 등가가 아니다 |
+| 9 | 검증 = 모델의 자기 신고 | 결정적 배치 + AC 러너 + 순수 python 집계 | `INCONCLUSIVE` 는 PASS 와 등가가 아니다 |
 | 10 | 플러그인 4종(superpowers/context7/hookify/plannotator) 설치 전제 | 필수 플러그인 0개. plannotator 는 **선택** | 미설치 플러그인을 워크플로우 중심에 두지 않는다 |
 
 ### 삭제된 v1 파일과 이유
@@ -44,10 +44,11 @@ v1 은 `~/.claude/` 에 파일을 손으로 복사해 넣는 산문 워크플로
 
 ### 추가
 
-- **러너** `.claude/hooks/sdd/sdd` — 서브커맨드 15개. 출력은 항상 JSON 1개(예외: 문서화된 `status --line`).
+- **러너** `.claude/hooks/sdd/sdd` — 서브커맨드 14개. 출력은 항상 JSON 1개(예외: 문서화된 `status --line`).
   exit 0 성공 / 1 실패 / 2 사용법 / 3 PROJECT 미해석, `watch` 만 0=진행중 / 10=완료 / 20=실패.
-- **훅 9개** — write-guard, bash-guard, plan-gate(PreToolUse) / plan-record(PostToolUse) / stop / stop-failure /
-  session-start / session-end / pre-compact. 계약은 [`docs/hooks.md`](docs/hooks.md).
+- **훅 5개** — write-guard, bash-guard, plan-gate(PreToolUse) / plan-record(PostToolUse) /
+  session-start(SessionStart). 계약은 [`docs/hooks.md`](docs/hooks.md).
+  Stop / StopFailure / SessionEnd / PreCompact 는 배선하지 않는다 — 디스패처도 그 이벤트를 받지 않는다.
 - **`.sdd/`** — 실행 상태 전부. **git 비추적**이고 `.gitignore` 는 `.sdd/` 한 줄이면 된다(D-05).
 - **하네스 자가수정 금지 범위를 `.claude/**` 전체 + `.mcp.json` 으로 넓혔다.** `.claude/settings.json` 만
   막는 것은 구멍이었다 — `settings.local.json` 이 우선순위에서 이기므로 거기 `env.SDD_PROJECT_DIR` 한 줄이면
@@ -62,16 +63,14 @@ v1 은 `~/.claude/` 에 파일을 손으로 복사해 넣는 산문 워크플로
 
 ### 알려진 한계 (2.0.0 시점)
 
-- `sdd close` 의 **게이트 통과와 랜딩**(PR 생성·push)은 한 번도 완주한 적이 없다. `sdd build` 성공 완주와
-  저지 패널 실기동은 한 번 관측했으나 그 뒤 강제 평면·스케줄러를 크게 고쳐 **현재 코드로 재확인하지 않았다.**
+- `sdd close` 의 **게이트 통과와 랜딩**(PR 생성·push)은 한 번도 완주한 적이 없다. `sdd build` 성공 완주는
+  한 번 관측했으나 그 뒤 강제 평면·스케줄러를 크게 고쳐 **현재 코드로 재확인하지 않았다.**
   상세와 구분은 README 의 "검증된 것과 아직 아닌 것".
 - ~~`writes:` 가 빈 태스크가 통합에서 항상 `lease-violation` 으로 실패한다~~ → **고쳤다.**
   `lib/schedule.py:_declared()` 는 빈 write-set 을 오류가 아니라 "읽기 전용 태스크" 로 본다.
   `subset(observed, [])` 는 관측 write-set 이 비었을 때만 True 이므로 fail-closed 는 유지된다
   (양방향 회귀 테스트: `test_readonly_task_with_empty_writes_can_integrate` /
   `test_readonly_task_that_wrote_anything_still_fails_closed`).
-- `counters.runs` 는 writer 가 없다(항상 0). 표시하려면 누가 올리는지부터 정해야 한다.
 - 태스크의 `started_at`/`finished_at` 은 보존 대상 키에는 있지만 세터가 없다.
-- `snapshot.purge()` 는 아무도 호출하지 않는다 — `.sdd/verify/<tree_key>/` 는 트리가 바뀔 때마다 쌓인다.
 - `~/.claude/projects/<proj>/memory/` 미러(D-19)는 구현하지 않았다. 메모리 정본은 `specs/_memory/` 뿐이다.
 - 자가진화는 **수집과 제안 스키마까지**다. 자동 적용 루프는 다음 버전으로 유예했다.

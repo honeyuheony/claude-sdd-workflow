@@ -26,7 +26,9 @@ LLM 은 이 층에 개입하지 않는다. 이 문서는 **무슨 일이 일어�
 CEILING = min(config.concurrency.max, pool.size, nproc - 2, rate_headroom)
 ```
 
-`SDD_AUTONOMY=assist` 면 CEILING 은 **1(직렬)** 이다. 병렬을 쓰려면 `auto` 여야 한다.
+**`SDD_AUTONOMY` 는 CEILING 에 들어가지 않는다.** `assist` 여도 병렬로 돈다 — 직렬로
+돌리려면 `config.concurrency.max` 를 1 로 둔다(`sdd config set concurrency.max 1`).
+등급이 실제로 바꾸는 것은 예산 게이트(`auto` + 예산 미설정 → build 거부)와 bash-guard 다.
 clamp 가 걸리면 `degradations.json` 과 화면 양쪽에 기록된다 — 침묵 강등은 없다.
 
 ---
@@ -35,13 +37,13 @@ clamp 가 걸리면 `degradations.json` 과 화면 양쪽에 기록된다 — �
 
 | 티어 | 실행 위치 | 쓰기 | 테스트 | 용도 |
 |---|---|---|---|---|
-| **L0** | 메인 체크아웃, 리스 없음 | **불가** (모든 Write 가 DENY) | 없음 | 리서치, 크리틱, 저지, 드래프터 |
+| **L0** | 메인 체크아웃, 리스 없음 | **불가** (모든 Write 가 DENY) | 없음 | **미배선** — 컴파일러가 내보내지 않는다 |
 | **L1** | 전용 pool 슬롯 | 리스 강제 | 병렬 안전 스위트만 | 구현 태스크 **기본값** |
 | **L2** | 전용 pool 슬롯 | 리스 강제 | test-lease 뒤로 직렬화 | docker/DB 의존 스위트 |
 | **L3** | 메인 체크아웃, 단독 | 리스 강제 | 자유 | 락파일/의존성, 마이그레이션, 리포 전역 리네임 |
 
-L0 의 읽기 전용 성질은 **프롬프트가 아니라 리스 부재로** 강제된다.
-"쓰지 마세요"라고 부탁하는 것이 아니라, 리스가 없으면 훅이 전부 거부한다.
+L0 를 배선하면 그 읽기 전용 성질은 **프롬프트가 아니라 리스 부재로** 강제될 것이다 —
+리스가 없으면 훅이 쓰기를 전부 거부한다. 다만 지금 L0 자식을 띄우는 경로는 없다.
 
 티어를 무엇이 정하는지는 `sdd:python-conventions` 의 conftest 절을 본다.
 

@@ -170,7 +170,8 @@ find .moai \( -type f -o -type d \) -writable -print | head
 ### 3-4. MoAI 훅·커맨드를 내린다 (이것을 빼먹으면 v2 가 깨진다)
 
 MoAI 는 **Stop 훅을 6개 등록**하고 그중 2개가 `decision: block` 을 경쟁 발행했다.
-v2 는 **Stop 훅이 정확히 1개**여야 하고, `/sdd:doctor` 의 훅 배선 검사(9개)가 이것을 본다.
+v2 는 **Stop 훅을 하나도 배선하지 않는다** — 남아 있는 MoAI Stop 훅은 v2 가 대체하지 않으므로
+직접 내려야 한다. `/sdd:doctor` 의 훅 배선 검사가 남은 배선을 잡는다.
 
 ```bash
 grep -n "moai" .claude/settings.json          # 남은 배선을 눈으로 확인
@@ -250,7 +251,7 @@ python3 -c "import json;json.load(open('.claude/settings.json'));print('JSON OK'
 ### 4-4. 이관 후 확인
 
 ```
-/sdd:doctor        # 훅 배선 9개 · 이름 충돌 · 예산 · 매니페스트 드리프트
+/sdd:doctor        # 훅 배선 5개 · 이름 충돌 · 예산 · 매니페스트 드리프트
 /sdd:status        # phase · 태스크 · 마지막 verdict
 ```
 

@@ -122,10 +122,9 @@ stdout 은 JSON 1개다. 읽는 키:
 - `self-test` — 합성 payload 로 write-guard 가 deny JSON 을 내는지
 - `exec:.claude/hooks/sdd/sdd-hook.sh` · `exec:.claude/hooks/sdd/sdd` — 러너·디스패처가 있고 실행 가능한지
 
-**알려진 FAIL 2건(v2.0.0)** — 깨끗한 설치에서도 `summary.fail` 은 0 이 아니라 **2** 다.
-`hooks`(템플릿이 배선하는 `SessionStart` 를 `doctor.EXPECTED_HOOKS` 가 세지 않는다)와
+**알려진 FAIL 1건(v2.0.0)** — 깨끗한 설치에서도 `summary.fail` 은 0 이 아니라 **1** 이다.
 `manifest`(설치기는 `.claude/hooks/sdd/manifest.json` 에 쓰는데 doctor 는 `.sdd/manifest.json` 에서 찾는다).
-둘 다 검사 쪽 결함이다. **이 둘 말고 다른 FAIL 이 있으면 그것은 진짜 실패다.**
+검사 쪽 결함이다. **이것 말고 다른 FAIL 이 있으면 그것은 진짜 실패다.**
 
 `gitignore` FAIL 은 `.claude/hooks/sdd/sdd doctor --repair` 로 고친다.
 

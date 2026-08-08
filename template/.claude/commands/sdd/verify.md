@@ -3,26 +3,26 @@ description: AC·배치 2레이어 독립 검증.
 argument-hint: "[--fresh] [--only-ac AC-01,AC-03] [--feature NNN-slug]"
 ---
 
-# /sdd:verify — 3레이어 검증
+# /sdd:verify — 2레이어 독립 검증
 
 인자: `$ARGUMENTS`
 
 | 인자 | 의미 |
 |---|---|
-| `--fresh` | 스냅샷 재사용을 끄고 전부 새로 실행한다. **최종 패스는 항상 이것으로 한다** |
+| `--fresh` | **지금은 관측 가능한 효과가 없다.** 재사용할 스냅샷 캐시가 없어 모든 실행이 이미 새 실행이다 — 리포트의 `fresh` 키에 의도만 남는다 |
 | `--only-ac AC-01,AC-03` | 지정한 AC 만 실행한다. 부분 실행이므로 게이트 근거로 쓰지 않는다 |
 | `--feature NNN-slug` | 대상 feature |
 
 ## 1. 실행
 
 ```bash
-.claude/hooks/sdd/sdd verify --feature NNN-slug --fresh --detach
+.claude/hooks/sdd/sdd verify --feature NNN-slug --detach
 .claude/hooks/sdd/sdd watch --run <run_id> --timeout 90
 ```
 
 watch exit: `0` 진행 중(다시 호출) / `10` 완료 / `20` 실패. 완료 신호 없이 pid 가 사라지면 실패다.
 
-## 2. 3레이어
+## 2. 레이어
 
 | 레이어 | 내용 |
 |---|---|
@@ -38,7 +38,7 @@ watch exit: `0` 진행 중(다시 호출) / `10` 완료 / `20` 실패. 완료 �
 
 읽는 키: `ok`, `verdict{verdict,reason,step,score,threshold,dimensions,blocking_findings,
 optional_findings,critical_findings,must_pass_failures,must_pass_unresolved,conflicts}`,
-`rendered`, `report_path`, `batch`, `acs`, `coverage`, `tree_key`, `degradations[]`.
+`rendered`, `report_path`, `batch`, `acs`, `coverage`, `degradations[]`.
 
 `rendered` 는 **Claim / Evidence / Baseline-attribution / Gaps / Residual-risk** 5섹션이다.
 Evidence 는 명령 원문 + exit + 로그 경로 + tail verbatim 이다. **요약으로 바꿔 옮기지 않는다.**
@@ -92,8 +92,8 @@ BYPASSED      → close 가 거부한다
 /code-review
 ```
 
-- 저지 패널은 이 하네스에 없다. `/code-review` 는 사람이 읽는 지적이고,
-  `/code-review` 는 사람이 읽는 지적이다. 둘 다 통과해야 한다는 뜻이 아니라, 둘의 용도가 다르다.
+- 저지 패널은 이 하네스에 없다. `/code-review` 는 사람이 읽는 지적이지 판정이 아니다 —
+  `sdd verify` 의 `verdict` 와 용도가 다르다.
 - 리뷰 지적을 반영할 때는 `sdd:engineering-discipline` 의 **리뷰 피드백 재정렬** 절을 따른다.
   코멘트별 patch 를 바로 붙이지 않는다 — Pre-Edit Checklist 5문항을 먼저 답한다.
 - 리뷰 결과를 판정으로 옮겨 적지 않는다. 판정은 `sdd verify` 의 `verdict` 뿐이다.
@@ -106,6 +106,6 @@ BYPASSED      → close 가 거부한다
 
 ## 하지 않는 것
 
-- 자기가 만든 증거로 자기를 통과시키지 않는다. 최종 패스는 `--fresh` 다.
+- 자기가 만든 증거로 자기를 통과시키지 않는다. 최종 독립 패스는 러너(`schedule.final_verify`)가 매번 실제로 돌린다.
 - `--only-ac` 결과를 전체 판정으로 보고하지 않는다.
 - INCONCLUSIVE 를 "사실상 통과" 로 옮기지 않는다.

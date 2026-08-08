@@ -191,7 +191,7 @@ sdd build --abort           # ★ 무장 해제 + 리스 해제 + 풀 정리
 | 고아 워크트리 | `sdd doctor`, `git worktree list` | `sdd build --abort` (내부에서 `git worktree prune`) |
 | 고아 `sdd_*` compose 스택 | `sdd doctor`, `docker compose ls` | `docker compose -p sdd_<feature> down -v --remove-orphans` |
 | stale test-lease | `sdd doctor` | `sdd testlease release` (teardown 도 함께 실행된다) |
-| 미소비 residue | `sdd status` | 다음 `/sdd:build` 가 소비한다(`--resume` 은 같은 뜻의 별칭일 뿐이다) |
+| 미소비 residue | `sdd status`, SessionStart 브리핑의 `미소비 residue N건` | `sdd residue` 로 목록을 본 뒤 `sdd residue --consume <goal_id\|파일명\|all> --reason R`. **빌드는 소비하지 않는다** — `/sdd:build` 도 `--resume` 도 `consumed_at` 을 채우지 않으므로 처분하지 않으면 경고가 영구히 남는다. `--reason` 은 필수다 |
 
 ---
 

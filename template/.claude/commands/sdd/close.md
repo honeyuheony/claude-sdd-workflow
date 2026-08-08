@@ -14,7 +14,7 @@ argument-hint: "[--feature NNN-slug]"
 .claude/hooks/sdd/sdd status --feature NNN-slug
 ```
 
-`verify.last_run.verdict.verdict == "PASS"` 여야 한다.
+`status` 출력의 `verify.verdict.verdict == "PASS"` 여야 한다.
 `INCONCLUSIVE`·`BYPASSED`·판정 없음은 통과가 아니다. 아니면 여기서 멈추고 `/sdd:verify` 로 보낸다.
 
 ## 1-A. 시큐리티 리뷰 — close 직전 1회

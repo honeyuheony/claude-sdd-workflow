@@ -33,7 +33,7 @@ argument-hint: "[--repair] [--update --from <하네스 레포>]"
 | id | 뜻 | 복구 |
 |---|---|---|
 | `self-test` | 합성 payload 를 stdin 으로 먹여 write-guard 가 **deny JSON 을 stdout 으로** 내는지. `.claude/settings.json` 쓰기 시도는 무장 여부와 무관하게 거부돼야 한다 | `detail.stdout`/`stderr` 를 보고 원인을 찾는다. 훅이 실행 안 되면 `exec:*` 와 `hooks` 를 먼저 본다 |
-| `hooks` | `.claude/settings.json` 의 훅 등록이 정확히 `{PreToolUse:3, PostToolUse:1, Stop:1, StopFailure:1, SessionStart:1, SessionEnd:1, PreCompact:1}` 인지 + 모든 command 가 `$CLAUDE_PROJECT_DIR/.claude/hooks/sdd/sdd-hook.sh ` 접두사인지 | `detail.got` / `detail.bad_commands` 를 보여주고 `--update` 로 settings 를 되돌린다 |
+| `hooks` | `.claude/settings.json` 의 훅 등록이 기대 배선과 정확히 같은지 + 모든 command 가 `$CLAUDE_PROJECT_DIR/.claude/hooks/sdd/sdd-hook.sh ` 접두사인지. **기대값을 여기에 옮겨 적지 않는다** — `detail.expected` 가 정본이다 | `detail.expected` 와 `detail.got` 을 나란히 보여주고, `detail.bad_commands` 와 함께 `--update` 로 settings 를 되돌린다 |
 | `exec:.claude/hooks/sdd/sdd-hook.sh` `exec:.claude/hooks/sdd/sdd` | 실행권한(`-x`) | `--repair` 가 `chmod 755` 한다 |
 | `exec:.claude/scripts/sdd-statusline.sh` | 상태줄 스크립트. **warn** — 없어도 강제는 동작한다 | `--update` |
 
@@ -42,7 +42,7 @@ argument-hint: "[--repair] [--update --from <하네스 레포>]"
 | id | 뜻 |
 |---|---|
 | `python` | 3.9 이상 |
-| `bin:git` `bin:claude` | **fail**. `claude` 없이는 자식 프로세스 전송이 불가능해 build/verify 의 저지가 성립하지 않는다 |
+| `bin:git` `bin:claude` | **fail**. `claude` 없이는 자식 프로세스 전송이 불가능해 `/sdd:build` 의 태스크 실행 자체가 성립하지 않는다 |
 | `bin:gh` `bin:docker` | **warn**. 각각 PR 생성, docker 스위트 격리가 강등된다 |
 | `bin:uv` | **warn** 이지만 강등이 아니라 **검증 전면 실패**다. 기본 `config.verify.*` 가 전부 `uv run …` 이라 배치·AC·최종 독립 패스가 exit 127 이 된다. uv 를 설치하거나 `.sdd/config.json` 의 verify 명령을 이 프로젝트 것으로 바꾼다 |
 | `ceiling` | `nproc` → 실효 동시성 상한. `clamped:true` 면 요청값이 깎였다. `detail.binding` 에 구속 사유가 있다 |

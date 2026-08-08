@@ -490,6 +490,13 @@ class Scheduler:
                           % (final["value"], final["requested"], ", ".join(final["binding"])),
                           **final)
         self.armed_path = arm(self.root, self.run_id, os.getpid(), config=self.cfg)
+        # pre-flight 를 통과하고 무장까지 끝났으면 이 feature 는 실제로 구현 중이다.
+        # 예전에는 `implementing` 으로 가는 전이가 `final_verify` 의 미귀속 **실패** 분기에만
+        # 있어서, 성공한 빌드는 phase 를 `planned` 에 둔 채 끝났다(실측). 그 뒤 `cmd_verify` 는
+        # `phase == implementing` 일 때만 `verifying` 으로 가고 `cmd_close` 는 `verifying`/
+        # `closing` 일 때만 `closed` 로 가므로, **해피패스에서는 phase 가 영원히 `planned`** 였다.
+        self._enter_implementing()
+        self._save()
 
     def shutdown(self) -> None:
         """런 종료 정리. **순서가 곧 안전이다.**

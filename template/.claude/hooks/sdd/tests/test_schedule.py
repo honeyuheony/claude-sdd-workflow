@@ -796,6 +796,19 @@ class TestEndToEnd(SddTestCase):
         self.assertIsNone(project.armed(self.root))            # finally 에서 무장 해제
         self.assertFalse(leases._lease_files(self.root))       # 리스도 남지 않는다
 
+    def test_successful_build_advances_phase_to_implementing(self):
+        """실측 결함: `implementing` 으로 가는 유일한 전이가 `final_verify` 의 **실패 분기**
+        안에 있어서 성공한 빌드는 phase 를 `planned` 에 둔 채 끝났다. 그러면 `cmd_verify` 가
+        `verifying` 으로 못 가고(전이 조건이 phase == implementing 이다) `cmd_close` 도
+        `closed` 로 못 간다 — 해피패스에서 phase 머신 전체가 죽어 있었다."""
+        st = self._state([task("T001", verify="exit 0")])
+        st["phase"] = "planned"
+        state.save(self.root, st, "test")
+        report = schedule.run(self.root, FEATURE, config=self._config(),
+                              run_id="r_phase", st=st)
+        self.assertTrue(report["ok"], report.get("error"))
+        self.assertEqual(state.load(self.root, FEATURE)["phase"], "implementing")
+
     def test_missing_final_verify_is_a_reported_degradation(self):
         st = self._state([task("T001", verify="exit 0")])
         report = schedule.run(self.root, FEATURE, config=self._config(final=None),

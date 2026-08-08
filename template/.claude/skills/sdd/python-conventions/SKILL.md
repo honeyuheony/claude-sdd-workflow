@@ -70,19 +70,45 @@ pytest 의 `conftest.py` 는 상위 디렉토리에서 하위로 **전이적으�
 경로만 보고 "이건 유닛 테스트니 병렬 안전"이라고 판단하면
 두 태스크가 같은 5432 를 동시에 truncate 한다.
 
-티어 계산은 **경로 휴리스틱이 아니라 수집된 증거**로 한다:
+티어 계산은 **경로 휴리스틱이 아니라 수집된 증거**로 한다. 판정 주체는
+`plan.isolation_for(task, config, evidence)` 이고, 계산 시점은 **`plan-compile`** 이다
+(빌드 시점이 아니다 — 사람이 `plan.md` 를 승인할 때 티어가 이미 보여야 한다):
 
 ```
-0. plan.md 에 `isolation:` 이 명시되면 그것이 이긴다
-1. writes 없음                                              → L0 (읽기 전용, 리스 없음)
+0. plan.md 에 `isolation:` 이 명시되면 그것이 이긴다        → declared
+1. writes 없음                                              → L1 + 경고
+     computed:no-writes — **L0 가 아니다** (아래 주석)
 2. writes ∩ config.isolation.shared_build_paths ≠ ∅          → L3 (단독 실행)
-3. uv run pytest <대상> --collect-only -q --fixtures-per-test
-     수집된 픽스처 이름 ∩ config.isolation.docker_fixture_names ≠ ∅ → L2
-4. 루트 tests/conftest.py 에 DB/docker 심볼이 있으면
+     computed:shared-build-path:<걸린 config 글롭>
+3. 정적 픽스처 스캐너의 히트 경로 ∩ 태스크 소유 파일 ≠ ∅     → L2
+     computed:docker-fixture:<픽스처 이름>
+4. 루트 conftest.py (깊이 ≤2) 가 그 히트에 있으면
      config.isolation.docker_test_default = "L2"             → 증명 전까지 전부 L2
-5. 그 외                                                     → L1
-* 3단계가 실행 실패하면 L2 로 보수적 강등 + degradations.json 기록
+     computed:docker-default
+5. 그 외                                                     → L1 (computed:default)
+* 증거 없음(단위 테스트·`--no-write` 미리보기) → 3·4 건너뜀 + L1 + 경고 (computed:no-evidence)
+* 증거 수집 실패(스캔 예외·truncated)         → L2 보수적 강등 + degradations 기록
+                                                (computed:scan-failed)
+* config.isolation.fixture_scan = false        → 3·4 끔 + L1 + 경고
+                                                (computed:fixture-scan-off)
 ```
+
+**규칙 3 의 증거는 pytest 수집이 아니라 정적 스캐너다.** `runner._docker_fixture_scan()` 이
+`tests/` · `test/` · `src/` 를 걸으며 `.py/.ts/.js/.tsx` 본문에서 `docker_fixture_names` 를
+`\b이름\b` 정규식으로 찾아 `{픽스처 이름: [경로]}` 를 돌려주고, 러너가 이것을 `evidence` 로
+`plan.compile()` 에 넘긴다. 컴파일 시점에 `pytest --collect-only` 를 띄우지 않는 이유는
+① 프로젝트 테스트 의존성 설치를 전제하고 ② 느리고 ③ collect 실패가 컴파일 실패로 번지기
+때문이다. 대가는 **오탐**이다 — 주석·문자열에 이름이 있어도 히트한다. 보수적 방향이라
+수용하고, 어느 이름이 걸렸는지는 `isolation_source` 에 남으므로 사람이 즉시 식별한다.
+
+스캐너는 레포 전역 결과를 준다. 그것을 태스크에 귀속시키는 기준이 **태스크 소유 파일**이다:
+`writes` 글롭 + `verify` 명령 안의 경로 토큰. `verify` 를 함께 보는 이유는 구현만 하고 기존
+테스트를 돌리는 태스크(픽스처 사용 파일이 `writes` 밖)를 놓치지 않기 위해서다.
+
+**규칙 1 이 L0 가 아닌 것은 의도다.** 스케줄러의 `_dispatch` 는 `L3` 만 특별 취급하고
+L0/L1/L2 는 전부 같은 경로(풀 슬롯 + 리스)를 탄다. `writes` 없는 태스크에 L0 를 찍으면
+**기록만 L0 이고 동작은 L1** 인 거짓 티어가 된다. L0 는 `isolation:` 으로 선언하거나
+리서치 렌즈·크리틱처럼 리스를 아예 주지 않는 역할에서만 나온다 — 계산 결과로는 나오지 않는다.
 
 기본 docker 픽스처 이름:
 `db_session`, `engine`, `async_engine`, `docker_compose`, `testcontainer`, `postgres`, `redis`.

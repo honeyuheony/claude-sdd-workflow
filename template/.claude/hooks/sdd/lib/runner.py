@@ -190,7 +190,14 @@ def _stack(root: str) -> Tuple[str, str, str]:
     return "unknown", "", ""
 
 
-def _docker_fixture_scan(ctx: Ctx, limit: int = 600) -> Dict[str, Any]:
+#: 증거로 넘기는 픽스처 히트 경로의 상한. `init detect` 의 인쇄용 5개와 다른 수인 것은
+#: 의도다 — 규칙 3 은 **태스크가 소유한 파일과의 교차**라 잘려 나간 경로 하나가 그 태스크를
+#: 통째로 오판(L2 여야 할 것이 L1)하게 만든다. 인쇄는 요약이어도 되지만 증거는 아니다.
+_EVIDENCE_PATHS_PER_FIXTURE = 200
+
+
+def _docker_fixture_scan(ctx: Ctx, limit: int = 600, *,
+                         paths_per_fixture: int = 5) -> Dict[str, Any]:
     """픽스처 스캔으로 docker 스위트를 판정한다 (경로 정규식이 아니라 실측 이름)."""
     names = list(((ctx.cfg.get("isolation") or {}).get("docker_fixture_names")) or [])
     hits: Dict[str, List[str]] = {}
@@ -223,8 +230,39 @@ def _docker_fixture_scan(ctx: Ctx, limit: int = 600) -> Dict[str, Any]:
     if truncated:
         ctx.degrade("fixture-scan-truncated",
                     "픽스처 스캔이 %d 파일에서 잘렸다 — docker 판정이 불완전할 수 있다" % limit)
-    return {"fixtures": {k: v[:5] for k, v in sorted(hits.items())}, "scanned": scanned,
-            "truncated": truncated, "docker_suite": bool(hits)}
+    return {"fixtures": {k: v[:paths_per_fixture] for k, v in sorted(hits.items())},
+            "scanned": scanned, "truncated": truncated, "docker_suite": bool(hits)}
+
+
+def _isolation_evidence(ctx: Ctx) -> Dict[str, Any]:
+    """격리 티어 규칙 3·4 가 요구하는 파일시스템 증거를 모은다 → `plan.isolation_for` 의 형태.
+
+    판정은 `plan.py` 의 **순수 함수**가 하고 파일시스템을 보는 것은 여기다 (Part 2 지배적
+    제약). 러너가 이것을 넘기지 않으면 규칙 3·4 는 영구히 잠들고 모든 태스크가
+    `computed:no-evidence` → L1 로 접힌다 — 고치려던 `computed:pending` 이 이름만 바꿔
+    되살아나는 꼴이다.
+
+    반환: `{"scanned": bool, "docker_fixtures": {이름: [rel 경로]}, "truncated": bool,
+             "error": str|None}`
+
+    증거 **부재**와 증거 **실패**를 구분한다:
+    - `fixture_scan: false` → 스캔을 돌리지 않는다. `scanned: False` 로 내려가고 판정은
+      규칙 3·4 를 건너뛴다(`computed:fixture-scan-off`).
+    - 스캔이 터짐 → `scanned: True` + `error` 로 내려간다. 판정은 문서대로 **L2 로 보수적
+      강등**하고 그 사실을 `degradations` 에 남긴다. 여기서 예외를 올려 컴파일을 죽이면
+      사람은 plan.md 를 컴파일할 방법 자체를 잃는다.
+    """
+    if not (ctx.cfg.get("isolation") or {}).get("fixture_scan", True):
+        return {"scanned": False, "docker_fixtures": {}, "truncated": False, "error": None}
+    try:
+        scan = _docker_fixture_scan(ctx, paths_per_fixture=_EVIDENCE_PATHS_PER_FIXTURE)
+    except Exception as exc:            # noqa: BLE001 — 어떤 실패든 컴파일을 죽이지 않는다
+        ctx.degrade("fixture-scan-failed",
+                    "픽스처 스캔이 실패해 격리 티어를 보수적으로 정한다: %s" % exc)
+        return {"scanned": True, "docker_fixtures": {}, "truncated": False,
+                "error": "%s: %s" % (type(exc).__name__, exc)}
+    return {"scanned": True, "docker_fixtures": dict(scan["fixtures"]),
+            "truncated": bool(scan["truncated"]), "error": None}
 
 
 # ── init (레포 준비) ────────────────────────────────────────────────────────
@@ -597,7 +635,16 @@ def cmd_plan_compile(ctx: Ctx) -> Dict[str, Any]:
             md = plan.read_plan(ctx.root, feat)
         except plan.PlanError as exc:
             raise RunnerError(str(exc), 1) from exc
-    result = plan.compile(md, ctx.cfg)
+    # 증거 수집은 `--no-write` 미리보기에서도 돈다. 미리보기가 증거 없이 판정하면 사람이
+    # 승인 화면에서 본 티어 분포와 실제로 기록되는 티어가 갈라진다 — 그 어긋남이 이 계획이
+    # 없애려는 것(기록과 동작의 불일치)과 정확히 같은 종류다.
+    evidence = _isolation_evidence(ctx)
+    result = plan.compile(md, ctx.cfg, evidence=evidence)
+    for record in result.get("degradations") or []:
+        # 컴파일러가 남긴 강등을 러너가 삼키면 침묵 강등이 된다 (D-04).
+        ctx.degrade(str(record.get("kind") or "plan-degraded"),
+                    str(record.get("detail") or record.get("message") or ""),
+                    tid=record.get("tid"), level=record.get("level"))
     out: Dict[str, Any] = {"ok": bool(result["ok"]), "feature": feat,
                            "tasks": result["tasks"], "acs": result["acs"],
                            "exec_ac": result["exec_ac"], "errors": result["errors"],
@@ -605,6 +652,10 @@ def cmd_plan_compile(ctx: Ctx) -> Dict[str, Any]:
                            "ignored_lines": result["ignored_lines"],
                            "suggestions": result["suggestions"],
                            "summary": result["summary"],
+                           "isolation_evidence": {
+                               "scanned": evidence["scanned"],
+                               "docker_fixtures": sorted(evidence["docker_fixtures"]),
+                               "truncated": evidence["truncated"], "error": evidence["error"]},
                            "report": plan.format_summary(result), "written": False}
     if result["ok"] and not ctx.flag("no-write"):
         st, _ = load_state(ctx, feat, create=True)

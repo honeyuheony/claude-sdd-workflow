@@ -16,11 +16,17 @@ from lib import io, leases, project
 SCHEMA = 2
 PARTS: Tuple[int, ...] = (1, 2, 3, 4)
 
-ALLOWED_TASK_KEYS = ("writes", "needs", "verify", "ac", "tdd", "isolation")
+ALLOWED_TASK_KEYS = ("writes", "needs", "verify", "ac", "tdd", "isolation", "model", "effort")
 ALLOWED_AC_KEYS = ("verify", "expect_exit", "class", "must_pass")
 EXEC_AC_KEYS = ("tool_calls_max", "edits_per_file_max", "forbidden_bash", "required_verification")
 AC_CLASSES = ("functionality", "contract", "regression", "security", "performance", "ux")
 ISOLATION_LEVELS = ("L0", "L1", "L2", "L3")
+
+#: `claude -p --effort <level>` 의 닫힌 집합 (F-31 실측: low, medium, high, xhigh, max).
+#: **허용값의 단일 출처가 여기다** — config 쪽(`project.DEFAULT_CONFIG.agents`)은 목록을
+#: 세지 않고 이 검증에 위임한다. 목록을 두 곳에 적으면 갈라지기 때문이다.
+#: 모델 이름에는 대응물이 없다: 우리가 목록을 들면 낡으므로 런타임이 거부하게 둔다.
+EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 
 # 오타 → 정본. rule 10/11 이 "무엇을 의도했나"까지 인쇄하는 데 쓴다.
 KEY_ALIASES = {
@@ -335,7 +341,19 @@ def _apply_task_key(task: Dict[str, Any], raw_key: str, value: str, raw: str,
                                % task["tid"], "true | false"))
         else:
             task["tdd"] = parsed
-    else:  # isolation
+    elif key == "model":
+        # 모델 이름은 검증하지 않는다 — 목록을 우리가 들면 낡는다. 런타임이 거부하는 편이 정확하다.
+        task["model"] = value.strip("`") or None
+    elif key == "effort":
+        # 닫힌 집합을 **컴파일 시점에** 잡는다. 오타를 조용히 무시하면 사용자는
+        # 강도를 올렸다고 믿는데 자식은 세션 기본값으로 돈다 (AC-03).
+        level = value.strip("`").lower()
+        if level not in EFFORT_LEVELS:
+            errors.append(_err(None, lineno, raw, "태스크 %s: 알 수 없는 `effort:` %s"
+                               % (task["tid"], value), "허용: " + ", ".join(EFFORT_LEVELS)))
+        else:
+            task["effort"] = level
+    else:  # isolation — 새 키를 여기로 흘리지 마라. 위에 명시 elif 를 놓는다
         level = value.strip("`").upper()
         if level not in ISOLATION_LEVELS:
             errors.append(_err(None, lineno, raw, "태스크 %s: 알 수 없는 `isolation:` %s"
@@ -372,7 +390,7 @@ def parse_tasks(body: str, base_line: int = 1) -> Tuple[List[Dict[str, Any]],
             cur = {"tid": task.group(1), "title": task.group(3).strip(),
                    "phase_label": phase_label, "parallel_marked": bool(task.group(2)),
                    "needs": [], "writes": [], "verify": None, "ac": [], "tdd": None,
-                   "isolation": None, "line": lineno,
+                   "isolation": None, "model": None, "effort": None, "line": lineno,
                    "writes_source": "declared", "verify_source": "declared"}
             tasks.append(cur)
             continue

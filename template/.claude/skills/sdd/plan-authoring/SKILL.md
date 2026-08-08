@@ -1,6 +1,6 @@
 ---
 name: plan-authoring
-description: plan.md 4-Part 문법 — AC 바인딩, 태스크 라인, 컴파일 하드 룰 11개. 계획을 쓰거나 컴파일 에러를 고칠 때 읽는다.
+description: plan.md 4-Part 문법 — AC 바인딩, 태스크 라인, 컴파일 하드 룰 12개. 계획을 쓰거나 컴파일 에러를 고칠 때 읽는다.
 ---
 
 # Plan Authoring
@@ -155,8 +155,16 @@ blast-radius / uncertainty 같은 계산 값은 이 버전에 없다 — 쓰지 
 | `ac` | AC-id 콤마목록 | — | `[]` | 커밋 트레일러 + 추적성 |
 | `tdd` | bool | — | `config.defaults.tdd` | `true` 면 `red_evidence` 필수 |
 | `isolation` | `L0\|L1\|L2\|L3` | — | 계산 | 명시하면 계산값을 덮어쓴다 |
+| `model` | 모델 별칭 1개 | — | `config.agents.implementer_model` | 이 태스크의 자식 argv 에 `--model` 로 붙는다 |
+| `effort` | `low\|medium\|high\|xhigh\|max` | — | `config.agents.implementer_effort` | 이 태스크의 자식 argv 에 `--effort` 로 붙는다 |
 
 **표에 없는 키는 전부 에러다**(룰 11). `write:` `need:` `verifies:` 같은 오타가 조용히 무시되는 일은 없다.
+
+**표에 있는 키라도 값이 닫힌 집합 밖이면 에러다.** `effort`(위 5단계) · `isolation`(`L0`~`L3`) ·
+`tdd`(`true|false`) 가 그렇고, 에러 메시지는 허용값을 그대로 인쇄한다. 이 값 검증 에러에는
+룰 번호가 붙지 않지만 판정은 하드 룰과 같다 — phase 전이가 없다.
+`model` 만 예외로 **검증하지 않는다**: 모델 이름 목록을 문서와 컴파일러가 들면 낡는다. 런타임이 거부하게 둔다.
+`effort` 허용값의 단일 출처는 `lib/plan.py` 의 `EFFORT_LEVELS` 다 (F-31 실측).
 
 ### 5.3 유도 규칙 (D-50) — 손으로 쓰는 비용을 낮춘다
 
@@ -185,9 +193,9 @@ blast-radius / uncertainty 같은 계산 값은 이 버전에 없다 — 쓰지 
 
 ---
 
-## 7. 컴파일러 하드 룰 11개 (D-49)
+## 7. 컴파일러 하드 룰 12개 (D-49)
 
-1~7·10·11 은 **에러**(phase 전이 없음). 8·9 는 **경고**.
+1~7·10~12 는 **에러**(phase 전이 없음). 8·9 는 **경고**.
 
 | # | 조건 | 판정 |
 |:--:|---|:--:|
@@ -202,9 +210,13 @@ blast-radius / uncertainty 같은 계산 값은 이 버전에 없다 — 쓰지 
 | 9 | 실행 경로 AC 미기재 | 경고 + `config.defaults.budget` 적용 |
 | 10 | Part 3 본문의 어떤 줄이 `^\s*-\s*\[` 로 시작하거나 `[T` 를 포함하는데 **확정 정규식에 무매치** | 에러 |
 | 11 | 인식된 태스크 라인 직후의 들여쓴 `- key:` 중 §5.2 표에 없는 키 | 에러 |
+| 12 | Part 1 에 `### 한눈에` 절이 없음 (§11) | 에러 |
 
 룰 2 를 다시 읽어라: **선언되지 않은 write-set 에 병렬성은 부여되지 않는다.**
 룰 10 은 줄 번호 + 원문 + 기대 형식을 출력한다. 조용히 사라지는 태스크는 없다.
+
+이 12개 외에 **번호 없는 값 검증 에러**가 있다 (§5.2 끝 참고): `effort` / `isolation` / `tdd` 의
+값이 닫힌 집합 밖이면 같은 무게로 거부된다.
 
 ---
 
@@ -230,6 +242,8 @@ blast-radius / uncertainty 같은 계산 값은 이 버전에 없다 — 쓰지 
 | `룰 4: needs T012 없음` | 태스크 삭제 후 참조 잔존 | 참조를 지우거나 태스크를 되살린다 |
 | `룰 6: AC 0개` | AC 헤딩이 `###` 3단계 | `#### AC-01: …` 4단계로 |
 | `룰 7: expect_exit 파싱 불가` | `expect_exit: 0 (성공)` 처럼 주석 혼입 | 정수만 쓴다 |
+| `룰 12: 「한눈에」 절 없음` | Part 1 이 배경 문단으로 시작 | `### 한눈에` 표를 맨 앞에 놓는다(§11) |
+| `T003: 알 수 없는 effort: ultrahigh` | 5단계 밖의 값 | `low\|medium\|high\|xhigh\|max` 중 하나로 |
 
 ---
 
@@ -237,7 +251,7 @@ blast-radius / uncertainty 같은 계산 값은 이 버전에 없다 — 쓰지 
 
 빈 4-Part 골격은 `templates/plan.md` 에 있다. 복사해서 채운다.
 
-## 하드 룰 12 — 「한눈에」
+## 11. 룰 12 상세 — 「한눈에」
 
 Part 1 은 반드시 `### 한눈에` 절로 시작한다. 없으면 `sdd plan-compile` 이 거부한다.
 

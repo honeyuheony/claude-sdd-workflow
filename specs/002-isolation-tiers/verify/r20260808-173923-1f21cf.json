@@ -1,0 +1,219 @@
+{
+  "schema": 2,
+  "ok": true,
+  "run_id": "r20260808-173923-1f21cf",
+  "feature": "002-isolation-tiers",
+  "at": "2026-08-08T08:40:36Z",
+  "fresh": false,
+  "only_ac": null,
+  "verdict": {
+    "verdict": "PASS",
+    "reason": "저지 패널 없이 AC 5건과 배치로만 판정했다 (must-pass 전부 통과)",
+    "step": "ac-only",
+    "score": null,
+    "threshold": 0.75,
+    "dimensions": {},
+    "judges": [],
+    "acs": [
+      {
+        "id": "AC-01",
+        "status": "PASS",
+        "must_pass": true,
+        "class": "functionality",
+        "reason": "exit 0 == expect_exit"
+      },
+      {
+        "id": "AC-02",
+        "status": "PASS",
+        "must_pass": true,
+        "class": "functionality",
+        "reason": "exit 0 == expect_exit"
+      },
+      {
+        "id": "AC-03",
+        "status": "PASS",
+        "must_pass": true,
+        "class": "contract",
+        "reason": "exit 0 == expect_exit"
+      },
+      {
+        "id": "AC-04",
+        "status": "PASS",
+        "must_pass": true,
+        "class": "contract",
+        "reason": "exit 0 == expect_exit"
+      },
+      {
+        "id": "AC-05",
+        "status": "PASS",
+        "must_pass": true,
+        "class": "regression",
+        "reason": "exit 0 == expect_exit"
+      }
+    ],
+    "blocking_findings": [],
+    "optional_findings": [],
+    "critical_findings": [],
+    "must_pass_failures": [],
+    "must_pass_unresolved": [],
+    "conflicts": [],
+    "binding": false,
+    "judge_layer": "absent"
+  },
+  "batch": {
+    "results": [
+      {
+        "cmd": "bash tests/run-all.sh",
+        "exit": 0,
+        "expect_exit": 0,
+        "ok": true,
+        "log_path": "/home/kwh1019/proj/claude-sdd-workflow/.sdd/run/r20260808-173923-1f21cf/verify/batch-00.log",
+        "tail": "러너: pytest  (Python 3.10.12)\n── 템플릿 트리 불변식\n.................                                    [100%]\n17 passed, 20 subtests passed in 0.24s\n── 훅·러너\n........................................................................ [ 11%]\n........ [ 12%]\n................................................................... [ 23%]\n................................................................................................................................ [ 43%]\n...................................................................... [ 54%]\n........................................................................ [ 65%]\n.............................................................. [ 75%]\n........................................................................ [ 86%]\n........................................................................ [ 98%]\n............                                                             [100%]\n635 passed, 169 subtests passed in 36.89s\n\n전체 통과\n",
+        "duration_s": 37.49,
+        "ran": true,
+        "degradations": [],
+        "name": "batch-00"
+      }
+    ],
+    "ok": true,
+    "failed": [],
+    "coverage": {
+      "id": "COVERAGE",
+      "class": "coverage",
+      "must_pass": true,
+      "enabled": false,
+      "cmd": "uv run pytest -q --cov --cov-report=term",
+      "min": 80,
+      "percent": null,
+      "exit": null,
+      "log_path": "",
+      "status": "SKIPPED",
+      "reason": "config.verify.coverage.enabled 가 false 다 — 게이트가 꺼져 있다",
+      "degradations": []
+    },
+    "degradations": []
+  },
+  "acs": {
+    "results": [
+      {
+        "id": "AC-01",
+        "title": "티어 계산은 문서된 순서대로 판정한다",
+        "class": "functionality",
+        "must_pass": true,
+        "cmd": "PYTHONPATH=template/.claude/hooks/sdd python3 -m pytest -q template/.claude/hooks/sdd/tests/test_plan.py -k isolation_tier",
+        "expect_exit": 0,
+        "exit": 0,
+        "log_path": "/home/kwh1019/proj/claude-sdd-workflow/.sdd/run/r20260808-173923-1f21cf/verify/ac-AC-01.log",
+        "tail": ".................                                                        [100%]\n17 passed, 104 deselected in 0.03s\n",
+        "status": "PASS",
+        "reason": "exit 0 == expect_exit",
+        "ran": true
+      },
+      {
+        "id": "AC-02",
+        "title": "공유 빌드 경로를 쓰는 태스크는 L3 가 된다",
+        "class": "functionality",
+        "must_pass": true,
+        "cmd": "PYTHONPATH=template/.claude/hooks/sdd python3 -m pytest -q template/.claude/hooks/sdd/tests/test_plan.py -k shared_build_path",
+        "expect_exit": 0,
+        "exit": 0,
+        "log_path": "/home/kwh1019/proj/claude-sdd-workflow/.sdd/run/r20260808-173923-1f21cf/verify/ac-AC-02.log",
+        "tail": ".....                                                                    [100%]\n5 passed, 116 deselected in 0.02s\n",
+        "status": "PASS",
+        "reason": "exit 0 == expect_exit",
+        "ran": true
+      },
+      {
+        "id": "AC-03",
+        "title": "선언이 계산을 이긴다",
+        "class": "contract",
+        "must_pass": true,
+        "cmd": "PYTHONPATH=template/.claude/hooks/sdd python3 -m pytest -q template/.claude/hooks/sdd/tests/test_plan.py -k declared_beats_computed",
+        "expect_exit": 0,
+        "exit": 0,
+        "log_path": "/home/kwh1019/proj/claude-sdd-workflow/.sdd/run/r20260808-173923-1f21cf/verify/ac-AC-03.log",
+        "tail": "....                                                                     [100%]\n4 passed, 117 deselected in 0.02s\n",
+        "status": "PASS",
+        "reason": "exit 0 == expect_exit",
+        "ran": true
+      },
+      {
+        "id": "AC-04",
+        "title": "`computed:pending` 이 산출물에 남지 않는다",
+        "class": "contract",
+        "must_pass": true,
+        "cmd": "PYTHONPATH=template/.claude/hooks/sdd python3 -m pytest -q template/.claude/hooks/sdd/tests/test_plan.py -k no_pending_isolation_source",
+        "expect_exit": 0,
+        "exit": 0,
+        "log_path": "/home/kwh1019/proj/claude-sdd-workflow/.sdd/run/r20260808-173923-1f21cf/verify/ac-AC-04.log",
+        "tail": "...........                                                            [100%]\n11 passed, 110 deselected, 2 subtests passed in 0.03s\n",
+        "status": "PASS",
+        "reason": "exit 0 == expect_exit",
+        "ran": true
+      },
+      {
+        "id": "AC-05",
+        "title": "기존 티어 효과와 하네스 전체가 그대로다",
+        "class": "regression",
+        "must_pass": true,
+        "cmd": "bash tests/run-all.sh",
+        "expect_exit": 0,
+        "exit": 0,
+        "log_path": "/home/kwh1019/proj/claude-sdd-workflow/.sdd/run/r20260808-173923-1f21cf/verify/ac-AC-05.log",
+        "tail": "러너: pytest  (Python 3.10.12)\n── 템플릿 트리 불변식\n.................                                    [100%]\n17 passed, 20 subtests passed in 0.22s\n── 훅·러너\n........................................................................ [ 11%]\n........ [ 12%]\n................................................................... [ 23%]\n................................................................................................................................ [ 43%]\n...................................................................... [ 54%]\n........................................................................ [ 65%]\n.............................................................. [ 75%]\n........................................................................ [ 86%]\n........................................................................ [ 98%]\n............                                                             [100%]\n635 passed, 169 subtests passed in 34.04s\n\n전체 통과\n",
+        "status": "PASS",
+        "reason": "exit 0 == expect_exit",
+        "ran": true
+      }
+    ],
+    "classes": {
+      "functionality": 2,
+      "contract": 2,
+      "regression": 1
+    },
+    "gaps": [],
+    "degradations": []
+  },
+  "dimensions": [],
+  "coverage": {
+    "id": "COVERAGE",
+    "class": "coverage",
+    "must_pass": true,
+    "enabled": false,
+    "cmd": "uv run pytest -q --cov --cov-report=term",
+    "min": 80,
+    "percent": null,
+    "exit": null,
+    "log_path": "",
+    "status": "SKIPPED",
+    "reason": "config.verify.coverage.enabled 가 false 다 — 게이트가 꺼져 있다",
+    "degradations": []
+  },
+  "tree_key": null,
+  "budget": {
+    "schema": 2,
+    "run_id": "r20260808-173923-1f21cf",
+    "run_usd": null,
+    "child_usd": null,
+    "spent_usd": 0.0,
+    "assumed_usd": 0.0,
+    "derived_child_usd": null,
+    "ceiling": 1,
+    "reserved_usd": 0,
+    "available_usd": null,
+    "children": 0,
+    "unknown": 0,
+    "configured": false,
+    "exhausted": false,
+    "updated_at": "2026-08-08T08:40:36Z"
+  },
+  "degradations": [
+    {
+      "kind": "judge-layer-absent",
+      "message": "저지 패널이 이 하네스에 없다 — 판정은 AC 와 배치로만 이뤄졌다. 루브릭 기반 품질 점수는 이 판정에 포함되지 않는다",
+      "at": "2026-08-08T08:40:36Z",
+      "detail": {}
+    }
+  ],
+  "rendered": "## Claim\n002-isolation-tiers 의 Acceptance Criteria 와 배치 검증 결과에 대한 판정\n판정: PASS — 저지 패널 없이 AC 5건과 배치로만 판정했다 (must-pass 전부 통과)\n\n## Evidence\n- `bash tests/run-all.sh` → exit 0  (로그: `/home/kwh1019/proj/claude-sdd-workflow/.sdd/run/r20260808-173923-1f21cf/verify/batch-00.log`)\n```\n러너: pytest  (Python 3.10.12)\n── 템플릿 트리 불변식\n.................                                    [100%]\n17 passed, 20 subtests passed in 0.24s\n── 훅·러너\n........................................................................ [ 11%]\n........ [ 12%]\n................................................................... [ 23%]\n................................................................................................................................ [ 43%]\n...................................................................... [ 54%]\n........................................................................ [ 65%]\n.............................................................. [ 75%]\n........................................................................ [ 86%]\n........................................................................ [ 98%]\n............                                                             [100%]\n635 passed, 169 subtests passed in 36.89s\n\n전체 통과\n```\n- `PYTHONPATH=template/.claude/hooks/sdd python3 -m pytest -q template/.claude/hooks/sdd/tests/test_plan.py -k isolation_tier` → exit 0  (로그: `/home/kwh1019/proj/claude-sdd-workflow/.sdd/run/r20260808-173923-1f21cf/verify/ac-AC-01.log`)\n```\n.................                                                        [100%]\n17 passed, 104 deselected in 0.03s\n```\n- `PYTHONPATH=template/.claude/hooks/sdd python3 -m pytest -q template/.claude/hooks/sdd/tests/test_plan.py -k shared_build_path` → exit 0  (로그: `/home/kwh1019/proj/claude-sdd-workflow/.sdd/run/r20260808-173923-1f21cf/verify/ac-AC-02.log`)\n```\n.....                                                                    [100%]\n5 passed, 116 deselected in 0.02s\n```\n- `PYTHONPATH=template/.claude/hooks/sdd python3 -m pytest -q template/.claude/hooks/sdd/tests/test_plan.py -k declared_beats_computed` → exit 0  (로그: `/home/kwh1019/proj/claude-sdd-workflow/.sdd/run/r20260808-173923-1f21cf/verify/ac-AC-03.log`)\n```\n....                                                                     [100%]\n4 passed, 117 deselected in 0.02s\n```\n- `PYTHONPATH=template/.claude/hooks/sdd python3 -m pytest -q template/.claude/hooks/sdd/tests/test_plan.py -k no_pending_isolation_source` → exit 0  (로그: `/home/kwh1019/proj/claude-sdd-workflow/.sdd/run/r20260808-173923-1f21cf/verify/ac-AC-04.log`)\n```\n...........                                                            [100%]\n11 passed, 110 deselected, 2 subtests passed in 0.03s\n```\n- `bash tests/run-all.sh` → exit 0  (로그: `/home/kwh1019/proj/claude-sdd-workflow/.sdd/run/r20260808-173923-1f21cf/verify/ac-AC-05.log`)\n```\n러너: pytest  (Python 3.10.12)\n── 템플릿 트리 불변식\n.................                                    [100%]\n17 passed, 20 subtests passed in 0.22s\n── 훅·러너\n........................................................................ [ 11%]\n........ [ 12%]\n................................................................... [ 23%]\n................................................................................................................................ [ 43%]\n...................................................................... [ 54%]\n........................................................................ [ 65%]\n.............................................................. [ 75%]\n........................................................................ [ 86%]\n........................................................................ [ 98%]\n............                                                             [100%]\n635 passed, 169 subtests passed in 34.04s\n\n전체 통과\n```\n\n## Baseline-attribution\n- Resolved (0): (없음)\n- Persisting (0): (없음)\n- Regression (0): (없음)\n\n## Gaps\n- (없음) — 빈 Gaps 는 그 자체로 강한 주장이다.\n\n## Residual-risk\n- (없음)\n"
+}

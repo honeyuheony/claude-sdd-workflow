@@ -77,3 +77,4 @@ plan-record 이벤트가 중복 흡수된 것으로 보이나 확인하지 않�
 - `T003` **failed** · attempt 0 · 선언되지 않은 경로가 관측되었다 (머지하지 않는다): specs/002-isolation-tiers/session-log.md  (2026-08-08T07:21:02Z)
 - `T004` **failed** · attempt 0 · 선언되지 않은 경로가 관측되었다 (머지하지 않는다): specs/002-isolation-tiers/session-log.md, template/.claude/hooks/sdd/lib/runner.py, template/.claude/hooks/sdd/tests/test_runner.p  (2026-08-08T07:25:13Z)
 - `T003` **done** · attempt 0 · 09b2e2d342bd  (2026-08-08T08:17:53Z)
+- `T004` **done** · attempt 0 · 7dea43382048  (2026-08-08T08:22:52Z)

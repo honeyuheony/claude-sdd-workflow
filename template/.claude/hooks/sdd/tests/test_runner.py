@@ -755,3 +755,95 @@ class TestLenientResultParsing(unittest.TestCase):
                 result, _env, error = spawn.parse_output(self._envelope(body))
                 self.assertIsNone(result)
                 self.assertIn("스키마 위반", error)
+
+
+class TestIsolationEvidenceReachesTheCompiler(SddTestCase):
+    """T003 — 러너가 픽스처 증거를 모아 `plan.compile` 에 넘긴다 (AC-04).
+
+    `plan.isolation_for` 의 규칙 3·4 는 파일시스템 증거를 요구하지만 `plan.compile` 은
+    순수 함수다. 증거를 모을 수 있는 유일한 지점이 러너이고, 러너가 넘기지 않으면
+    규칙 3·4 는 **어떤 입력으로도 발동하지 않는다** — Part 4 의 무효화 신호 그대로다.
+    여기서 잠그는 것은 세 가지다: 증거의 **형태**(`isolation_for` 가 읽는 키),
+    증거 **부재와 실패의 구분**, 그리고 컴파일 결과에 그 증거가 **실제로 반영**되는가.
+    """
+
+    #: 픽스처를 실제로 참조하는 파일. 스캐너는 `tests/`·`test/`·`src/` 만 걷는다.
+    FIXTURE_SRC = "def handler(db_session):\n    return db_session.execute('select 1')\n"
+
+    def _write(self, root: str, rel: str, body: str) -> str:
+        path = os.path.join(root, *rel.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(body)
+        return path
+
+    def _plan_project(self, feature: str = "001-x", **kwargs) -> str:
+        """docker 픽스처를 참조하는 `src/x.py` + 그것을 쓰는 태스크 1개짜리 계획."""
+        root = self.project(**kwargs)
+        self._write(root, "src/x.py", self.FIXTURE_SRC)
+        # `_MINIMAL_PLAN` 의 T001 은 `isolation: L1` 을 선언한다 — 선언은 계산을 이기므로
+        # (AC-03) 계산 경로를 보려면 그 줄을 걷어내야 한다.
+        self._write(root, "specs/%s/plan.md" % feature,
+                    _MINIMAL_PLAN.replace("  - isolation: L1\n", ""))
+        return root
+
+    def _compile(self, root: str, feature: str = "001-x"):
+        ctx = runner.Ctx(root, {"feature": feature, "no-write": True}, [], [])
+        return runner.cmd_plan_compile(ctx), ctx
+
+    def _task(self, out, tid: str = "T001"):
+        for task in out["tasks"]:
+            if task["tid"] == tid:
+                return task
+        raise AssertionError("%s 가 컴파일 결과에 없다: %s" % (tid, out["tasks"]))
+
+    def test_evidence_has_the_shape_isolation_for_reads(self) -> None:
+        root = self.project()
+        self._write(root, "src/x.py", self.FIXTURE_SRC)
+        evidence = runner._isolation_evidence(runner.Ctx(root, {}, [], []))
+        self.assertIs(True, evidence["scanned"])
+        self.assertEqual(["src/x.py"], evidence["docker_fixtures"].get("db_session"))
+        self.assertIs(False, evidence["truncated"])
+        self.assertIsNone(evidence["error"])
+
+    def test_fixture_scan_off_is_absence_not_failure(self) -> None:
+        """`fixture_scan: false` 는 끄는 것이지 실패가 아니다 — L2 강등 근거가 되면 안 된다."""
+        root = self.project(config={"schema": 2, "isolation": {"fixture_scan": False}})
+        self._write(root, "src/x.py", self.FIXTURE_SRC)
+        evidence = runner._isolation_evidence(runner.Ctx(root, {}, [], []))
+        self.assertIs(False, evidence["scanned"])
+        self.assertIsNone(evidence["error"])
+        self.assertEqual({}, evidence["docker_fixtures"])
+
+    def test_scan_failure_is_recorded_not_swallowed(self) -> None:
+        """스캔이 터지면 침묵하지 않는다: `error` 를 채워 보수적 강등(L2)을 유발하고 강등을 남긴다."""
+        root = self.project()
+        ctx = runner.Ctx(root, {}, [], [])
+        original = runner._docker_fixture_scan
+        runner._docker_fixture_scan = lambda *a, **k: (_ for _ in ()).throw(OSError("디스크"))
+        try:
+            evidence = runner._isolation_evidence(ctx)
+        finally:
+            runner._docker_fixture_scan = original
+        self.assertIs(True, evidence["scanned"])
+        self.assertIn("디스크", evidence["error"])
+        self.assertIn("fixture-scan-failed", [d["kind"] for d in ctx.degradations])
+
+    def test_compile_uses_the_evidence_so_rule_3_can_fire(self) -> None:
+        """양성 케이스. 이것이 없으면 규칙 3 은 영원히 거짓이고 아무도 그것을 모른다."""
+        out, _ctx = self._compile(self._plan_project())
+        self.assertTrue(out["ok"], out.get("errors"))
+        task = self._task(out)
+        self.assertEqual("L2", task["isolation"])
+        self.assertEqual("computed:docker-fixture:db_session", task["isolation_source"])
+
+    def test_no_task_leaves_the_runner_with_pending_isolation_source(self) -> None:
+        """AC-04: `computed:pending` 은 산출물에 0건이다."""
+        out, _ctx = self._compile(self._plan_project())
+        sources = [t["isolation_source"] for t in out["tasks"]]
+        self.assertNotIn("computed:pending", sources)
+        for source in sources:
+            with self.subTest(source=source):
+                self.assertTrue(source == "declared" or source.startswith(("computed:",
+                                                                           "escalated:")),
+                                "알 수 없는 isolation_source: %s" % source)

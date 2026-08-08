@@ -821,5 +821,213 @@ class TestMarkerContract(unittest.TestCase):
         self.assertEqual(module.classify("아무 마커도 없다")[0], None)
 
 
+class TestIsolationTier(unittest.TestCase):
+    """AC-01~03: `plan.isolation_for()` 의 0~5단계 판정 순서 · L3 · 선언 우선.
+
+    이 클래스는 **순수 함수만** 검사한다. 파일시스템에 손대지 않는다 — 증거는 러너가 모아
+    인자로 넘긴다는 것이 Part 2 의 지배적 제약이고, 그 제약이 이 테스트를 가능하게 한다.
+    """
+
+    #: 러너가 넘기는 증거의 형태. `_docker_fixture_scan` 결과를 `compile()` 인자로 옮긴 꼴이다.
+    def evidence(self, fixtures=None, *, truncated: bool = False,
+                 error=None, scanned: bool = True) -> dict:
+        return {"scanned": scanned, "docker_fixtures": dict(fixtures or {}),
+                "truncated": truncated, "error": error}
+
+    def cfg(self, **isolation) -> dict:
+        base = {"shared_build_paths": ["uv.lock", "pyproject.toml", "alembic/**",
+                                       ".github/**", "Dockerfile*", "docker-compose*.yml"],
+                "docker_fixture_names": ["db_session", "engine"],
+                "docker_test_default": "L2", "fixture_scan": True}
+        base.update(isolation)
+        return {"isolation": base}
+
+    def task(self, **kwargs) -> dict:
+        base = {"tid": "T001", "title": "t", "writes": [], "needs": [], "verify": None,
+                "ac": [], "tdd": True, "isolation": None, "model": None, "effort": None}
+        base.update(kwargs)
+        return base
+
+    def call(self, task, config=None, evidence=None):
+        func = getattr(plan, "isolation_for", None)
+        self.assertIsNotNone(func, "plan.isolation_for 가 없다 — 티어 계산 함수가 미구현이다")
+        return func(task, config=config, evidence=evidence)
+
+    # ── AC-01: 문서된 0~5단계를 그 순서대로 ────────────────────────────────
+    def test_isolation_tier_returns_level_and_reasoned_source_pair(self) -> None:
+        level, source = self.call(self.task(writes=["src/a.py"]), self.cfg(),
+                                  self.evidence())
+        self.assertIn(level, plan.ISOLATION_LEVELS)
+        self.assertTrue(source.startswith("computed:"), source)
+        self.assertNotEqual(source, "computed:pending")
+        # 근거는 "어느 규칙이 발동했는지" 를 말해야 한다 — `computed:` 뭉뚱그림 금지.
+        self.assertGreater(len(source), len("computed:"))
+
+    def test_isolation_tier_rule1_no_writes_is_l1_not_l0(self) -> None:
+        # Part 2 결정: L0 는 `_dispatch` 배선이 없어 내보내면 기록만 L0 인 거짓 티어가 된다.
+        level, source = self.call(self.task(writes=[]), self.cfg(), self.evidence())
+        self.assertEqual(level, "L1")
+        self.assertEqual(source, "computed:no-writes")
+
+    def test_isolation_tier_rule3_docker_fixture_positive_case_yields_l2(self) -> None:
+        # Part 4 위험: 글롭 의미론과 스캔 경로 표기가 어긋나면 규칙 3 이 **항상 거짓**이 된다.
+        # 이 양성 케이스가 그 무효화를 잡는 유일한 가드다.
+        task = self.task(writes=["template/.claude/hooks/sdd/tests/**"])
+        ev = self.evidence({"db_session": ["template/.claude/hooks/sdd/tests/conftest.py"]})
+        level, source = self.call(task, self.cfg(), ev)
+        self.assertEqual(level, "L2")
+        self.assertEqual(source, "computed:docker-fixture:db_session")
+
+    def test_isolation_tier_rule3_maps_via_verify_paths_too(self) -> None:
+        task = self.task(writes=["src/api/**"], verify="uv run pytest tests/api/test_db.py -q")
+        ev = self.evidence({"engine": ["tests/api/test_db.py"]})
+        self.assertEqual(self.call(task, self.cfg(), ev), ("L2", "computed:docker-fixture:engine"))
+
+    def test_isolation_tier_rule3_negative_case_stays_l1(self) -> None:
+        # 남의 파일에 픽스처가 있어도 이 태스크는 L2 가 아니다 (오탐이 병렬성을 죽인다).
+        task = self.task(writes=["src/billing/**"], verify="uv run pytest tests/billing -q")
+        ev = self.evidence({"db_session": ["tests/api/test_db.py"]})
+        self.assertEqual(self.call(task, self.cfg(), ev), ("L1", "computed:default"))
+
+    def test_isolation_tier_rule2_precedes_rule3(self) -> None:
+        # 공유 빌드 경로(L3)가 docker 픽스처(L2)보다 먼저 발동해야 한다.
+        task = self.task(writes=["pyproject.toml", "tests/**"])
+        ev = self.evidence({"db_session": ["tests/conftest.py"]})
+        level, source = self.call(task, self.cfg(), ev)
+        self.assertEqual(level, "L3")
+        self.assertTrue(source.startswith("computed:shared-build-path:"), source)
+
+    def test_isolation_tier_rule3_precedes_rule4(self) -> None:
+        # docker_test_default 를 L3 로 두면 규칙 4 가 이겼는지 규칙 3 이 이겼는지 구분된다.
+        task = self.task(writes=["tests/**"])
+        ev = self.evidence({"db_session": ["tests/conftest.py"]})
+        self.assertEqual(self.call(task, self.cfg(docker_test_default="L3"), ev),
+                         ("L2", "computed:docker-fixture:db_session"))
+
+    def test_isolation_tier_rule4_root_conftest_uses_docker_test_default(self) -> None:
+        task = self.task(writes=["src/billing/**"])
+        ev = self.evidence({"db_session": ["tests/conftest.py"]})
+        self.assertEqual(self.call(task, self.cfg(docker_test_default="L2"), ev),
+                         ("L2", "computed:docker-default"))
+        self.assertEqual(self.call(task, self.cfg(docker_test_default="L1"), ev),
+                         ("L1", "computed:docker-default"))
+
+    def test_isolation_tier_rule4_ignores_deep_conftest(self) -> None:
+        # 루트 conftest 만 그물이다. 깊은 곳의 conftest 는 전역 강등 근거가 아니다.
+        task = self.task(writes=["src/billing/**"])
+        ev = self.evidence({"db_session": ["tests/api/deep/conftest.py"]})
+        self.assertEqual(self.call(task, self.cfg(), ev), ("L1", "computed:default"))
+
+    def test_isolation_tier_rule5_default_is_l1(self) -> None:
+        self.assertEqual(self.call(self.task(writes=["src/a.py"]), self.cfg(), self.evidence()),
+                         ("L1", "computed:default"))
+
+    def test_isolation_tier_missing_evidence_skips_rules_3_and_4(self) -> None:
+        # 증거 **부재**(단위 테스트 · --no-write 미리보기)는 실패가 아니다. 전 태스크를
+        # L2 로 만들면 미리보기 한 번에 병렬성이 사라진다.
+        task = self.task(writes=["tests/**"])
+        for ev in (None, {}, self.evidence({"db_session": ["tests/conftest.py"]}, scanned=False)):
+            level, source = self.call(task, self.cfg(), ev)
+            self.assertEqual(level, "L1", ev)
+            self.assertEqual(source, "computed:no-evidence", ev)
+
+    def test_isolation_tier_scan_failure_demotes_to_l2(self) -> None:
+        task = self.task(writes=["src/a.py"])
+        for ev in (self.evidence(truncated=True), self.evidence(error="OSError: boom")):
+            self.assertEqual(self.call(task, self.cfg(), ev), ("L2", "computed:scan-failed"), ev)
+
+    def test_isolation_tier_scan_failure_does_not_downgrade_l3(self) -> None:
+        task = self.task(writes=["uv.lock"])
+        level, _ = self.call(task, self.cfg(), self.evidence(truncated=True))
+        self.assertEqual(level, "L3")
+
+    def test_isolation_tier_fixture_scan_disabled_turns_off_rules_3_and_4(self) -> None:
+        task = self.task(writes=["tests/**"])
+        ev = self.evidence({"db_session": ["tests/conftest.py"]})
+        self.assertEqual(self.call(task, self.cfg(fixture_scan=False), ev),
+                         ("L1", "computed:fixture-scan-off"))
+
+    def test_isolation_tier_falls_back_to_default_config_isolation(self) -> None:
+        # config 미전달이어도 `project.DEFAULT_CONFIG.isolation` 을 써야 한다. 빈 dict 로
+        # 접으면 shared_build_paths 가 사라져 규칙 2 가 조용히 무효화된다.
+        self.assertIn("pyproject.toml",
+                      (project.DEFAULT_CONFIG["isolation"]["shared_build_paths"]))
+        level, source = self.call(self.task(writes=["pyproject.toml"]), None, None)
+        self.assertEqual(level, "L3")
+        self.assertIn("pyproject.toml", source)
+
+    def test_isolation_tier_is_pure_and_does_not_mutate_task(self) -> None:
+        task = self.task(writes=["src/a.py"])
+        before = json.dumps(task, sort_keys=True)
+        self.call(task, self.cfg(), self.evidence())
+        self.assertEqual(json.dumps(task, sort_keys=True), before)
+
+    def test_isolation_tier_survives_bad_glob_without_raising(self) -> None:
+        # 문법 오류 글롭은 rule 8 이 컴파일 에러로 잡는다. 판정 함수가 먼저 죽으면
+        # 사람은 진짜 원인(문법 오류) 대신 트레이스백을 본다.
+        task = self.task(writes=["src/[ab].py"])
+        level, _ = self.call(task, self.cfg(), self.evidence())
+        self.assertIn(level, plan.ISOLATION_LEVELS)
+
+    # ── AC-02: 공유 빌드 경로 → L3, 근거에 걸린 경로 ───────────────────────
+    def test_shared_build_path_yields_l3_and_names_matched_glob(self) -> None:
+        cases = {"uv.lock": "uv.lock", "pyproject.toml": "pyproject.toml",
+                 "alembic/versions/003_x.py": "alembic/**",
+                 ".github/workflows/ci.yml": ".github/**",
+                 "Dockerfile.test": "Dockerfile*",
+                 "docker-compose.override.yml": "docker-compose*.yml"}
+        for write, expected_glob in cases.items():
+            level, source = self.call(self.task(writes=[write]), self.cfg(), self.evidence())
+            self.assertEqual(level, "L3", write)
+            self.assertEqual(source, "computed:shared-build-path:%s" % expected_glob, write)
+
+    def test_shared_build_path_matches_when_task_glob_is_wider(self) -> None:
+        # 태스크가 `alembic/**` 처럼 글롭으로 선언해도 교집합은 잡혀야 한다.
+        level, source = self.call(self.task(writes=["alembic/**"]), self.cfg(), self.evidence())
+        self.assertEqual((level, source), ("L3", "computed:shared-build-path:alembic/**"))
+
+    def test_shared_build_path_negative_case_is_not_l3(self) -> None:
+        for write in ("src/billing/**", "docs/architecture.md", "tests/test_x.py"):
+            level, source = self.call(self.task(writes=[write]), self.cfg(), self.evidence())
+            self.assertNotEqual(level, "L3", write)
+            self.assertNotIn("shared-build-path", source, write)
+
+    def test_shared_build_path_respects_configured_list_not_hardcoded(self) -> None:
+        cfg = self.cfg(shared_build_paths=["package-lock.json"])
+        self.assertEqual(self.call(self.task(writes=["package-lock.json"]), cfg, self.evidence()),
+                         ("L3", "computed:shared-build-path:package-lock.json"))
+        # 목록에 없으면 L3 가 아니다 — 규칙이 config 를 실제로 읽는다는 증거다.
+        level, _ = self.call(self.task(writes=["pyproject.toml"]), cfg, self.evidence())
+        self.assertNotEqual(level, "L3")
+
+    def test_shared_build_path_empty_config_disables_rule2(self) -> None:
+        cfg = self.cfg(shared_build_paths=[])
+        level, source = self.call(self.task(writes=["uv.lock"]), cfg, self.evidence())
+        self.assertEqual((level, source), ("L1", "computed:default"))
+
+    # ── AC-03: 선언이 계산을 이긴다 ────────────────────────────────────────
+    def test_declared_beats_computed_for_every_level(self) -> None:
+        for declared in plan.ISOLATION_LEVELS:
+            task = self.task(writes=["pyproject.toml"], isolation=declared)
+            self.assertEqual(self.call(task, self.cfg(), self.evidence()),
+                             (declared, "declared"), declared)
+
+    def test_declared_beats_computed_over_docker_fixture_and_scan_failure(self) -> None:
+        ev = self.evidence({"db_session": ["tests/conftest.py"]}, truncated=True)
+        task = self.task(writes=["tests/**"], isolation="L0")
+        self.assertEqual(self.call(task, self.cfg(), ev), ("L0", "declared"))
+
+    def test_declared_beats_computed_even_without_writes(self) -> None:
+        task = self.task(writes=[], isolation="L3")
+        self.assertEqual(self.call(task, self.cfg(), self.evidence()), ("L3", "declared"))
+
+    def test_declared_beats_computed_only_when_actually_declared(self) -> None:
+        for empty in (None, "", "   "):
+            task = self.task(writes=["pyproject.toml"], isolation=empty)
+            level, source = self.call(task, self.cfg(), self.evidence())
+            self.assertNotEqual(source, "declared", repr(empty))
+            self.assertEqual(level, "L3", repr(empty))
+
+
 if __name__ == "__main__":
     unittest.main()

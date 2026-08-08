@@ -451,6 +451,154 @@ def derive_verify(writes: Sequence[str], config: Optional[dict]) -> Optional[str
     return None
 
 
+# ── 격리 티어 판정 (AC-01~03) ───────────────────────────────────────────────
+#: 이 판정이 **순수 함수**인 것이 설계의 전부다. 문서된 규칙 3·4 는 픽스처라는 파일시스템
+#: 증거를 요구하지만, `compile()` 은 마크다운과 config 만 받는 순수 함수여야 한다
+#: (그렇지 않으면 `test_plan.py` 전체가 tmpdir 픽스처를 요구한다). 그래서 **증거 수집과
+#: 판정을 분리**한다 — 증거는 러너(`cmd_plan_compile`)가 모아 `evidence` 로 넘기고,
+#: 여기서는 그것을 읽기만 한다. FS 접근을 이 함수에 들이지 마라.
+#:
+#: `evidence` 의 형태 (`runner._docker_fixture_scan` 결과를 옮긴 꼴):
+#:   {"scanned": bool, "docker_fixtures": {이름: [rel 경로]}, "truncated": bool, "error": str|None}
+#:
+#: 증거 **부재**와 증거 **실패**는 다르다. 부재(단위 테스트·`--no-write` 미리보기)는 규칙
+#: 3·4 를 건너뛰고 L1 이며, 실패(스캔 예외·truncated)는 문서대로 L2 로 보수적 강등이다.
+#: 둘을 같게 처리하면 미리보기 한 번에 전 태스크가 L2 가 되어 병렬성이 통째로 사라진다.
+
+#: 호출부(`compile`)가 경고를 낼 근거. 문자열을 두 곳에 적으면 갈라지므로 여기가 단일 출처다.
+ISOLATION_WARN_SOURCES = ("computed:no-writes", "computed:no-evidence",
+                          "computed:fixture-scan-off")
+#: 호출부가 `degradations` 에 기록할 근거 — 판정이 증거 없이 보수적으로 정해졌다는 뜻이다.
+ISOLATION_DEGRADE_SOURCES = ("computed:scan-failed",)
+
+#: 규칙 4 의 "루트 conftest". 스캐너는 레포 전역을 주므로 깊이로 루트를 가른다:
+#: `conftest.py` 와 `tests/conftest.py` 는 스위트 전체의 그물이지만
+#: `tests/api/deep/conftest.py` 는 그 하위만의 이야기라 전역 강등 근거가 아니다.
+_ROOT_CONFTEST_MAX_DEPTH = 2
+
+
+def _isolation_cfg(config: Optional[dict]) -> Dict[str, Any]:
+    """`config.isolation` 을 기본값과 병합한다.
+
+    빈 dict 로 접으면 `shared_build_paths` 가 사라져 규칙 2 가 **조용히 무효화**된다.
+    `None` 값만 기본값으로 되돌리고, 빈 리스트나 `False` 는 의도된 설정으로 존중한다.
+    """
+    merged = dict(project.DEFAULT_CONFIG["isolation"])
+    given = (config or {}).get("isolation")
+    if isinstance(given, dict):
+        merged.update({k: v for k, v in given.items() if v is not None})
+    return merged
+
+
+def _shared_build_hit(writes: Sequence[str], shared: Sequence[str]) -> Optional[str]:
+    """`writes` 와 교집합을 갖는 **config 쪽 글롭**을 돌려준다 (없으면 None).
+
+    config 선언 순서로 훑으므로 결과가 결정적이다. 근거 문자열에는 config 쪽 경로를
+    남긴다 — 사람이 "왜 L3 냐" 를 물을 때 봐야 하는 것은 `shared_build_paths` 다.
+    """
+    for pattern in shared or ():
+        for write in writes or ():
+            try:
+                if leases.overlaps(pattern, write):
+                    return str(pattern)
+            except leases.GlobSyntaxError:
+                # 문법 오류는 rule 8 이 컴파일 **에러**로 잡는다. 여기서 예외를 올리면
+                # 사람은 진짜 원인 대신 트레이스백을 본다.
+                continue
+    return None
+
+
+def _owned_globs(task: Dict[str, Any]) -> List[str]:
+    """태스크가 소유한 파일을 가리키는 패턴들 — `writes` 글롭 + `verify` 안의 경로 토큰.
+
+    스캐너는 레포 전역 결과를 준다. 그것을 태스크에 귀속시키려면 그 태스크가 소유한
+    파일과 교차해야 한다. `verify` 를 함께 보는 이유는 픽스처를 쓰는 테스트 파일이
+    `writes` 밖에 있는 태스크(구현만 하고 기존 테스트를 돌리는 경우)를 놓치지 않기 위해서다.
+    """
+    out = list(task.get("writes") or [])
+    out += [t for t in re.findall(PATHISH_RE, task.get("verify") or "") if "/" in t]
+    return list(dict.fromkeys(out))
+
+
+def _fixture_hit(paths: Sequence[str], owned: Sequence[str]) -> bool:
+    for path in paths or ():
+        for pattern in owned or ():
+            try:
+                if leases.match_one(path, pattern):
+                    return True
+            except leases.GlobSyntaxError:
+                continue
+    return False
+
+
+def isolation_for(task: Dict[str, Any], config: Optional[dict] = None,
+                  evidence: Optional[dict] = None) -> Tuple[str, str]:
+    """태스크의 격리 티어와 그 근거를 판정한다 → `(level, source)`.
+
+    `python-conventions` 의 0~5단계를 **그 순서대로** 적용한다:
+
+    | # | 조건 | 결과 |
+    |---|---|---|
+    | 0 | `isolation:` 선언됨 | (그 값, `declared`) |
+    | 1 | `writes` 없음 | (`L1`, `computed:no-writes`) |
+    | 2 | `writes` ∩ `shared_build_paths` | (`L3`, `computed:shared-build-path:<글롭>`) |
+    | 3 | 태스크 소유 파일 ∩ docker 픽스처 | (`L2`, `computed:docker-fixture:<이름>`) |
+    | 4 | 루트 conftest 히트 | (`docker_test_default`, `computed:docker-default`) |
+    | 5 | 그 외 | (`L1`, `computed:default`) |
+
+    `source` 가 **어느 규칙이 발동했는지** 말하는 것이 계약이다. `computed:` 하나로
+    뭉개면 지금 고치고 있는 불투명(`computed:pending`)이 그대로 재발한다.
+
+    규칙 1 이 `L0` 가 아니라 `L1` 인 것은 의도다. `schedule._dispatch` 는 `L3` 만 특별
+    취급하고 L0/L1/L2 는 전부 같은 경로(풀 슬롯 + 리스)를 탄다 — 지금 L0 를 내보내면
+    **기록만 L0 이고 동작은 L1** 인 거짓 티어가 된다. L0 배선은 별개 feature 다.
+
+    이 함수는 `task` 를 변경하지 않는다. 호출부가 `isolation`/`isolation_source` 에 쓴다.
+    """
+    declared = str(task.get("isolation") or "").strip().upper()
+    if declared:                                                   # 0
+        return declared, "declared"
+
+    writes = [w for w in (task.get("writes") or []) if str(w).strip()]
+    if not writes:                                                 # 1
+        return "L1", "computed:no-writes"
+
+    cfg = _isolation_cfg(config)
+    shared = _shared_build_hit(writes, cfg.get("shared_build_paths") or [])
+    if shared:                                                     # 2
+        return "L3", "computed:shared-build-path:%s" % shared
+
+    # 규칙 3·4 는 증거를 요구한다. 없거나 꺼져 있으면 **건너뛴다** — 없는 증거를 실패로
+    # 읽으면 미리보기 한 번에 전 태스크가 L2 가 된다. L3 판정은 위에서 이미 끝났으므로
+    # 아래 어떤 분기도 L3 를 끌어내리지 않는다.
+    if not cfg.get("fixture_scan", True):
+        return "L1", "computed:fixture-scan-off"
+    ev = evidence or {}
+    if not ev.get("scanned"):
+        return "L1", "computed:no-evidence"
+    if ev.get("truncated") or ev.get("error"):
+        return "L2", "computed:scan-failed"
+
+    fixtures = ev.get("docker_fixtures") or {}
+    owned = _owned_globs(task)
+    for name in sorted(fixtures):                                  # 3
+        if _fixture_hit(fixtures.get(name) or [], owned):
+            return "L2", "computed:docker-fixture:%s" % name
+
+    for paths in fixtures.values():                                # 4
+        for path in paths or ():
+            norm = leases.normalize_rel(str(path))
+            segments = norm.split("/")
+            if segments[-1] == "conftest.py" and len(segments) <= _ROOT_CONFTEST_MAX_DEPTH:
+                level = str(cfg.get("docker_test_default") or "").strip().upper()
+                if level not in ISOLATION_LEVELS:
+                    # 잘못된 config 값으로 그물을 잃는 것보다 보수적으로 격리하는 편이 낫다.
+                    level = str(project.DEFAULT_CONFIG["isolation"]["docker_test_default"])
+                return level, "computed:docker-default"
+
+    return "L1", "computed:default"                                # 5
+
+
 # ── D-49 컴파일 ─────────────────────────────────────────────────────────────
 def _cycle_path(tasks: Sequence[Dict[str, Any]]) -> Optional[List[str]]:
     """사이클이 있으면 경로 전체를 돌려준다 (rule 3 은 경로를 인쇄해야 한다). 재귀 없이 순회한다."""

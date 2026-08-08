@@ -373,6 +373,30 @@ class TestFindRoot(SddTestCase):
         self.assertEqual(1, len(found))
         self.assertIn("탐지됨", found[0]["message"])
 
+    def test_review_backend_agrees_with_doctor(self) -> None:
+        """실측 회귀: `doctor` 는 "있다", 게이트는 "native" 라고 답했다.
+
+        게이트가 `caps.json` 을 읽어 판정했는데 그 파일의 **산출자가 존재하지 않아서**
+        언제나 native 로 떨어졌다. 사용자는 doctor 가 준비됐다고 하는데 리뷰 화면이
+        안 뜨는 상태를 만난다. 두 답을 같은 함수에서 뽑는다.
+        """
+        root = self.project()
+        for value, expected in (("1", "plannotator"), ("0", "native")):
+            with isolated_env(SDD_PLANNOTATOR=value):
+                self.assertEqual(expected, project.review_backend(root), value)
+
+    def test_review_backend_honors_explicit_config(self) -> None:
+        """명시 선언은 설치 여부를 이긴다 — 사용자가 끄겠다면 끄는 것이다."""
+        import json as _json
+
+        root = self.project()
+        cfg = os.path.join(root, ".sdd", "config.json")
+        with open(cfg, "w", encoding="utf-8") as fh:
+            _json.dump({"review": {"backend": "native"}}, fh)
+        project.load_config.cache_clear() if hasattr(project.load_config, "cache_clear") else None
+        with isolated_env(SDD_PLANNOTATOR="1"):
+            self.assertEqual("native", project.review_backend(root))
+
     def test_autonomy_defaults_to_assist(self) -> None:
         self.assertEqual(project.autonomy(), "assist")
         with isolated_env(SDD_AUTONOMY="auto"):

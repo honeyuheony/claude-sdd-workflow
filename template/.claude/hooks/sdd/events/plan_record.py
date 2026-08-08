@@ -146,8 +146,9 @@ def _gate_outcome(project, io, root: str, body_sha: str):
 def _backend(project, io, root: str, session_id: str, body_sha: str = "") -> "tuple":
     """반환 `(backend, bypass_reason)`.
 
-    우선순위: ① 게이트가 남긴 **실측 판정** → ② config 의 명시 선언 → ③ caps.json → ④ native.
+    우선순위: ① 게이트가 남긴 **실측 판정** → ② `project.review_backend()`.
     ①이 ②를 이기는 이유는 ①만이 "이번에 실제로 리뷰가 있었는가" 를 알기 때문이다.
+    ②는 "쓸 수 있는가" 만 안다 — 그것은 "썼다" 가 아니다.
     """
     if body_sha:
         outcome = _gate_outcome(project, io, root, body_sha)
@@ -159,23 +160,8 @@ def _backend(project, io, root: str, session_id: str, body_sha: str = "") -> "tu
                 "plannotator 리뷰가 성립하지 않았다 (decision=%s)" % outcome.get("decision"))
             return "native", str(reason)
 
-    declared = str(((project.load_config(root).get("review") or {}).get("backend") or "auto")).lower()
-    if declared in ("plannotator", "native"):
-        if declared == "plannotator" and body_sha:
-            # 선언은 있는데 이번 제출에 대한 게이트 판정이 없다 = 플러그인의 PermissionRequest
-            # 경로로 갔거나(대화형 모드) 아무 리뷰도 없었다. 둘을 구분할 근거가 여기 없으므로
-            # **선언을 그대로 믿지 않고** 고지를 붙인다. 과소 주장이 과대 주장보다 안전하다.
-            return "plannotator", None
-        return declared, None
-    for path in (os.path.join(project.session_dir(root, session_id), "caps.json"),
-                 os.path.join(project.run_dir(root), "caps.json")):
-        try:
-            caps = io.read_json(path, default=None)
-        except Exception:
-            continue
-        if isinstance(caps, dict) and "plannotator" in caps:
-            return ("plannotator", None) if caps.get("plannotator") else ("native", None)
-    return "native", None
+    del session_id  # 백엔드는 세션에 따라 달라지지 않는다
+    return project.review_backend(root), None
 
 
 def main() -> int:

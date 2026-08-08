@@ -68,21 +68,13 @@ def _ticket(plan, root: str, session_id: str):
 
 
 def _backend(project, root: str, session_id: str) -> str:
-    cfg = project.load_config(root)
-    declared = str(((cfg.get("review") or {}).get("backend") or "auto")).lower()
-    if declared in ("plannotator", "native"):
-        return declared
-    from lib import io
+    """판정은 `project.review_backend()` 하나다. 여기서 다시 판정하지 않는다.
 
-    for path in (os.path.join(project.session_dir(root, session_id), "caps.json"),
-                 os.path.join(project.run_dir(root), "caps.json")):
-        try:
-            caps = io.read_json(path, default=None)
-        except Exception:
-            continue
-        if isinstance(caps, dict) and "plannotator" in caps:
-            return "plannotator" if caps.get("plannotator") else "native"
-    return "native"
+    예전에는 `caps.json` 을 읽었는데 그 파일의 **산출자가 존재하지 않아** 언제나 native 로
+    떨어졌다. 같은 질문에 `sdd doctor` 는 `plannotator()` 로 "있다" 고 답해 두 답이 갈렸다.
+    """
+    del session_id  # 백엔드는 세션에 따라 달라지지 않는다
+    return project.review_backend(root)
 
 
 # ── plannotator 리뷰 구동 (F-32 / F-33 / F-34) ──────────────────────────────
@@ -195,7 +187,15 @@ def _drive_review(io, project, plan, root: str, feature: str, part: int, body: s
         "",
         "승인하면 판정이 기록된다. 그 뒤 ExitPlanMode 를 **다시 호출**하면 통과한다.",
         "(이 세션의 권한 모드에서는 plannotator 플러그인 훅이 발화하지 않으므로",
-        " 게이트가 리뷰를 직접 몰고 있다. 자동으로 열리지 않으면 원격 환경이라 그렇다.)",
+        " 게이트가 리뷰를 직접 몰고 있다.)",
+        "",
+        "**이 주소를 열 수 없는 환경이면**(원격 세션·모바일·Remote Control) 다음으로 진행한다:",
+        "",
+        "    SDD_PLANNOTATOR=0 을 세션 환경에 두고 ExitPlanMode 를 다시 호출한다",
+        "",
+        "그러면 백엔드가 native 로 떨어지고 승인 레코드에 그 사실이 박힌다. 계획은 여전히",
+        "Artifact 로 읽을 수 있고(리뷰 커맨드 §2), 승인 자체는 사람이 하므로 보증은 그대로다 —",
+        "잃는 것은 주석 UI 뿐이다. **같은 deny 를 반복해서 받지 마라. 문은 여기 있다.**",
     ])
 
 

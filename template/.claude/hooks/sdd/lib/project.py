@@ -383,12 +383,36 @@ def autonomy() -> str:
     return value if value in AUTONOMY_LEVELS else "assist"
 
 
+def review_backend(root: str) -> str:
+    """리뷰 백엔드 판정 — **단일 판정처**. `"plannotator"` 또는 `"native"`.
+
+    `config.review.backend` 가 명시(`plannotator`/`native`)면 그것을 존중하고,
+    `auto` 면 실제 설치 여부(`plannotator()`)로 정한다.
+
+    **"설치됨" 은 "볼 수 있음" 이 아니다.** 원격 세션이나 모바일(Remote Control)에서는
+    plannotator 가 띄운 `localhost:<port>` 에 사용자의 브라우저가 닿지 못한다. 하네스는
+    그것을 알 방법이 없으므로 자동 판정하지 않고 **빠져나갈 문**을 둔다:
+    `SDD_PLANNOTATOR=0` 이면 `plannotator()` 가 False 를 돌려주고 여기서 native 가 된다.
+    게이트의 deny 메시지가 그 문을 안내한다 — 안내하지 않으면 사용자는 같은 deny 를
+    무한히 받는다.
+
+    실측 회귀: 예전에는 게이트 훅들이 `caps.json` 을 읽어 판정했는데 그 파일의 **산출자가
+    존재하지 않았다**(SessionStart 가 쓰기로 돼 있었으나 그 코드가 걷어내졌다). 그래서
+    `sdd doctor` 는 `plannotator()` 로 "있다" 고 답하고 게이트는 caps 부재로 "native" 라고
+    답했다 — 아래 독스트링이 금지한 바로 그 분기다. 판정을 여기 하나로 모은다.
+    """
+    declared = str(((load_config(root).get("review") or {}).get("backend") or "auto")).lower()
+    if declared in ("plannotator", "native"):
+        return declared
+    return "plannotator" if plannotator(root) else "native"
+
+
 def plannotator(root: str) -> bool:
     """plannotator 플러그인 탐지 — **단일 판정처**.
 
-    소비자는 두 곳이다: SessionStart 의 `caps.json` 산출(events/session.py)과
-    `sdd doctor` 의 plannotator 검사(lib/doctor.py). 두 곳이 각자 휴리스틱을 들고 있으면
-    caps.json 은 '있다', doctor 는 '없다' 같은 모순을 낼 수 있으므로 여기로 올렸다.
+    소비자는 `review_backend()` 와 `sdd doctor` 의 plannotator 검사(lib/doctor.py) 다.
+    두 곳이 각자 휴리스틱을 들고 있으면 한쪽은 '있다', 다른 쪽은 '없다' 같은 모순을
+    낼 수 있으므로 여기로 올렸다.
 
     순서: `$SDD_PLANNOTATOR` 오버라이드(참·거짓 **양쪽** 모두 존중) → `which plannotator`
     → `<root>/.claude/plugins` 및 `~/.claude/plugins` 의 디렉토리 이름 매치. 마지막 항은

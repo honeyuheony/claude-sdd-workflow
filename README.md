@@ -233,7 +233,7 @@ Claude Code 를 그 레포에서 열고:
 - 모델이 `red_evidence` 를 유효한 RED 로 채워 반환하는 것, write-guard 가 자식의 범위 밖 쓰기를 실제로 거부하는 것
   (`counters.denied_writes: 4`, `denied_bash: 3`).
 - plan-gate 왕복: 승인 → 본문 수정 → `stale-approved` 로 재거부.
-- 자동 테스트 **656 passed / 0 skipped**(+ subtest 190건). `sdd doctor` 실측: fail 0 / warn 2(`gh`·`uv` 부재 — 환경 사실) / info 0.
+- 자동 테스트 **533 passed**(+ subtest 153건). `sdd doctor` 실측: fail 0 / warn 2(`gh`·`uv` 부재 — 환경 사실) / info 0.
   pytest 경로와 unittest 폴백 경로 양쪽으로 돌렸고 결과가 같다.
 - 커버리지 게이트의 판정 경로: 합성 pytest-cov `TOTAL … 85%` 출력을 **실제 서브프로세스로** 돌려
   임계 미달 → must-pass FAIL, 파싱 불가·타임아웃 → INCONCLUSIVE 로 집계까지 이어지는 것을 확인했다.
@@ -303,7 +303,7 @@ docs 를 필독으로 승격하려면 그 파일 앞 20줄 안에 마커를 넣�
 
 즉 타깃 레포의 `12줄` 은 "읽을 것이 12줄"이 아니라 **"여기서 잴 수 있는 것이 그것뿐"**이다. 오해를 막으려고
 doctor 메시지에 `— 부분 측정: …` 이 붙는다. `커맨드 12` 항은 **파일 개수**이지 줄 수가 아니다 —
-커맨드 본문(합계 1,029줄)은 사람이 아니라 모델이 읽으므로 사람의 읽기 비용에 넣지 않는다.
+커맨드 본문(합계 1,036줄)은 사람이 아니라 모델이 읽으므로 사람의 읽기 비용에 넣지 않는다.
 사람이 실제로 읽는 것은 Quickstart 79줄 + 커맨드 표 1개다.
 
 **항상 로딩 예산(D-46)**: `CLAUDE.md` 2,234 B + 스킬 description 1,153 B + 커맨드 description 689 B +

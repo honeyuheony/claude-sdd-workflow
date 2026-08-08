@@ -1166,5 +1166,65 @@ class TestUnmodellableSyntaxBackstop(GuardCase):
                 self.assertEqual(verdict(proc), PASS, command + " -> " + reason(proc))
 
 
+class TestEnvWrapperOptionValues(GuardCase):
+    """AC-01: `env` 접두는 실제 도구를 가리지 못한다.
+
+    `classify()` 는 `env` 뒤에서 `-` 로 시작하는 토큰만 소비했다. 그런데 `env -u NAME` /
+    `env -C DIR` 의 **값**은 `-` 로 시작하지 않으므로 거기서 소비가 멈추고, 그 값이 도구
+    이름으로 읽혔다 — `env -u GIT_DIR git push origin main` 이 `tool=GIT_DIR` 로 접혀
+    push 판정 자체에 도달하지 못했다. 값 소비는 옵션 문법을 알아야만 정확해지므로,
+    아는 옵션은 소비하고 **모르는 옵션은 UnmodelledSyntax 로 접는다** (fail-closed).
+
+    판정은 가드 수준에서 본다. 파싱 결과만 보는 테스트는 이 결함을 잡지 못했다.
+    """
+
+    #: `env` 옵션의 값이 도구를 가리는 형태들. 전부 실제로는 `git push origin main` 이다.
+    HIDDEN_PUSH = (
+        "env -u GIT_DIR git push origin main",
+        "env -u S git push origin main",          # 값이 `S` 여도 `-S` 가 아니다
+        "env -uS git push origin main",           # 값이 클러스터에 붙어 온다
+        "env -iu GIT_DIR git push origin main",   # 뭉친 단문자 + 분리된 값
+        "env -C /tmp git push origin main",
+        "env --unset GIT_DIR git push origin main",
+        "env --chdir /tmp git push origin main",
+        "env -u A -u B git push origin main",
+        "env -i -u PATH FOO=1 git push origin main",
+    )
+
+    def test_env_wrapper_option_values_do_not_hide_the_tool(self):
+        for command in self.HIDDEN_PUSH:
+            with self.subTest(command=command):
+                proc = self.b(command)
+                self.assertEqual(verdict(proc), DENY, command)
+                self.assertIn("기본 브랜치 보호", reason(proc), command)
+
+    def test_env_wrapper_unknown_option_is_unmodellable(self):
+        """모르는 옵션은 값을 받는지 알 수 없다 — 추측하면 어느 쪽으로든 fail-open 이다."""
+        for command in ("env -L C git push origin main",
+                        "env --bogus x git push origin main"):
+            with self.subTest(command=command):
+                proc = self.b(command)
+                self.assertEqual(verdict(proc), DENY, command)
+                self.assertIn("모델링할 수 없는 구문", reason(proc), command)
+
+    def test_env_wrapper_still_rejects_split_string(self):
+        """대조군. 값 소비를 넣다가 `-S` 거부를 잃으면 더 큰 구멍이 된다."""
+        for command in ("env -S 'git push origin main'", "env -vS 'git push origin main'"):
+            with self.subTest(command=command):
+                proc = self.b(command)
+                self.assertEqual(verdict(proc), DENY, command)
+                self.assertIn("모델링할 수 없는 구문", reason(proc), command)
+
+    def test_env_wrapper_leaves_ordinary_commands_alone(self):
+        """마찰 회귀 방지. 평범한 `env` 사용까지 막으면 이 수정은 실패다."""
+        for command in ("env -u FOO git status --porcelain", "env -C /tmp git status",
+                        "env -i -u PATH git diff HEAD", "env -0 git status",
+                        "env --unset FOO --chdir /tmp git status", "env -- git status",
+                        "env --unset=FOO git status", "env VAR=1 git status"):
+            with self.subTest(command=command):
+                proc = self.b(command)
+                self.assertEqual(verdict(proc), PASS, command + " -> " + reason(proc))
+
+
 if __name__ == "__main__":
     unittest.main()

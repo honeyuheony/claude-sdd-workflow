@@ -389,6 +389,73 @@ def _consume_git_globals(rest: List[str]) -> List[str]:
     return out
 
 
+#: `env` 의 옵션 문법. 값을 받는 옵션의 **값**까지 소비하지 않으면 그 값이 도구로 읽힌다.
+#: 목록은 GNU coreutils `env(1)` 기준이고, `-S`/`--split-string` 은 아래에서 따로 거부한다.
+ENV_VALUE_SHORT = frozenset("uCa")
+ENV_BOOL_SHORT = frozenset("i0v")
+ENV_VALUE_LONG = frozenset(("--unset", "--chdir", "--argv0"))
+ENV_BOOL_LONG = frozenset(("--ignore-environment", "--null", "--debug", "--help", "--version",
+                           "--list-signal-handling", "--block-signal", "--default-signal",
+                           "--ignore-signal"))
+
+
+def _consume_env_options(argv: Sequence[str], idx: int, assigns: Dict[str, str]) -> int:
+    """`env` 다음의 할당·옵션·**옵션 값**을 소비하고 실제 도구의 인덱스를 돌려준다.
+
+    `-` 로 시작하는 토큰만 소비하면 `env -u GIT_DIR git push origin main` 에서 소비가
+    `GIT_DIR` 앞에 멈추고 그 값이 `tool` 이 된다 — push 판정에 도달조차 하지 못한다(AC-01).
+    값을 소비하려면 **어떤 옵션이 값을 받는지**를 알아야 하므로 옵션표를 갖는다.
+
+    모르는 옵션은 값을 받는지 알 수 없고, 추측은 **어느 쪽으로 틀려도 fail-open** 이다.
+    값을 받는다고 보면 진짜 도구(`env -X git push` 의 `git`)를 값으로 먹어 치우고, 안 받는다고
+    보면 값(`env -P /bin git push` 의 `/bin`)이 도구가 된다. 그래서 모르면 거부한다.
+    """
+    n = len(argv)
+    while idx < n:
+        tok = argv[idx]
+        if ASSIGN_RE.match(tok):
+            key, _sep, val = tok.partition("=")
+            assigns[key] = val
+            idx += 1
+            continue
+        if tok == "--":                       # 옵션 끝. 다음 토큰이 도구다
+            return idx + 1
+        if not tok.startswith("-"):
+            break
+        if tok == "-":                        # `env -` 은 `-i` 와 같다
+            idx += 1
+            continue
+        if tok.startswith("--"):
+            _reject_env_split_string(tok)
+            name = tok.split("=", 1)[0]
+            if name in ENV_VALUE_LONG:
+                idx += 1 if "=" in tok else 2   # `--unset=NAME` vs `--unset NAME`
+                continue
+            if name in ENV_BOOL_LONG:          # 선택 인자(`--block-signal[=SIG]`)는 `=` 로만 온다
+                idx += 1
+                continue
+            raise UnmodelledSyntax(
+                "모델링할 수 없는 구문: 모르는 `env` 옵션 `%s` 는 값을 받는지 알 수 없다\n"
+                "  `env` 없이 명령을 그대로 쓴다. 검사 불가 = 거부다." % name)
+        # 단문자는 `=` 를 값 구분자로 쓰지 않는다 — `-u=FOO` 는 이름이 `=FOO` 인 변수를
+        # 지운다. `has_short_flag` 처럼 `=` 앞에서 자르면 값이 사라져 다음 토큰(=진짜 도구)을
+        # 값으로 먹는다.
+        rest = tok[1:]
+        while rest:
+            letter, rest = rest[0], rest[1:]
+            if letter in ENV_VALUE_SHORT:      # 나머지가 값이다. 비었으면 다음 토큰이 값이다
+                if not rest:
+                    idx += 1
+                break
+            _reject_env_split_string("-" + letter)
+            if letter not in ENV_BOOL_SHORT:
+                raise UnmodelledSyntax(
+                    "모델링할 수 없는 구문: 모르는 `env` 옵션 `-%s` 는 값을 받는지 알 수 없다\n"
+                    "  `env` 없이 명령을 그대로 쓴다. 검사 불가 = 거부다." % letter)
+        idx += 1
+    return idx
+
+
 def _reject_env_split_string(flag: str) -> None:
     """`env -S` / `env --split-string` 은 문자열을 **명령으로 다시 파싱**한다.
 
@@ -431,13 +498,7 @@ def classify(toks: Sequence[str]) -> Dict[str, Any]:
             continue
         base = posixpath.basename(head)
         if base == "env":
-            idx += 1
-            while idx < len(argv) and (ASSIGN_RE.match(argv[idx]) or argv[idx].startswith("-")):
-                _reject_env_split_string(argv[idx])
-                if ASSIGN_RE.match(argv[idx]):
-                    key, _sep, val = argv[idx].partition("=")
-                    assigns[key] = val
-                idx += 1
+            idx = _consume_env_options(argv, idx + 1, assigns)
             continue
         if base == "timeout":
             idx += 1

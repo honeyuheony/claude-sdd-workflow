@@ -999,6 +999,28 @@ class Scheduler:
         self._save()
         return IntegrationError(message)
 
+    def _revert_l3(self, tid: str, base: str, head: str,
+                   verdict: Dict[str, Any]) -> Dict[str, Any]:
+        """검증 실패한 L3 랜딩을 되돌린다. **reset 이 아니라 revert 다** (D-33).
+
+        `base..head` 를 범위로 되돌린다 — 자식이 여러 커밋을 남겼을 수도 있고, 하네스가
+        한 개만 남겼을 수도 있다. 두 경우에 서로 다른 코드가 있었던 것이 이 결함의 뿌리라
+        (한쪽만 단단했다) 하나로 합친다.
+        """
+        span = "%s..%s" % (base, head) if base else head
+        reverted = gitq.run(["revert", "--no-edit", "--no-commit", span], self.root)
+        if reverted.ok:
+            committed = gitq.commit_all(
+                self.root, 'Revert "sdd(%s)": 검증 실패로 되돌린다' % tid)
+            # 되돌릴 것이 없으면(빈 diff) commit 이 실패한다 — 그것은 사고가 아니다.
+            if not committed.ok and gitq.head(self.root) != head:
+                reverted = committed
+        if not reverted.ok and gitq.head(self.root) == head:
+            gitq.run(["revert", "--abort"], self.root)
+            raise self._integration_stuck(tid, head, reverted.stderr.strip(), "L3 커밋")
+        self.st["integration_sha"] = gitq.head(self.root)
+        return self._requeue(tid, "verify-failed-after-merge", evidence=verdict)
+
     def integrate(self, tid: str, result: Any = None) -> Dict[str, Any]:
         task = state.get_task(self.st, tid)
         if task is None:
@@ -1082,10 +1104,22 @@ class Scheduler:
                                       " 성공으로 세지 않는다")
                 verdict = self._verify_task(task)
                 if exit_of(verdict) != 0:
+                    # ★ `head == before` 는 "자식이 커밋을 안 했다" 가 **아니다** —
+                    #   `before` 를 자식 종료 뒤에 샘플링하므로, 자식이 스스로 커밋한
+                    #   정상 경로에서도 참이 된다. 예전에는 여기서 revert 없이 실패로 접어
+                    #   **검증 실패한 커밋이 통합 브랜치에 영구히 남았다**(코드 리뷰 critical).
+                    #   판단 기준은 "하네스가 커밋했나" 가 아니라 "base 이후 새 커밋이 있나" 다.
+                    if base and head != base:
+                        return self._revert_l3(tid, base, head, verdict)
                     return self._fail(tid, "verify-failed",
                                       "이미 랜딩한 상태에서 검증이 실패했다 (exit %s): %s"
                                       % (verdict.get("exit"),
                                          str(verdict.get("tail") or "")[-400:]))
+                if base and head != base:
+                    # 여기까지 온 새 커밋은 자식이 만든 것이다. 통합 지점을 옮기지 않으면
+                    # 후속 태스크의 base 가 이 커밋 **이전**으로 고정되어, `needs:` 를 선언한
+                    # 태스크가 선행 산출물 없는 워크트리에서 시작한다 (코드 리뷰 #10).
+                    self.st["integration_sha"] = head
                 return self._finish(tid, status="done-unverified" if verdict.get("unverified")
                                     else "done", merged_sha=head, already=True)
             verdict = self._verify_task(task)
@@ -1093,12 +1127,7 @@ class Scheduler:
                 self.st["integration_sha"] = head
                 return self._finish(tid, status="done-unverified" if verdict.get("unverified")
                                     else "done", merged_sha=head)
-            reverted = gitq.run(["revert", "--no-edit", head], self.root)  # 머지가 아니므로 -m 없음
-            if not reverted.ok:
-                gitq.run(["revert", "--abort"], self.root)
-                raise self._integration_stuck(tid, head, reverted.stderr.strip(), "L3 커밋")
-            self.st["integration_sha"] = gitq.head(self.root)
-            return self._requeue(tid, "verify-failed-after-merge", evidence=verdict)
+            return self._revert_l3(tid, base, head, verdict)
 
         # 1. 이미 랜딩했는지 먼저 관찰한다 (A15)
         try:

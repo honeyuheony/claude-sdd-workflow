@@ -616,6 +616,34 @@ class TestIntegrate(IntegrateBase):
         self.assertNotEqual(self.st["integration_sha"], self.base)
         self.assertTrue(os.path.isfile(os.path.join(self.root, "src/t001/l3.py")))
 
+    def test_l3_child_that_commits_itself_is_still_reverted_on_verify_failure(self):
+        """코드 리뷰 critical #3 — `head == before` 는 "자식이 커밋을 안 했다" 가 아니다.
+
+        `before` 는 자식이 **끝난 뒤에** 샘플링된다. 자식이 스스로 커밋한 정상 경로에서는
+        `before` 가 이미 그 커밋을 포함하므로 `head == before` 가 참이 되고, 예전에는
+        그 분기가 검증 실패를 revert 없이 `_fail` 로 접었다 —
+        **검증 실패한 커밋이 통합 브랜치에 영구히 남는다.**
+
+        형제 분기(하네스가 커밋한 경우)는 정확히 이것을 revert 로 막고 있었고,
+        기존 테스트는 그 dirty-tree 경로만 덮고 있었다.
+        """
+        self.lease(owner=self.root)
+        state.set_task(self.st, "T001", isolation="L3", slot=None, verify="exit 1")
+        self.touch("src/t001/l3.py", where=self.root)
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-qm", "자식이 스스로 커밋했다")   # ← 정상 경로
+        bad = gitq.head(self.root)
+
+        out = self.sch.integrate("T001", None)
+
+        self.assertEqual(out["status"], "needs-rebase")     # 실패가 아니라 재시도 대상이다
+        self.assertFalse(os.path.exists(os.path.join(self.root, "src/t001/l3.py")),
+                         "검증 실패한 L3 커밋이 통합 브랜치에 남았다")
+        log = subprocess.run(("git", "-C", self.root, "log", "--oneline"),
+                             capture_output=True, text=True).stdout
+        self.assertIn("Revert", log)          # reset 이 아니라 revert 다 (D-33)
+        self.assertNotEqual(gitq.head(self.root), bad)
+
     def test_l3_verify_failure_is_reverted_not_reset(self):
         self.lease(owner=self.root)
         state.set_task(self.st, "T001", isolation="L3", slot=None, verify="exit 1")

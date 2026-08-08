@@ -77,7 +77,7 @@ claude doctor
 | `commands/start-session.md` | `commands/sdd/session-start.md` | 상태 출처를 `sdd status` 로 교체. Ultraplan 공지·소문자 status 필터 삭제 |
 | `commands/end-session.md` | `commands/sdd/session-end.md` | AC 기반 완료 평가·Reflect 3슬롯·"빈 슬롯 허용"은 유지 |
 | `hooks/exit-plan-mode-guard.sh` | `events/plan_gate.py` + `events/plan_record.py` | 이유는 [`../CHANGELOG.md`](../CHANGELOG.md) |
-| `skills/plan-lifecycle/` | `skills/sdd/plan-authoring/` + `skills/sdd/session-protocol/` | 문서 형식과 메모리 규칙을 분리했다 |
+| `skills/plan-lifecycle/` | `skills/sdd/plan-authoring/` | 문서 형식과 메모리 규칙을 분리했다 |
 | `skills/standard-plan-mode/` | `skills/sdd/review-cycle/` | Pre-Edit Checklist 5문항 + 함정 노트 + 분리 회귀 트리거는 verbatim |
 | `skills/agent-handbook/` | `skills/sdd/task-execution/` | 반환 계약을 JSON Schema 로 승격했다 |
 | `skills/dev-experiment/` | `skills/sdd/dev-experiment/` | 거의 verbatim. 실패 기록 경로만 `specs/_memory/` |
@@ -87,7 +87,7 @@ claude doctor
 **저장 위치가 바뀐다**: v1 은 프로젝트마다 `specs/` 를 썼고 메모리는 `~/.claude/` 아래였다.
 v2 는 **메모리도 레포 안**(`specs/_memory/`)이다. 기존 메모리에서 살릴 것이 있으면 손으로 옮긴다 —
 등재 기준(특히 **부정 목록**: 일회성 환경 문제 / 도구 quirk / CLAUDE.md 위반은 등재하지 않는다)은
-`sdd:session-protocol` 스킬에 있다.
+SessionStart 훅이 세션마다 자동으로 브리핑한다(`events/session.py`).
 
 ---
 

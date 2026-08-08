@@ -2,14 +2,15 @@
 
 ## 2.0.0 — SDD v2 (파괴적 변경)
 
-v1 은 `~/.claude/` 에 파일을 복사해 넣는 산문 워크플로우였다. v2 는 **프로젝트 스코프 `.claude/` 로 벤더링되는
-python3 하네스**다. 마이그레이션 절차는 [`docs/migration-from-v1.md`](docs/migration-from-v1.md) 에 있다.
+v1 은 `~/.claude/` 에 파일을 손으로 복사해 넣는 산문 워크플로우였다. v2 는 **`~/.claude/` 에 한 번 설치되고
+레포마다 `sdd init` 으로 준비되는 python3 하네스**다. 하네스(커맨드·스킬·에이전트·훅·러너)는 유저 레벨,
+런타임 상태(`.sdd/`)와 산출물(`specs/`)은 레포 로컬이다. 마이그레이션 절차는 [`docs/migration-from-v1.md`](docs/migration-from-v1.md) 에 있다.
 
 ### 파괴적 변경
 
 | # | v1 | v2 | 이유 |
 |---|---|---|---|
-| 1 | `~/.claude/` 에 `cp` 설치 | `install.sh <레포>` 로 프로젝트 스코프 설치 | 하네스가 프로젝트와 함께 버전 관리되고 PR 에서 리뷰된다. 전역 상태가 없다 |
+| 1 | `~/.claude/` 에 `cp` 설치 | `install.sh` (유저 레벨 1회) + `sdd init` (레포마다) | `/sdd:` 가 어느 레포에서나 보이고 버전이 한 곳이다. 게이팅 훅은 `.sdd/.root` 가 없으면 조용히 통과하므로 SDD 를 안 쓰는 레포에 영향이 없다 |
 | 2 | 항상 로딩 `rules/` 4개 (23 KB, 12.5 KB 가 3중 중복) | `CLAUDE.md` ≤4 KB + 필요할 때 읽는 스킬 9개 | 항상 로딩 상한 10,500 B 를 `/sdd:doctor` 가 기계 검사한다(D-46). 현재 실측 6,569 B |
 | 3 | `/start-session`, `/end-session` 2개 | `/sdd:*` 12개 | 계획·실행·검증·종료가 각자 커맨드를 갖는다 |
 | 4 | Quick / Standard 2-tier + `tier: Quick` 키워드 우회 | 티어 없음. 자율성만 `assist`/`auto` 2등급 | 자기 신고로 게이트를 넘는 경로를 제거했다(반-목표 24) |
@@ -26,7 +27,7 @@ python3 하네스**다. 마이그레이션 절차는 [`docs/migration-from-v1.md
 |---|---|
 | `claude-config/hooks/exit-plan-mode-guard.sh` (238줄) | 6중 결함. ① L88·L108 의 `tr -d '"' "'"` 가 `tr: extra operand` 로 죽고 `set -euo pipefail` 하에서 exit 1 인데 **PreToolUse 의 exit 1 은 비차단**(F-22)이라 2026-04-29 이래 아무것도 막은 적이 없다. ② `jq` 하드 의존인데 이 머신에 `jq` 가 없어 deny 발행 자체가 불가능했다. ③ fail-open 4지점. ④ 트랜스크립트 JSONL grep. ⑤ `parts_reviewed` 부분문자열 파싱이라 `[1234]` 가 통과한다. ⑥ 이벤트가 아니라 자기 신고 상태를 검증한다. 대체: `events/plan_gate.py` + `events/plan_record.py` |
 | `claude-config/rules/04-integration.md` (289줄) | 사이클 프로토콜의 세 번째 사본이며 이미 드리프트했다. 삭제된 우회 절차를 하드코딩하고 있었고, `"구현 (메인 Claude 직접 수행)"` 은 제거 대상인 직렬화 그 자체였다 |
-| `claude-config/skills/oracle-consultation/SKILL.md` (72줄) | 존재하지 않는 에스컬레이션 대상을 가리켰고, 2-failure 트리거가 3-Failure Rule 과 정면으로 모순됐다. 대체: 3회 실패 → 컨텍스트 격리된 `sdd-critic`(`effort: max`) |
+| `claude-config/skills/oracle-consultation/SKILL.md` (72줄) | 존재하지 않는 에스컬레이션 대상을 가리켰고, 2-failure 트리거가 3-Failure Rule 과 정면으로 모순됐다. 대체: 3회 실패 → 격리된 상담(`sdd:engineering-discipline` 의 3-Failure Rule) |
 | `claude-config/skills/steering-load/SKILL.md` (51줄) | `specs/_steering/` 개념을 v2 로 유예했다. "있으면 읽어라"에 스킬 1개와 phase 1개를 쓸 근거가 아직 없다 |
 
 > 설계 매니페스트 §1 의 요약 줄은 `delete 5` 라고 적었지만 같은 절의 판정표에는 delete 가 **4건**이다.
@@ -54,8 +55,6 @@ python3 하네스**다. 마이그레이션 절차는 [`docs/migration-from-v1.md
   추가는 사람이 직접 한다. 그리고 bash-guard 가 도구 allowlist 를 버리고 세그먼트의 모든 비플래그 토큰을
   검사하므로 **`cat .sdd/…` 같은 읽기 전용 명령도 거부된다**(대체: `sdd status --json`).
   프로세스 치환 `<(…)` 과 인터프리터 인라인 스크립트(`python3 -c`)는 판정 불가라 전면 거부다.
-- **`/sdd:fix`** — 계획 사이클 없는 유일한 변경 경로. v1 에는 일상 수정 경로가 0개였고, 그러면 사용자는
-  하네스 밖에서 고치고 규율은 산문으로만 남는다.
 - **`/sdd:build --skip TID --reason` / `--adopt TID --evidence`** — 막힌 태스크의 합법적 처분과 이미 구현된
   작업의 인수. v1 에는 둘 다 없어 태스크 1개가 최종 실패하면 feature 가 영구 교착이었다(D-16/D-17).
 - **`docs/runtime-facts.md`** — 이 설계의 절반이 걸려 있는 실측 사실 F-01~F-23 을 재현 명령과 함께 보존한다.

@@ -28,7 +28,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "concurrency": {"max": 4, "l0_max": 5, "rate_headroom": 8},
     # 달러 상한 (SAFETY). **기본값은 미설정(null)** 이다 — 임의의 금액을 대신 정해 주면
     # 사용자는 상한이 있다고 믿지만 그 값은 아무 근거가 없다. 대신 `SDD_AUTONOMY=auto` 는
-    # 상한 없이는 `/sdd:goal` 무장을 **거부**한다(lib/runner.cmd_goal). assist 등급은
+    # 상한 없이는 `sdd build` 가 시작을 **거부**한다(lib/runner.cmd_build 맨 앞). assist 등급은
     # 사람이 루프 안에 있으므로 미설정으로도 돈다.
     # `run_usd` = 런 전체 누적 상한, `child_usd` = 자식 1개당 `--max-budget-usd`.
     "budget": {"run_usd": None, "child_usd": None},
@@ -67,7 +67,6 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "review": {"backend": "auto", "cycles": 3, "judges": 3, "lenses": 5},
     "defaults": {"tdd": True, "budget": {"tool_calls": 120, "edits_per_file": 6}},
     "residue": {"inject_k": 5},
-    "goal": {"max_turns": 8, "max_wall_s": 10800, "stagnation_n": 3},
     "telemetry": {"enabled": True, "dir": ".sdd/telemetry"},
 }
 

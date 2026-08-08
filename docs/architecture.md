@@ -71,18 +71,17 @@ PR 에서 리뷰되어야 하는 것은 `specs/` 로 옮긴다: 계획 / 승인 
 
 **D-07.** 훅은 **거부만 한다. `state.json` 을 쓰지 않는다.** 훅의 부작용은 append-only 이벤트 1줄
 (`.sdd/run/<runId>/hook-events.jsonl`, `O_APPEND`)이고, 러너가 매 패스에서 tail-consume 해 state 에 접합한다.
-예외 2개(각각 자기 파일의 단독 소유자): `events/stop.py` → `.sdd/run/goal.json`,
-`events/plan_record.py` → `specs/*/review/part-N.json`.
+예외 1개(자기 파일의 단독 소유자): `events/plan_record.py` → `specs/*/review/part-N.json`.
 
 **D-08.** fail 정책은 이벤트별로 다르다. 게이팅(`write-guard`/`bash-guard`/`plan-gate`)은 **모든 불확실성 = DENY**.
-관찰(`plan-record`/`stop`/`stop-failure`/`session-*`/`pre-compact`)은 예외를 삼키고 exit 0, 단 stderr 로그 필수.
+관찰(`plan-record`/`session-start`)은 예외를 삼키고 exit 0, 단 stderr 로그 필수.
 
 ---
 
 ## 3. 사용자 여정
 
 **D-09 (강제 구간의 정직한 표기).** 기계적으로 강제되는 구간은 **두 곳뿐**이다:
-(1) `/sdd:build`·`/sdd:fix` 실행 중(=`enforce` 무장), (2) ExitPlanMode 시점.
+(1) `/sdd:build` 실행 중(=`enforce` 무장), (2) ExitPlanMode 시점.
 그 밖의 대화형 편집은 막지 않는다. **여정도가 전 구간 강제처럼 읽히면 안 된다.**
 
 ### 3.1 `/sdd:plan`
@@ -159,15 +158,13 @@ PR 본문에 스킵 목록 강제 게재. **진행은 되되 은폐는 불가.**
 게이트 확인 직후, push 전에 네이티브 **`/security-review` 1회**(자체 SAST 룰셋 없음). 지적이 나오면
 close 하지 않고 `/sdd:verify` 부터 다시 간다. **돌리지 않은 것을 "지적 없음" 으로 적지 않는다.**
 
-드래프터 병렬 → **단일 어플라이어**. `specs/NNN/state-snapshot.json` 을 이 시점 1회 기록.
+문서 갱신(CHANGELOG·session-log·memory)은 **메인 세션이 직접** 한다 — 러너는 문서를 쓰지 않는다.
+`specs/NNN/state-snapshot.json` 을 이 시점 1회 기록.
 커밋 트레일러 `Task: T003` / `AC: AC-01,AC-03`. PR 본문 필수 절: 스킵 태스크(D-16), adopted 태스크(D-17),
 native 승인 고지(D-12), `@DEBT` 스캔 결과. **머지하지 않는다. main 에 push 하지 않는다.**
 
-### 3.5 `/sdd:fix`
-
-계획 사이클 없는 유일한 변경 경로. 생략: plan.md / 인간 리뷰 사이클 / AC 신설 / 저지 패널.
-**절대 생략하지 않는 것**: 브랜치 + PR, 안전 바닥(D-23), write-lease, 증거 사다리(Resolved / Persisting /
-Regression 3집합), 5섹션 verdict. 스캔이 만든 유한 큐만 고치고 큐가 비면 종료한다.
+> **`/sdd:fix` 는 없다.** `a52bfee` 에서 걷어냈다 — 계획 없는 수정은 대화형 편집으로 충분하고,
+> 그것을 위해 별도 경로를 유지할 값이 증명되지 않았다.
 
 ---
 
@@ -448,30 +445,17 @@ L3 배타, write-set disjoint) → **첫 완료를 기다림**(웨이브 배리�
 
 ---
 
-## 11. Goal 루프 (Stop 훅)
+## 11. Goal 루프 — **없다**
 
-`.sdd/run/goal.json`(stop.py 단독 소유)에 조건·ceiling·fingerprint 를 담고, 매 턴 끝 Stop 훅이 판정한다.
-판정식은 순서 고정 S1~S7 이고 `hooks.md` §5 에 요약이 있다.
+`a52bfee` 에서 무인 goal 루프와 Stop/StopFailure 훅을 통째로 걷어냈다.
+자율 실행은 값을 보기 전에 넣을 것이 아니라는 판단이었고, 그 판단은 유지된다.
 
-**D-39 (`stop_hook_active` 를 판정에 쓰지 않는다).** 이 필드는 첫 block 이후 같은 루프 내내 true 로 유지되므로
-(F-14) "true → exit 0" 규칙은 goal 루프를 정확히 1회 만에 끝낸다 — `max_turns`/stagnation/ceiling/residue 경로
-전부가 도달 불가 죽은 코드였다. 확정: 기록만 하고 종료 권한은 판정식만 갖는다. `settings.json` 의
-`CLAUDE_CODE_STOP_HOOK_BLOCK_CAP` 을 `goal.max_turns` 이상으로 두고, `effective_max_turns = min(config, 런타임 캡)`
-불일치는 강등으로 남긴다. 기본값을 30 → **8** 로 낮춰 env 가 안 먹는 환경에서도 판정식이 자기 힘으로 끝나게 했다.
+여기 있던 D-39 ~ D-42(`stop_hook_active` 미사용, `stopReason` 부재, 컨텍스트 주입,
+완료 문장의 무권한)는 **Stop 훅이 존재할 때의 결정**이었다. 되살릴 때 다시 읽어라 —
+근거가 된 실측은 `runtime-facts.md` 의 F-12 · F-13 · F-14 에 그대로 남아 있다.
 
-**D-40 (`stopReason` 을 읽지 않는다).** Stop **입력**에 그런 필드가 없다(F-12). 죽은 가드였다. 확정:
-`StopFailure` 이벤트를 등록하고 핸들러가 `.sdd/run/goal-suspend` 마커를 남긴다. StopFailure 는
-fire-and-forget 이라 출력·exit code 가 무시되므로(F-13) 마커 외에 할 수 있는 것이 없고 그것으로 충분하다.
-Stop 훅 S2 가 그 마커를 소비하고 한 턴을 그냥 보낸다.
-
-**D-41 (BLOCK 대신 컨텍스트 주입).** "막고 싶지는 않지만 알리고 싶은" 경우는
-`hookSpecificOutput.additionalContext` 를 쓴다 — 연속 block 카운터를 소모하지 않는다.
-**D-42.** 모델의 완료 문장은 **표시용이며 종료 권한이 없다.** 반대로 verdict 가 없다고 수렴이 증명되는 것도
-아니다. 실효 경계는 `min(ceiling, 런타임 캡)` 이고 residue 없는 종료는 `unknown-exit` 다.
-
-residue(`.sdd/residue/<goal_id>-<ts>.json`)는 `exit_kind` + 조건별 마지막 exit·증거 + `remaining_issues[]` +
-`next_actions[]` 를 담고, 재진입 시 `O_EXCL` 클레임 후 blocking 우선 상위 k 건이 작업 큐로 주입된다.
-`exit_kind: stagnation` 이면 **같은 접근 재시도 금지**를 명시하고 3-failure rule 경로로 보낸다.
+무인 실행의 안전 바닥(비용 상한 없이 자식을 띄우지 않는다)은 사라지지 않았다.
+실제로 자식을 여럿 띄우는 것은 `build` 이므로 그 검사는 `cmd_build` 맨 앞으로 옮겼다.
 
 ---
 

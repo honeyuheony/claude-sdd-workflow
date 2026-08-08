@@ -35,40 +35,35 @@ argument-hint: "[--feature NNN-slug]"
 - `/security-review` 를 쓸 수 없는 환경이면(커맨드 부재) 그것을 강등으로 명시하고 진행한다.
   `sdd doctor` 의 `native-review` 검사가 정보성으로 같은 사실을 보고한다.
 
-## 2. 러너 호출 — 문서 드래프트(병렬) → 단일 어플라이어까지 한 번에
+## 2. 러너 호출 — 게이트 판정 + 스냅샷 + PR 본문
 
 ```bash
-.claude/hooks/sdd/sdd close --feature NNN-slug --drafts
-.claude/hooks/sdd/sdd close --feature NNN-slug --drafts=changelog,session-log   # 종류를 고를 때
-.claude/hooks/sdd/sdd close --feature NNN-slug                                  # 드래프트 없이
+.claude/hooks/sdd/sdd close --feature NNN-slug
 ```
 
-**`Task` 로 부르지 않는다.** `Task` 에는 `--json-schema` 인자가 없어 `DRAFT_RESULT` 계약이
-강제되지 않는다. 러너가 `sdd-drafter` 자식을 종류마다 리스 없이(L0) 띄우므로 드래프터는
-**쓰기 자체가 불가능**하고, 파일에 닿는 것은 러너 안의 **어플라이어 하나**다.
-동시 상한은 `concurrency.l0_max`. 드래프트는 게이트가 `PASS` 일 때만 돈다.
-
-| 종류 | 대상 | 어플라이어 |
-|---|---|---|
-| changelog | `CHANGELOG.md` | 기존 파일 뒤에 덧붙인다 |
-| docs-delta | `specs/NNN-slug/docs-delta.md` | 덧붙인다 |
-| session-log | `specs/NNN-slug/session-log.md` | 덧붙인다 |
-| memory | `specs/_memory/NNN-slug.md` | **쓰지 않는다** — 등재는 사용자 승인 후 |
-| checkboxes | `specs/NNN-slug/plan.md` | **쓰지 않는다** — 본문 치환은 사람이 |
-
 읽는 키: `ok`, `gate`, `verdict`, `skipped[]`, `adopted[]`, `unverified_acs[]`,
-`pr_body`, `snapshot`, `branch`, `drafts{written[],skipped[],pending[],budget}`, `degradations[]`.
+`pr_body`, `snapshot`, `branch`, `degradations[]`.
 
-- `drafts.written[]` — 어플라이어가 실제로 쓴 파일. `mode` 가 `append` 면 기존 내용은 그대로다.
-- `drafts.pending[]` — 사람 결정이 필요해 쓰지 않은 초안(`memory`/`checkboxes`).
-  본문이 그대로 들어 있으니 사용자에게 보이고 승인받은 뒤 **메인 세션이 직접** 반영한다.
-- `drafts.skipped[]` — 죽은 드래프터, 빈 본문, 금지 경로, **같은 대상을 두 드래프터가 주장한 경우**.
-  마지막 경우는 양쪽 다 쓰지 않는다(부분 적용 금지). 사유를 그대로 보고한다.
-- 기존 문서를 덮어쓰는 경로는 없다. 어플라이어는 만들거나 덧붙이기만 한다.
 - `ok:false` 면 `state-snapshot.json` 을 쓰지 않고 끝난다. `gate` 사유를 그대로 보여준다.
 - `ok:true` 면 `specs/NNN-slug/state-snapshot.json` 이 기록되고 phase 가 `closed` 로 간다.
   `phase 가 … 라 closed 로 전이하지 않았다` 강등이 나오면 그대로 보고한다(빌드가 phase 를
   옮기지 않는 현재 배선에서 흔히 나온다). 판정 게이트와는 무관하다.
+
+## 2-A. 문서 갱신 — 메인 세션이 직접 한다
+
+러너는 문서를 쓰지 않는다. 아래 넷은 **이 세션이 판단해서** 처리한다.
+게이트가 `PASS` 인 뒤에만 한다 — 통과하지 못한 작업의 기록을 남기면 사실과 어긋난다.
+
+| 대상 | 규칙 |
+|---|---|
+| `CHANGELOG.md` | 사용자에게 보이는 변화만. 덧붙이기만 하고 기존 항목을 고치지 않는다 |
+| `specs/NNN-slug/session-log.md` | 빌드가 태스크별 한 줄을 이미 남겼다. 여기에는 **결정과 그 이유**만 덧붙인다 |
+| `specs/_memory/NNN-slug.md` | **사용자 승인 후에만** 등재한다. 다음 feature 가 읽을 자산이라 값이 없으면 소음이다 |
+| `specs/NNN-slug/plan.md` 체크박스 | 본문 치환은 사람이 확인한 뒤에 한다 |
+
+- 덮어쓰지 않는다. 만들거나 덧붙이기만 한다.
+- 실패한·스킵된 태스크를 기록에서 빼지 않는다. `pr_body` 에 이미 강제 게재되므로
+  문서만 깨끗하게 쓰면 두 기록이 어긋난다.
 
 ## 3. PR 본문 — 러너가 만든 `pr_body` 를 그대로 쓴다
 

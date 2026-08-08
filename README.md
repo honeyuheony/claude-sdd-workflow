@@ -240,7 +240,7 @@ Claude Code 를 그 레포에서 열고:
 - 빈 git 레포에 `install.sh` → `sdd doctor` 클린 설치 E2E(신규 75 / fail 0), 재실행 멱등성(신규 0 / 갱신 0 / 변경없음 75),
   사용자 수정본 충돌 시 `.sdd-new` 병기 + manifest WARN, `install.sh` 의 exit 2/4 실측.
 - **안전 바닥 4건을 새 임시 레포에서 실제로 관측했다** (단위 테스트가 아니라 러너 종료코드로):
-  - `SDD_AUTONOMY=auto` + `budget.run_usd`/`child_usd` 미설정 → `sdd goal` 이 exit 1 로 **무장 거부**,
+  - `SDD_AUTONOMY=auto` + `budget.run_usd`/`child_usd` 미설정 → `sdd build` 가 exit 1 로 **시작 거부**,
     goal 상태 파일이 생기지 않는다. 상한을 넣으면 이 검사를 통과해 다음 단계(feature 해석)로 넘어간다.
   - 추적 파일 수정분이 있는 상태 → `sdd build` 가 `[worktree-dirty]` 로 중단(exit 1). 되돌리면 통과.
   - upstream 보다 1 커밋 뒤진 상태 → `[behind]` 로 중단. pre-flight 의 `git fetch` 가 원격 참조를
@@ -303,7 +303,7 @@ docs 를 필독으로 승격하려면 그 파일 앞 20줄 안에 마커를 넣�
 
 즉 타깃 레포의 `12줄` 은 "읽을 것이 12줄"이 아니라 **"여기서 잴 수 있는 것이 그것뿐"**이다. 오해를 막으려고
 doctor 메시지에 `— 부분 측정: …` 이 붙는다. `커맨드 12` 항은 **파일 개수**이지 줄 수가 아니다 —
-커맨드 본문(합계 1,068줄)은 사람이 아니라 모델이 읽으므로 사람의 읽기 비용에 넣지 않는다.
+커맨드 본문(합계 1,029줄)은 사람이 아니라 모델이 읽으므로 사람의 읽기 비용에 넣지 않는다.
 사람이 실제로 읽는 것은 Quickstart 79줄 + 커맨드 표 1개다.
 
 **항상 로딩 예산(D-46)**: `CLAUDE.md` 2,234 B + 스킬 description 1,153 B + 커맨드 description 689 B +

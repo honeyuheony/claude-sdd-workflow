@@ -32,7 +32,6 @@ argument-hint: "[<TID|AC-id>] [--why] [--feature NNN-slug]"
 | `leases[]` | `tid`, `writes`, `expires_at`, `expired`, `budget_pct`, `malformed` |
 | `armed` | 무장 여부. `run_id`·`pid` 포함 |
 | `verify.last_run` | `verdict.verdict`, `at`, `report`(경로), `tree_key` |
-| `goal` | 아래 §2 |
 | `budget` | 달러 소비/상한: `spent_usd`, `run_usd`, `child_usd`, `children`, `unknown`, `exhausted`, `configured` |
 | `preflight` | `sdd build` pre-flight **미리보기**(`--line` 에서는 생략). `checks[]` 4건 + `blocking[]` |
 | `residue` | 미소비 residue 개수 |
@@ -45,23 +44,7 @@ argument-hint: "[<TID|AC-id>] [--why] [--feature NNN-slug]"
 값이라 실제 소비와 다를 수 있다는 뜻이다. `preflight.blocking[]` 이 비어 있지 않으면
 지금 `sdd build` 를 걸면 중단된다는 뜻이므로 무엇을 먼저 처리해야 하는지 그대로 알린다.
 
-## 2. goal 상태 표시 규칙 (D-42)
-
-`goal.state` 값과 그 뜻:
-
-| state | 뜻 |
-|---|---|
-| `none` | 무장한 적 없음 |
-| `active` | 무장 중 |
-| `interrupted` | 평가 도중 끊겼다(write-ahead partial residue 가 남아 있다) |
-| `malformed` | goal.json 을 읽을 수 없다 |
-| `unknown-exit` | **armed=false 인데 종료 사유가 없다** — 런타임 연속 block 캡에 걸려 강제 종료돼 우리 코드가 한 줄도 돌지 않은 경우다. residue 도 없다 |
-| 그 밖 | `exit_kind` 값 그대로 (`success`, `stagnation`, `ceiling`, `abort` …) |
-
-`unknown-exit` 를 "그냥 끝남" 으로 옮겨 적지 않는다. 무엇이 남지 않았는지가 정보다.
-`goal.turns_used` / `effective_max_turns` 를 함께 보여준다.
-
-## 3. `--why` — 시간순 이력
+## 2. `--why` — 시간순 이력
 
 `why.timeline[]` 은 `{at, kind, detail}` 배열이다. `kind` 는
 `task-start` / `task-end` / `task` / `ac` / `lease` / `hook-event` / `residue`.
@@ -71,7 +54,7 @@ argument-hint: "[<TID|AC-id>] [--why] [--feature NNN-slug]"
 
 `why.found:false` 면 그 이름의 태스크·AC 가 없거나 이력이 아직 없다. 지어내지 않는다.
 
-## 4. 막혔을 때
+## 3. 막혔을 때
 
 `sdd:troubleshooting` 스킬이 deny 메시지 → 원인 → 복구 명령 대응표를 갖고 있다.
 자주 쓰는 것만:
@@ -82,7 +65,7 @@ argument-hint: "[<TID|AC-id>] [--why] [--feature NNN-slug]"
 .claude/hooks/sdd/sdd testlease release --feature NNN-slug   # stale test-lease + teardown
 ```
 
-## 5. `--line` 은 statusline 전용
+## 4. `--line` 은 statusline 전용
 
 ```bash
 .claude/hooks/sdd/sdd status --line
@@ -96,5 +79,5 @@ argument-hint: "[<TID|AC-id>] [--why] [--feature NNN-slug]"
 
 ## 하지 않는 것
 
-- state.json / goal.json / lease 파일을 직접 파싱하지 않는다. 러너 출력이 단일 소스다.
+- state.json / lease 파일을 직접 파싱하지 않는다. 러너 출력이 단일 소스다.
 - 강등과 손상 항목을 요약에서 빼지 않는다.

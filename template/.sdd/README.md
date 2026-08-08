@@ -18,7 +18,6 @@ PR 에 남는 산출물은 `specs/<feature>/state-snapshot.json` 이며 그것�
 | `run/enforce.json` | 존재하면 무장 상태. `{run_id,pid,started_at,expires_at}` |
 | `run/pool/<i>.json` | 워크트리 슬롯 등록부 |
 | `run/sessions/<session_id>/` | 세션별 active-feature, 1회용 리뷰 티켓 |
-| `run/goal.json` | goal 루프 상태. Stop 훅 단독 소유 |
 | `run/hook-events.jsonl` | 훅 → 러너 단방향 채널 (O_APPEND) |
 | `run/<runId>/` | 실행별 report·progress·caps·degradations·results |
 | `leases/` | write-lease 파일 + `_test.json` (test-lease) |

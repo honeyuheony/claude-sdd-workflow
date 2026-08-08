@@ -37,7 +37,7 @@ git status --porcelain
 | phase == `planned` | `status` 의 `phase` | `plan` 이면 4파트 승인이 남았다 → `parts_table` 을 그대로 보여주고 `/sdd:review <N>` 로 유도 |
 | 태스크 존재 | `tasks.total > 0` | 0 이면 `/sdd:plan` 의 P5 컴파일이 안 끝났다 → `sdd plan-compile` |
 | 무장 잔재 없음 | `status` 의 `armed` | `armed` 가 남아 있고 pid 가 죽었으면 stale 이다 → `--abort` |
-| 비용 상한 | `status` 의 `budget` | `SDD_AUTONOMY=auto` 인데 `configured:false` 면 `/sdd:goal` 은 무장을 거부한다 → `.sdd/config.json` 의 `budget.run_usd`/`budget.child_usd` |
+| 비용 상한 | `status` 의 `budget` | `SDD_AUTONOMY=auto` 인데 `configured:false` 면 빌드가 시작을 거부한다 → `.sdd/config.json` 의 `budget.run_usd`/`budget.child_usd` |
 
 **둘 다 한 번에 모아** 보고한다. 하나씩 실패시키며 사용자를 왕복시키지 않는다.
 

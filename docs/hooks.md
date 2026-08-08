@@ -8,19 +8,15 @@
 
 ---
 
-## 1. 훅 9개
+## 1. 훅 5개
 
 | # | 이벤트 | matcher | 디스패처 인자 | 구현 | timeout | 성격 | 부작용 |
 |---|---|---|---|---|--:|---|---|
 | 1 | `PreToolUse` | `Write\|Edit\|MultiEdit\|NotebookEdit` | `write-guard` | `events/write_guard.py` | 8 | **게이팅** | 리스 budget+heartbeat 원자 갱신, `hook-events.jsonl` 1줄 |
 | 2 | `PreToolUse` | `Bash` | `bash-guard` | `events/bash_guard.py` | 8 | **게이팅** | tool_calls 예산 증가, `hook-events.jsonl` 1줄 |
-| 3 | `PreToolUse` | `ExitPlanMode` | `plan-gate` | `events/plan_gate.py` | 10 | **게이팅** | **없음**(순수 판정자) |
+| 3 | `PreToolUse` | `ExitPlanMode` | `plan-gate` | `events/plan_gate.py` | 25 | **게이팅** | 리뷰 판정 아티팩트(`.sdd/run/plannotator/**`)뿐. state·승인 레코드는 쓰지 않는다 |
 | 4 | `PostToolUse` | `ExitPlanMode` | `plan-record` | `events/plan_record.py` | 10 | 관찰 | `specs/*/review/part-N.json` 기록, 티켓 원자 소비, phase 전이 이벤트 append |
-| 5 | `Stop` | (없음) | `stop` | `events/stop.py` | 120 | 관찰 | `.sdd/run/goal.json` 갱신, residue 기록 |
-| 6 | `StopFailure` | `rate_limit\|overloaded\|authentication_failed\|oauth_org_not_allowed\|billing_error\|invalid_request\|model_not_found\|server_error\|max_output_tokens` | `stop-failure` | `events/stop.py` | 10 | 관찰 | `.sdd/run/goal-suspend` 마커 |
-| 7 | `SessionStart` | `startup\|resume\|clear\|compact\|fork` | `session-start` | `events/session.py` | 20 | 관찰 | 세션 디렉토리·`caps.json`, stale `enforce.json` 회수, 만료 리스 회수, `additionalContext` 출력 |
-| 8 | `SessionEnd` | (없음) | `session-end` | `events/session.py` | 20 | 관찰 | 종료 이벤트 append, 만료 리스 회수, 미완 goal → residue, `active-context.md` 2줄 갱신 |
-| 9 | `PreCompact` | `manual\|auto` | `pre-compact` | `events/session.py` | 10 | 관찰 | `.sdd/run/compact-memo.md` (≤2,000 B). **stdout 없음** |
+| 5 | `SessionStart` | `startup\|resume\|clear\|compact\|fork` | `session-start` | `events/session.py` | 18 | 관찰 | 진행 중 feature 브리핑을 `additionalContext` 로 주입, 후보가 하나일 때만 `active-feature` 복원 |
 
 **성격의 차이가 fail 정책이다**(D-08). 게이팅은 모든 불확실성이 DENY 다. 관찰은 예외를 삼키고 exit 0 하되
 stderr 로그를 남긴다. 관찰 훅이 조용히 죽어도 강제력은 줄지 않지만, 게이팅 훅이 조용히 죽으면 강제력이 사라진다 —
@@ -181,30 +177,15 @@ catch { T(`Invalid regex pattern in hook matcher: ${t}`); return false; }
 
 ---
 
-## 5. Stop 훅 판정식 (S1~S7)
+## 5. Stop 훅 판정식 — **없다**
 
-```
-S1. goal.json 없음 또는 armed==false             → 통과 (Stop 은 매 턴 발화한다)
-S2. .sdd/run/goal-suspend 존재                   → 소비(unlink) + 통과   (D-40)
-S3. 조건 평가 (mechanical=스냅샷 계층 경유 실행 / state=JSON Pointer 비교)
-      타임아웃·예외·파일 부재·파싱 실패 → INCONCLUSIVE (FAIL 이 아니다)
-    ★ 평가 시작 **전에** partial residue 를 먼저 쓰고 정상 종료 시 지운다 (write-ahead)
-S4. fingerprint = sha256(join(sorted("cid:exit")) + "|" + tree_key)
-S5. 판정 (전순서)
-      (a) INCONCLUSIVE 가 있다 → 직전 턴에도 같은 조건이 무결론이면 종료(residue),
-                                  아니면 additionalContext 로 알림 (D-41)
-      (b) 전 조건 PASS         → 종료. armed=false, goal-done.json
-      (c) 최근 stagnation_n 개 fingerprint 동일 → 종료 (exit_kind="stagnation")
-      (d) turns_used+1 ≥ effective_max_turns 또는 wall 초과 → 종료 (exit_kind="ceiling")
-      (e) 그 외                → BLOCK
-S6. turns_used += 1, fingerprints.push(...)      ← ★ 평가 **이후에** 기록한다
-S7. BLOCK 출력: {"decision":"block","reason":"<본문>"} + exit 0
-```
+Stop/StopFailure 훅은 goal 루프와 함께 `a52bfee` 에서 걷어냈다. 여기 있던 S1~S7 판정식은
+그 루프가 존재할 때의 것이다. 되살릴 때 근거가 된 실측(F-12 `stopReason` 부재 · F-13
+StopFailure 는 fire-and-forget · F-14 `stop_hook_active` 는 루프 내내 true)을 먼저 다시 읽어라.
 
-`stop_hook_active` 는 **기록만 하고 판정에 쓰지 않는다**(D-39). BLOCK 본문에는 실패 조건 id + 명령 + exit +
-증거 경로 + tail 20줄 + residue 큐 head + **"재계획하지 말고 다음 항목을 실행하라"** 가 반드시 들어간다.
-
----
+디스패처도 더 이상 `stop`/`stop-failure`/`session-end`/`pre-compact` 를 받지 않는다 —
+스크립트 없는 이벤트를 계속 배선해 두면 관찰 훅은 GATING=0 이라 조용히 exit 0 하고,
+"배선돼 있는데 아무 일도 안 하는 훅" 이 된다. 그 상태가 실제로 있었다.
 
 ## 6. 디스패처 fail-closed
 

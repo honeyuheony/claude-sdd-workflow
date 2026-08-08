@@ -504,76 +504,34 @@ class TestPlanGate(HookCase):
         os.unlink(plan.plan_path(self.root, self.FEATURE))
         self.assertEqual(self.decision(self.gate()), "deny")
 
-    # ── plannotator 백엔드 (F-32 / F-33 / F-34) ────────────────────────────
-    def _declare_plannotator(self) -> None:
-        with open(os.path.join(self.root, ".sdd", "config.json"), "w", encoding="utf-8") as fh:
-            json.dump({"review": {"backend": "plannotator"}}, fh)
+    # ── 리뷰 백엔드 ────────────────────────────────────────────────────────
+    # 게이트는 리뷰 화면을 띄우지 않는다. 한때 "프롬프트가 사람에게 안 가는 모드에서는
+    # 게이트가 plannotator 를 직접 몬다" 는 경로가 있었고 그 테스트가 여기 있었다.
+    # 걷어낸 이유는 실측이다: ExitPlanMode 시점의 `permission_mode` 는 **언제나 `'plan'`**
+    # 이라 모드 분기가 한 번도 참이 되지 않았다. 화면 선택은 메인 세션의 판단이고,
+    # 승인 신호는 어느 화면을 쓰든 ExitPlanMode 하나다.
 
-    def _outcome_path(self, part: int) -> str:
-        body = plan.parse_parts(plan.read_plan(self.root, self.FEATURE))[part]
-        sha = plan.sha256_normalized(body)
-        return os.path.join(project.run_dir(self.root), "plannotator",
-                            sha[:16] + ".outcome.json")
+    def test_gate_never_spawns_a_process(self):
+        """게이트가 외부 프로세스를 띄우면 훅 타임아웃과 무한 deny 루프가 생긴다.
 
-    def _result_path(self, part: int) -> str:
-        return self._outcome_path(part).replace(".outcome.json", ".json")
-
-    def test_no_prompt_modes_cover_auto_and_dontask(self) -> None:
-        """실측 F-32: `auto`/`dontAsk` 에서도 PermissionRequest 훅은 발화하지 않는다.
-
-        예전에는 `bypassPermissions` 하나만 알고 있어서 `auto` 세션이 게이트를 그냥
-        통과하고 승인 레코드에 `backend:"plannotator"` 가 박혔다 — 돌지도 않은 리뷰다.
+        한때 게이트가 plannotator 를 detach 로 띄우고 URL 을 담아 deny 했다. 실측상
+        그 분기는 한 번도 참이 되지 않았고(모드가 언제나 `'plan'`), 값도 없었다 —
+        화면 선택은 메인 세션의 판단이고 승인 신호는 어느 화면을 쓰든 ExitPlanMode 하나다.
         """
-        import plan_gate  # noqa: F401  (events/ 는 sys.path 에 있다)
+        import plan_gate
 
-        for mode in ("bypassPermissions", "auto", "dontAsk"):
-            self.assertIn(mode, plan_gate.NO_PROMPT_MODES, "%s 가 빠져 있다" % mode)
+        source = open(plan_gate.__file__, encoding="utf-8").read()
+        for banned in ("import subprocess", "Popen", "NO_PROMPT_MODES", "start_new_session"):
+            self.assertNotIn(banned, source,
+                             "게이트가 %r 를 다시 들고 있다 — 화면 구동은 게이트의 일이 아니다"
+                             % banned)
 
-    def test_no_prompt_mode_degrades_to_native_when_plannotator_unavailable(self) -> None:
-        """리뷰 화면을 못 띄워도 **거부하지 않는다** (F-34).
-
-        승인의 위조 불가능성은 PostToolUse 가 여전히 보장하고 잃는 것은 주석 UI 뿐이다.
-        대신 그 사실이 판정 아티팩트에 남아야 한다 — 그래야 backend 를 정직하게 적는다.
-        """
-        self._declare_plannotator()
-        self.ticket(2)
-        self.assertPass(self.gate(permission_mode="auto"))
-        outcome = json.load(open(self._outcome_path(2), encoding="utf-8"))
-        self.assertEqual("native", outcome["backend"])
-        self.assertEqual("unavailable", outcome["decision"])
-        self.assertTrue(outcome.get("reason"), "강등 사유가 비어 있으면 침묵 강등이다")
-
-    def test_no_prompt_mode_passes_on_recorded_approval(self) -> None:
-        """사용자가 브라우저에서 승인해 result-file 이 생긴 뒤의 재호출은 통과한다."""
-        self._declare_plannotator()
-        self.ticket(2)
-        result = self._result_path(2)
-        os.makedirs(os.path.dirname(result), exist_ok=True)
-        with open(result, "w", encoding="utf-8") as fh:
-            json.dump({"decision": "approved"}, fh)
-        self.assertPass(self.gate(permission_mode="auto"))
-        outcome = json.load(open(self._outcome_path(2), encoding="utf-8"))
-        self.assertEqual(("plannotator", "approved", "gate"),
-                         (outcome["backend"], outcome["decision"], outcome["via"]))
-
-    def test_no_prompt_mode_denies_on_recorded_rejection(self) -> None:
-        self._declare_plannotator()
-        self.ticket(2)
-        result = self._result_path(2)
-        os.makedirs(os.path.dirname(result), exist_ok=True)
-        with open(result, "w", encoding="utf-8") as fh:
-            json.dump({"decision": "changes_requested"}, fh)
-        proc = self.gate(permission_mode="auto")
-        self.assertEqual("deny", self.decision(proc))
-        self.assertFalse(os.path.exists(result), "판정을 소비하지 않으면 다음 제출이 같은 답을 재사용한다")
-
-    def test_plannotator_backend_in_normal_mode_allows_ticket_path(self) -> None:
-        """`default` 는 프롬프트가 사람에게 가므로 플러그인 훅에 맡기고 게이트는 비켜선다."""
-        self._declare_plannotator()
-        self.ticket(2)
-        self.assertPass(self.gate(permission_mode="default"))
-        self.assertFalse(os.path.exists(self._outcome_path(2)),
-                         "대화형 모드에서는 게이트가 리뷰를 몰지 않는다")
+    def test_ticket_passes_regardless_of_permission_mode(self):
+        """모드가 무엇이든 티켓이 유효하면 통과한다. 게이트는 모드로 갈라지지 않는다."""
+        for mode in ("auto", "default", "plan", "bypassPermissions"):
+            with self.subTest(mode=mode):
+                self.ticket(2)
+                self.assertPass(self.gate(permission_mode=mode))
 
     def test_other_tool_name_is_ignored(self) -> None:
         self.assertPass(self.gate(tool_name="Bash"))

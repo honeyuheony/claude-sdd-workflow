@@ -20,23 +20,16 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-# 권한 프롬프트가 **사람에게 가지 않는** 모드 (F-32). 바이너리 실측 enum 은
-# acceptEdits/auto/bypassPermissions/default/dontAsk/plan 여섯이고, 설명은 이렇다:
-#   'auto'              - Use a model classifier to approve/deny permission prompts.
-#   'dontAsk'           - Don't prompt for permissions, deny if not pre-approved.
-#   'bypassPermissions' - Bypass all permission checks.
-# plannotator 는 `PermissionRequest` 훅으로 붙으므로 이 셋에서는 **발화조차 하지 않는다**
-# (실측: auto 모드에서 승인했는데 plannotator 세션이 하나도 만들어지지 않았다).
-# 예전에는 bypassPermissions 하나만 알고 있어서, auto 모드가 게이트를 그냥 통과하고
-# 승인 레코드에 `backend:"plannotator"` 가 박혔다 — 돌지도 않은 리뷰를 돌았다고 적는 거짓 보증.
-NO_PROMPT_MODES = ("bypassPermissions", "auto", "dontAsk")
 PASS_SENTINEL = '{"sddHookDecision":"pass"}'
 HEAD = "[SDD plan-gate] 거부: 계획 승인 게이트"
 
-#: plannotator 준비를 기다리는 상한. 훅 타임아웃(디스패처 20s)보다 넉넉히 짧아야 한다.
-PLANNOTATOR_READY_S = 12.0
-PLANNOTATOR_POLL_S = 0.25
-_URL_RE = None  # 지연 컴파일 (import 비용을 게이트 평시 경로에 얹지 않는다)
+# 이 게이트는 **리뷰 화면을 띄우지 않는다.** 한때 "권한 프롬프트가 사람에게 가지 않는
+# 모드에서는 게이트가 plannotator 를 직접 몬다" 는 경로가 있었으나 걷어냈다. 이유 둘:
+#   1. 실측상 발화하지 않았다. ExitPlanMode 시점의 `permission_mode` 는 **언제나 `'plan'`**
+#      이다(플랜모드 자체가 하나의 권한 모드다). 그래서 모드 분기가 한 번도 참이 되지 않았다.
+#   2. 값이 없었다. 화면을 어디에 띄울지는 메인 세션이 판단하면 되는 일이고(로컬이면
+#      plannotator, 원격·모바일이면 Artifact), **승인 신호는 어느 쪽이든 ExitPlanMode 하나**다.
+# 사용자 입장에서 할 일은 "보고 승인한다" 뿐이고, 그 신호는 환경과 무관하게 동일하다.
 
 
 def _pass() -> int:
@@ -66,137 +59,6 @@ def _ticket(plan, root: str, session_id: str):
         return part, data
     return None
 
-
-def _backend(project, root: str, session_id: str) -> str:
-    """판정은 `project.review_backend()` 하나다. 여기서 다시 판정하지 않는다.
-
-    예전에는 `caps.json` 을 읽었는데 그 파일의 **산출자가 존재하지 않아** 언제나 native 로
-    떨어졌다. 같은 질문에 `sdd doctor` 는 `plannotator()` 로 "있다" 고 답해 두 답이 갈렸다.
-    """
-    del session_id  # 백엔드는 세션에 따라 달라지지 않는다
-    return project.review_backend(root)
-
-
-# ── plannotator 리뷰 구동 (F-32 / F-33 / F-34) ──────────────────────────────
-# `PermissionRequest` 가 죽는 모드에서는 게이트가 리뷰를 **직접 몬다**. `PreToolUse` 는
-# 모든 권한 모드에서 발화하므로(F-10) 이것이 모드 독립적인 유일한 경로다.
-#
-# 동기 호출은 금지다: 훅의 stderr 는 사용자에게 보이지 않으므로 리뷰 URL 이 증발하고
-# 세션이 타임아웃까지 조용히 멈춘다. 그래서 detach → URL 파싱 → **deny 메시지에 URL 을 실어**
-# 사용자에게 보낸다. 사용자가 승인하면 result-file 이 생기고, 모델이 ExitPlanMode 를
-# 다시 호출할 때 그것을 읽어 통과시킨다.
-#
-# 이 함수군이 쓰는 것은 `.sdd/run/plannotator/**` 의 **일회성 리뷰 아티팩트뿐**이다.
-# state.json 도 review/part-N.json 도 쓰지 않는다 — D-22 의 불변은 그대로다.
-def _review_dir(project, root: str) -> str:
-    return os.path.join(project.run_dir(root), "plannotator")
-
-
-def _review_paths(project, root: str, body_sha: str):
-    base = os.path.join(_review_dir(project, root), body_sha[:16])
-    return base + ".json", base + ".log"
-
-
-def _read_url(log_path: str):
-    global _URL_RE
-    if _URL_RE is None:
-        import re
-        _URL_RE = re.compile(r"https?://(?:localhost|127\.0\.0\.1)[:/][^\s]*")
-    try:
-        with open(log_path, "r", encoding="utf-8", errors="replace") as handle:
-            text = handle.read()
-    except OSError:
-        return None
-    hit = _URL_RE.search(text)
-    return hit.group(0) if hit else None
-
-
-def _spawn_plannotator(project, root: str, target: str, result_path: str, log_path: str):
-    """detach 로 띄우고 URL 이 잡힐 때까지 짧게 기다린다. 반환: (url, error).
-
-    "쓸 수 있는가" 판정은 `project.plannotator()` **한 곳**이다. 여기서 `which` 를 다시
-    부르면 판정처가 둘이 되고, `$SDD_PLANNOTATOR=0` 같은 오버라이드가 한쪽에만 먹는다
-    (테스트가 실제 서버를 띄워 버리는 사고가 정확히 그 경로였다).
-    """
-    import subprocess
-    import time
-
-    if not project.plannotator(root):
-        return None, "plannotator 를 쓸 수 없다 (미설치이거나 $SDD_PLANNOTATOR 로 꺼져 있다)"
-    os.makedirs(os.path.dirname(log_path), exist_ok=True)
-    try:
-        with open(log_path, "wb") as errfh:
-            subprocess.Popen(
-                ["plannotator", "annotate", target, "--gate", "--json",
-                 "--require-approval", "--result-file", result_path],
-                cwd=root, stdin=subprocess.DEVNULL, stdout=errfh, stderr=errfh,
-                start_new_session=True)
-    except Exception as exc:                      # noqa: BLE001 — 기동 실패는 강등이지 deny 가 아니다
-        return None, "plannotator 를 띄울 수 없다: %s" % exc
-    deadline = time.time() + PLANNOTATOR_READY_S
-    while time.time() < deadline:
-        url = _read_url(log_path)
-        if url:
-            return url, None
-        time.sleep(PLANNOTATOR_POLL_S)
-    return None, "plannotator 가 %.0f초 안에 리뷰 URL 을 내지 않았다" % PLANNOTATOR_READY_S
-
-
-def _record_outcome(io, project, root: str, body_sha: str, **fields) -> None:
-    """`plan_record` 가 `backend` 를 정직하게 적을 수 있게 판정 근거를 남긴다."""
-    path = os.path.join(_review_dir(project, root), body_sha[:16] + ".outcome.json")
-    try:
-        io.write_json(path, dict(fields, plan_body_sha256=body_sha, at=io.now_iso()))
-    except Exception as exc:                      # noqa: BLE001 — 기록 실패가 게이트를 막지 않는다
-        io.log("plan-gate: 리뷰 판정을 남기지 못했다: %s" % exc, root)
-
-
-def _drive_review(io, project, plan, root: str, feature: str, part: int, body: str):
-    """반환: ("approved"|"rejected"|"pending"|"unavailable", 사용자에게 보일 문구)."""
-    body_sha = plan.sha256_normalized(body)
-    result_path, log_path = _review_paths(project, root, body_sha)
-
-    decided = io.read_json(result_path, default=None)
-    if isinstance(decided, dict) and decided.get("decision"):
-        verdict = str(decided["decision"]).lower()
-        if verdict == "approved":
-            _record_outcome(io, project, root, body_sha,
-                            backend="plannotator", decision="approved", via="gate")
-            return "approved", ""
-        _record_outcome(io, project, root, body_sha,
-                        backend="plannotator", decision=verdict, via="gate")
-        try:
-            os.unlink(result_path)      # 다음 제출은 새 리뷰다
-        except OSError:
-            pass
-        return "rejected", "plannotator 리뷰 판정: %s" % verdict
-
-    target = os.path.relpath(plan.plan_path(root, feature), root)
-    url, error = _spawn_plannotator(project, root, target, result_path, log_path)
-    if error:
-        _record_outcome(io, project, root, body_sha,
-                        backend="native", decision="unavailable", reason=error)
-        return "unavailable", error
-    return "pending", "\n".join([
-        "  feature : %s   Part %d" % (feature, part),
-        "  문서    : %s" % target,
-        "",
-        "리뷰 화면을 열었다. **브라우저에서 이 주소를 열고 검토·승인하라**:",
-        "",
-        "    %s" % url,
-        "",
-        "승인하면 판정이 기록된다. 그 뒤 ExitPlanMode 를 **다시 호출**하면 통과한다.",
-        "(이 세션의 권한 모드에서는 plannotator 플러그인 훅이 발화하지 않으므로",
-        " 게이트가 리뷰를 직접 몰고 있다.)",
-        "",
-        "**이 주소를 열 수 없는 환경이면**(원격 세션·모바일·Remote Control) 다음으로 진행한다:",
-        "",
-        "    SDD_PLANNOTATOR=0 을 세션 환경에 두고 ExitPlanMode 를 다시 호출한다",
-        "",
-        "그러면 백엔드가 native 로 떨어지고 승인 레코드에 그 사실이 박힌다. 계획은 여전히",
-        "Artifact 로 읽을 수 있고(리뷰 커맨드 §2), 승인 자체는 사람이 하므로 보증은 그대로다 —",
-        "잃는 것은 주석 UI 뿐이다. **같은 deny 를 반복해서 받지 마라. 문은 여기 있다.**",
-    ])
 
 
 def _deny_body(plan, statuses, feature: str, root: str) -> str:
@@ -240,47 +102,12 @@ def main() -> int:
 
     from lib import plan
 
-    mode = str(event.get("permission_mode") or "")
-    backend = _backend(project, root, session_id)
-    degraded = backend == "plannotator" and mode in NO_PROMPT_MODES
-
     ticket = _ticket(plan, root, session_id)
     if ticket is not None:
         part, data = ticket
-        if degraded:
-            # `PermissionRequest` 가 발화하지 않는 모드다(F-32). 예전에는 여기서 무조건 거부하고
-            # "대화형 세션에서 다시 하라" 고 돌려보냈다. 이제는 게이트가 리뷰를 **직접 몬다** —
-            # `PreToolUse` 는 모든 권한 모드에서 발화하므로 이 경로가 모드 독립적이다(F-33).
-            try:
-                md_now = plan.read_plan(root, feature)
-                body = plan.parse_parts(md_now).get(part)
-            except Exception as exc:              # noqa: BLE001
-                return io.deny("%s\n\n  Part %d 본문을 읽을 수 없다: %s" % (HEAD, part, exc))
-            if body is None:
-                return io.deny("%s\n\n  plan.md 에 Part %d 본문이 없다" % (HEAD, part))
-
-            verdict, note = _drive_review(io, project, plan, root, feature, part, body)
-            if verdict == "approved":
-                io.log("plan-gate 통과: 게이트 주도 plannotator 승인 part=%s feature=%s"
-                       % (part, feature), root)
-                return _pass()
-            if verdict in ("pending", "rejected"):
-                io.log("plan-gate 보류(%s): part=%s feature=%s mode=%s"
-                       % (verdict, part, feature, mode), root)
-                return io.deny("\n".join([
-                    HEAD, "",
-                    "  permission_mode : %s" % mode,
-                    "  backend         : plannotator (게이트 주도)",
-                    "", note]))
-            # unavailable — 리뷰 화면을 띄울 수 없다. **거부하지 않는다.**
-            # 승인의 위조 불가능성은 PostToolUse 가 여전히 보장하고(F-34), 잃는 것은 주석 UI 뿐이다.
-            # 잃었다는 사실은 리뷰 판정 아티팩트에 남아 `plan_record` 가 backend:"native" 로 적는다.
-            io.log("plan-gate 강등: plannotator 리뷰 불가 — native 로 진행한다 (%s)" % note, root)
-            return _pass()
-
-        io.log("plan-gate 통과: 사이클 제출 티켓 part=%s round=%s feature=%s "
-               "mode=%r backend=%s degraded=%s"
-               % (part, data.get("round"), feature, mode, backend, degraded), root)
+        io.log("plan-gate 통과: 사이클 제출 티켓 part=%s round=%s feature=%s mode=%r"
+               % (part, data.get("round"), feature,
+                  str(event.get("permission_mode") or "")), root)
         return _pass()  # 3. 티켓 유효 — 소비는 plan_record 가 한다
 
     try:
@@ -294,9 +121,6 @@ def main() -> int:
         return io.deny("%s\n\n  승인 레코드를 판정할 수 없다: %s" % (HEAD, exc))
 
     if plan.all_approved(statuses):
-        if degraded:
-            io.log("plan-gate 고지: 승인 레코드가 native/비대화형 경로로 생성됨 (feature=%s)"
-                   % feature, root)
         return _pass()  # 4. 전부 approved + 해시 일치 — 상태 전이는 하지 않는다(D-22)
 
     return io.deny(_deny_body(plan, statuses, feature, root))  # 5.

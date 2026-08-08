@@ -59,7 +59,11 @@ def _lines_for(feature: str, state, residue_n: int) -> "list":
     if verdict:
         rows.append("  마지막 판정: %s" % (verdict.get("verdict") or verdict))
     if residue_n:
-        rows.append("  미소비 residue %d건" % residue_n)
+        # 처분 명령을 함께 인쇄한다. 이 경고는 스스로 사라지지 않는다 — `sdd residue --consume`
+        # 이 유일한 소비 경로이고, 그것을 부르지 않으면 매 세션 같은 줄이 다시 나온다.
+        rows.append("  미소비 residue %d건 — `sdd residue` 로 보고 "
+                    "`sdd residue --consume <goal_id|파일명|all> --reason R` 로 처분한다"
+                    % residue_n)
     if phase == "plan":
         rows.append("  다음: 4파트 승인이 남았다 → `/sdd:review <N>`")
     elif phase in ("planned", "implementing"):

@@ -682,9 +682,12 @@ def _final_cmd(ctx: Ctx) -> Optional[str]:
 
 
 def cmd_build(ctx: Ctx) -> Dict[str, Any]:
-    feat = ctx.feature()
+    # ★ 중단은 feature 해석보다 **먼저** 온다. 정리가 가장 필요한 상황이 진행 중인 feature
+    #   두 개 + 새 세션이고, 거기서 `ctx.feature()` 가 먼저 돌면 모호하다며 exit 2 로 죽어
+    #   `--abort` 가 정확히 필요한 순간에 실패했다. cmd_abort 는 feature 를 optional 로 다룬다.
     if ctx.flag("abort"):
         return cmd_abort(ctx)      # 복구 경로는 예산을 요구하지 않는다
+    feat = ctx.feature()
     # 안전 바닥: 무인 등급에서 비용 상한 없이 자식을 띄우지 않는다.
     # build 는 자식을 **여러 개 동시에** 띄우므로 상한이 없으면 소진 지점이 없다.
     # assist 등급은 사람이 지켜보고 있으므로 요구하지 않는다.

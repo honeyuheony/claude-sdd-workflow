@@ -32,8 +32,10 @@ if TYPE_CHECKING:  # 순환 import 방지 — 런타임에는 Ctx 를 duck-typin
 CLAUDE_MD_MAX, SKILL_MAX, CMD_MAX, AGENT_MAX = 4_000, 2_000, 1_500, 700
 SESSION_START_BUDGET, ALWAYS_LOADED_MAX, ADOPTION_COST_MAX = 2_000, 10_500, 400
 
-#: 축소판은 **게이팅 훅만** 배선한다. 관측용 Stop/Session/PreCompact 는 걷어냈다.
-EXPECTED_HOOKS = {"PreToolUse": 3, "PostToolUse": 1}
+#: 축소판이 실제로 배선하는 훅 (`template/.claude/settings.json.tmpl` 의 실측값).
+#: 관측용 Stop/StopFailure/SessionEnd/PreCompact 는 걷어냈고 SessionStart 브리핑만 남았다.
+EXPECTED_HOOKS = {"PreToolUse": 3, "PostToolUse": 1, "SessionStart": 1}
+EXPECTED_HOOK_TOTAL = sum(EXPECTED_HOOKS.values())
 HOOK_CMD_PREFIX = "$CLAUDE_PROJECT_DIR/.claude/hooks/sdd/sdd-hook.sh "
 GITIGNORE_BEGIN, GITIGNORE_END = "# >>> sdd v2 >>>", "# <<< sdd v2 <<<"
 
@@ -303,7 +305,8 @@ def cmd_doctor(ctx: "Ctx") -> Dict[str, Any]:
                for g in groups for h in (g.get("hooks") or [])
                if not str(h.get("command") or "").startswith(HOOK_CMD_PREFIX)]
         _check(checks, "hooks", "ok" if got == EXPECTED_HOOKS and not bad else "fail",
-               "훅 배선 %s" % ("정상 9개" if got == EXPECTED_HOOKS else "불일치"),
+               "훅 배선 %s" % ("정상 %d개" % EXPECTED_HOOK_TOTAL
+                             if got == EXPECTED_HOOKS else "불일치"),
                expected=EXPECTED_HOOKS, got=got, bad_commands=bad)
     for rel, absent in ((".claude/hooks/sdd/sdd-hook.sh", "fail"),
                         (".claude/hooks/sdd/sdd", "fail"),

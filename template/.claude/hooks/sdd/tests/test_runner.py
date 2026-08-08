@@ -517,6 +517,26 @@ class TestCliProcess(SddTestCase):
         self.assertEqual(0, payload["remaining"])
         self.assertTrue(json.loads(open(path, encoding="utf-8").read())["consumed_at"])
 
+    def test_build_abort_runs_before_feature_resolution(self) -> None:
+        """`sdd build --abort` 는 feature 가 모호해도 정리한다.
+
+        정리가 가장 필요한 상황이 정확히 **진행 중인 feature 두 개 + 새 세션**이다.
+        예전에는 `cmd_build` 가 `ctx.feature()` 를 먼저 불러 그 상황에서만 exit 2 로
+        죽었다 — 복구 경로가 복구가 필요한 순간에 실패했다. `cmd_abort` 는 feature 를
+        optional 로 다루므로 순서만 뒤집으면 된다.
+        """
+        root = self.project()
+        for name in ("001-a", "002-b"):
+            os.makedirs(os.path.join(root, "specs", name), exist_ok=True)
+        # 대조군: 같은 모호함에서 `build` 자체는 여전히 exit 2 로 끊긴다.
+        plain = self.run_cli(root, "build")
+        self.assertEqual(2, plain.returncode, plain.stdout)
+        proc = self.run_cli(root, "build", "--abort")
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        payload = json.loads(proc.stdout)
+        self.assertTrue(payload["ok"])
+        self.assertIn("run_id", payload)
+
     def test_unresolvable_root_exits_3_with_json(self) -> None:
         proc = self.run_cli(self.tmpdir, "status")
         self.assertEqual(3, proc.returncode)

@@ -298,6 +298,20 @@ specs/*/review/**             ← 승인 레코드 (D-12)
 specs/*/verify/**             ← verdict
 specs/*/state-snapshot.json
 ```
+
+**`.sdd/**` 차단에는 구멍이 하나 있었다.** write-guard 가 후킹하는 것은 Write/Edit **도구**라
+러너 프로세스가 파이썬으로 직접 쓰는 것은 보이지 않는다. `sdd config set` 이 바로 그 경로다.
+그리고 settable 키 중 `bootstrap.command`·`verify.batch`·`verify.final` 은 값이
+`subprocess.run(..., shell=True)` 로 **그대로 실행된다**(`schedule.run_verify`).
+
+즉 무장 중인 자식이 `sdd config set verify.final <임의 셸>` 한 줄이면, 그 값을 잠시 뒤
+**부모가** 리스 없이 레포 루트에서 실행했다 — 리스 범위·리다이렉션 금지·인라인 스크립트
+금지가 한 홉에 우회됐다. `bash_guard` 는 이것을 쓰기로 보지 않는다.
+
+지금은 `runner._assert_not_armed_for_exec_key()` 가 **무장 중 실행형 키 변경을 거부**한다.
+키를 뺏지는 않는다 — `sdd init` 이 쓴 config 를 모델이 고칠 수 있어야 한다는 요구가
+그대로 있기 때문이다. 무장 여부의 근거는 `.sdd/enforce.json` 이라 자식이 지울 수 없고,
+읽지 못하면 거부한다(fail-closed).
 그리고 `.claude` / `.sdd` / `.mcp` **디렉토리 자체**를 겨냥한 명령도 거부한다
 (`**` 는 1세그먼트 이상을 요구하므로 `rsync -a evil/ .claude/`, `tar -C .claude` 가 glob 을 빠져나갔다).
 

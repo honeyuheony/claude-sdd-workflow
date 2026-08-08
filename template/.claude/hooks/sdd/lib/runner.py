@@ -379,6 +379,10 @@ CONFIG_SETTABLE: Tuple[str, ...] = (
     "review.backend", "review.cycles",
     "test_lease.enabled",
 )
+#: 값이 셸에서 **그대로 실행되는** 키. `schedule.run_verify` 가 `subprocess.run(..., shell=True)`
+#: 로 넘긴다. 모델이 고칠 수 있어야 하는 키이기도 하다(`sdd init` 이 쓴 config 를 모델이
+#: 고치지 못하던 결함의 해법이 `sdd config` 였다) — 그래서 **뺏지 않고 무장 중에만 얼린다**.
+CONFIG_EXEC_KEYS = frozenset(("bootstrap.command", "verify.batch", "verify.final"))
 #: 사람만 바꾼다. 전부 **안전 바닥**이거나 그 판정 입력이다.
 CONFIG_HUMAN_ONLY_HINT = (
     "budget.* 는 무인 실행의 비용 바닥이고, isolation.* 는 격리 티어 판정 입력이며, "
@@ -410,6 +414,38 @@ def _assert_not_weakening(path: str, value: Any) -> None:
         raise RunnerError("verify.final 을 비울 수 없다 — 최종 패스가 페이즈 종료의 증명이다(D-32)", 2)
     if path.startswith("concurrency.") and (not isinstance(value, (int, float)) or value < 1):
         raise RunnerError("%s 는 1 이상의 수여야 한다" % path, 2)
+
+
+def _assert_not_armed_for_exec_key(ctx: Ctx, key: str) -> None:
+    """무장 중에는 실행형 키를 얼린다 — 강제 구간 탈출로를 막는다.
+
+    `/sdd:build` 가 도는 동안이 이 하네스의 **유일한 실제 경계**다(CLAUDE.md). 그런데
+    자식이 `sdd config set verify.final <임의 셸>` 한 줄이면 그 경계를 넘을 수 있었다:
+
+      - `bash_guard` 는 이것을 리다이렉션으로도 인라인 스크립트로도 보지 않는다.
+      - 파일을 쓰는 것은 러너 프로세스라 `write_guard` 도 보지 못한다 (Write/Edit 만 후킹한다).
+      - 그 값을 잠시 뒤 **부모가** `shell=True` 로, 리스 없이, 레포 루트에서, 전체 환경과
+        함께 실행한다 (`schedule.run_verify`).
+
+    결과적으로 리스 범위·리다이렉션 금지·인라인 스크립트 금지가 한 홉에 무의미해졌다.
+    무장 여부는 `.sdd/enforce.json` 이 근거라 자식이 지울 수 없다(`.sdd/**` 쓰기가 막힌다).
+    읽지 못하면 **거부한다** — 모르는 것을 통과로 접지 않는다 (fail-closed).
+    """
+    if key not in CONFIG_EXEC_KEYS:
+        return
+    try:
+        armed = project.armed(ctx.root)
+    except project.EnforceUnreadable as exc:
+        raise RunnerError(
+            "`%s` 는 셸에서 그대로 실행되는 값인데 무장 여부를 확인할 수 없다: %s\n"
+            "  확인되지 않으면 바꾸지 않는다." % (key, exc), 2) from exc
+    if armed:
+        raise RunnerError(
+            "`%s` 는 셸에서 그대로 실행되는 값이라 **무장 중에는 바꿀 수 없다** "
+            "(run_id=%s).\n"
+            "  빌드가 끝난 뒤에 바꾼다. 무장 중 변경을 허용하면 리스 범위·리다이렉션 금지·\n"
+            "  인라인 스크립트 금지가 한 홉으로 우회된다 — 자식이 값을 심고 부모가 실행한다."
+            % (key, armed.get("run_id")), 2)
 
 
 def cmd_config(ctx: Ctx) -> Dict[str, Any]:
@@ -455,6 +491,7 @@ def cmd_config(ctx: Ctx) -> Dict[str, Any]:
     if isinstance(before, str) and not isinstance(value, str):
         value = raw
     _assert_not_weakening(key, value)
+    _assert_not_armed_for_exec_key(ctx, key)
     node = current
     for part in parts[:-1]:
         nxt = node.get(part)

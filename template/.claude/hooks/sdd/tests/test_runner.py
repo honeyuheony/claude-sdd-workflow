@@ -407,6 +407,68 @@ class TestDoctorNativeReview(SddTestCase):
         self.assertEqual(summary["info"], len(out["infos"]))
 
 
+class TestConfigExecKeysAreFrozenWhileArmed(SddTestCase):
+    """시큐리티 리뷰에서 나온 강제 구간 탈출 경로를 닫는다.
+
+    `verify.final`·`verify.batch`·`bootstrap.command` 의 값은 `subprocess.run(..., shell=True)`
+    로 **그대로 실행된다**(`schedule.run_verify`). 그리고 이 셋은 모델이 고칠 수 있는 키다
+    (결함 ⑥ — `sdd init` 이 쓴 config 를 모델이 못 고치던 문제를 그렇게 풀었다).
+
+    문제는 무장 구간이다. `/sdd:build` 가 도는 동안이 이 하네스의 **유일한 실제 경계**인데,
+    자식이 `sdd config set verify.final <임의 셸>` 한 줄이면 그 경계를 넘는다:
+    `bash_guard` 는 이것을 리다이렉션으로도 인라인 스크립트로도 보지 않고, 파일을 쓰는 것은
+    러너 프로세스라 `write_guard` 도 보지 못한다. 그 값을 잠시 뒤 **부모가** 리스 없이
+    레포 루트에서 실행한다. 리스 범위·리다이렉션·인라인 스크립트 금지가 한 홉에 무의미해진다.
+
+    그래서 키를 뺏는 대신 **무장 중에만 얼린다** — ⑥ 의 해법은 살리고 탈출로만 막는다.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.root = self.project()
+        with open(os.path.join(self.root, ".sdd", "config.json"), "w", encoding="utf-8") as fh:
+            json.dump({"schema": 2, "project": {"pr_base": "develop"},
+                       "bootstrap": {"command": "true"},
+                       "verify": {"final": "uv run pytest -q",
+                                  "batch": [{"cmd": "uv run pytest -q", "test_lease": False}]}}, fh)
+
+    def _set(self, key, value):
+        return runner.cmd_config(runner.Ctx(self.root, {}, ["set", key, value], []))
+
+    def test_exec_keys_are_settable_while_disarmed(self):
+        """평시에는 그대로 고칠 수 있어야 한다 — ⑥ 의 해법을 되돌리지 않는다."""
+        self.assertIsNone(project.armed(self.root))
+        out = self._set("verify.final", "bash tests/run-all.sh")
+        self.assertTrue(out["ok"])
+        self.assertEqual("bash tests/run-all.sh", out["after"])
+
+    def test_exec_keys_are_refused_while_armed(self):
+        schedule.arm(self.root, "r_armed", os.getpid())
+        for key, value in (("verify.final", "echo pwned"),
+                           ("bootstrap.command", "echo pwned"),
+                           ("verify.batch", '[{"cmd": "echo pwned"}]')):
+            with self.assertRaises(runner.RunnerError, msg=key) as caught:
+                self._set(key, value)
+            self.assertEqual(2, caught.exception.exit_code)
+        # 거부는 파일에 아무것도 남기지 않는다 — 일부만 반영되면 그게 더 나쁘다.
+        cfg = project.load_config(self.root)
+        self.assertNotIn("pwned", json.dumps(cfg, ensure_ascii=False))
+
+    def test_non_exec_keys_still_work_while_armed(self):
+        """무장 중이라고 전부 잠그지 않는다. 실행되지 않는 값은 그대로 둔다."""
+        schedule.arm(self.root, "r_armed", os.getpid())
+        out = self._set("project.pr_base", "main")
+        self.assertTrue(out["ok"])
+        self.assertEqual("main", out["after"])
+
+    def test_unreadable_enforce_record_refuses_fail_closed(self):
+        """무장 여부를 **알 수 없으면** 거부한다. 모르는 것을 통과로 접지 않는다."""
+        with open(project.enforce_path(self.root), "w", encoding="utf-8") as handle:
+            handle.write("{ 이건 JSON 이 아니다")
+        with self.assertRaises(runner.RunnerError):
+            self._set("verify.final", "echo pwned")
+
+
 class TestCliProcess(SddTestCase):
     """실제 프로세스로 돌려 출력 계약(JSON 1개)과 exit code 를 확인한다."""
 

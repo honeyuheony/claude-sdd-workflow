@@ -19,9 +19,10 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from conftest import SddTestCase, git, make_project  # noqa: E402
 
-from lib import aggregate, verify  # noqa: E402
+from lib import aggregate, project, runner, state, verify  # noqa: E402
 
 HAS_GIT = shutil.which("git") is not None
+FEATURE_ID = "007-demo"
 
 
 def judge_result(dim, score, findings=()):
@@ -369,6 +370,71 @@ class TestVerifyLayers(SddTestCase):
 
 
 @unittest.skipUnless(HAS_GIT, "git 없음")
+class TestBatchLayerReachesTheVerdict(SddTestCase):
+    """코드 리뷰에서 나온 critical: **배치 레이어가 판정에 도달하지 않았다.**
+
+    `cmd_verify` 는 `ac_records = acs["results"] + [coverage if enabled]` 만 집계에 넣고
+    `batch["ok"]`/`batch["failed"]` 는 아무도 소비하지 않았다. `batch["results"]` 는
+    증거 렌더용 `results` 로만 흘렀다.
+
+    결과: `config.verify.batch` 의 pytest·ruff·mypy 가 exit 1 이어도 AC 만 통과하면
+    `verdict: PASS` → `report.ok: True` → `gate_allows_close` 통과 → `/sdd:close` 가
+    **테스트가 깨진 채로 PR 을 연다.**
+
+    바로 위 주석이 "판정은 AC 와 배치로만 이뤄졌다" 고 말하는데 코드가 그것을 배신했다.
+    저지 레이어가 구조적으로 없는 이 하네스에서 배치는 판정의 **절반**이다.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.root = make_project(self.tmpdir, "proj")
+
+    def _state(self, ac_cmd="exit 0"):
+        st = state.new_state(FEATURE_ID, "demo", "데모")
+        st["phase"] = "implementing"
+        st["acs"] = [{"id": "AC-01", "title": "통과하는 AC", "class": "functionality",
+                      "must_pass": True, "verify": ac_cmd, "expect_exit": 0,
+                      "status": "UNVERIFIED"}]
+        state.save(self.root, st, "test")
+        return st
+
+    def _verify(self, batch_cmd):
+        cfg = project.load_config(self.root)
+        cfg.setdefault("verify", {})["batch"] = [{"cmd": batch_cmd, "test_lease": False}]
+        cfg["verify"]["final"] = "exit 0"
+        cfg.setdefault("verify", {}).setdefault("coverage", {})["enabled"] = False
+        ctx = runner.Ctx(self.root, {"feature": FEATURE_ID}, [], [])
+        ctx.cfg = cfg
+        return runner.cmd_verify(ctx)
+
+    def test_failing_batch_command_cannot_produce_pass(self):
+        self._state()
+        report = self._verify("exit 1")
+        self.assertFalse(report["batch"]["ok"])
+        self.assertNotEqual(report["verdict"]["verdict"], aggregate.PASS,
+                            "배치가 exit 1 인데 PASS 가 났다 — 게이트가 장식이다")
+        self.assertFalse(report["ok"])
+        allowed, _ = aggregate.gate_allows_close(report["verdict"])
+        self.assertFalse(allowed, "close 게이트가 깨진 배치를 통과시켰다")
+
+    def test_failing_batch_is_named_in_the_verdict(self):
+        """무엇이 실패했는지 판정에 남아야 한다 — 이름 없는 FAIL 은 고칠 수 없다."""
+        self._state()
+        report = self._verify("exit 1")
+        ids = [a["id"] for a in report["verdict"]["acs"]]
+        self.assertTrue(any(str(i).startswith("BATCH") for i in ids), ids)
+        self.assertTrue(report["verdict"]["must_pass_failures"])
+
+    def test_passing_batch_still_passes(self):
+        """반대편 단언 — 통과하는 배치가 판정을 막지 않는다."""
+        self._state()
+        report = self._verify("exit 0")
+        self.assertTrue(report["batch"]["ok"])
+        self.assertEqual(report["verdict"]["verdict"], aggregate.PASS,
+                         report["verdict"].get("reason"))
+        self.assertTrue(report["ok"])
+
+
 class TestCoverageGate(SddTestCase):
     """커버리지 게이트 — 기본 OFF, 미달은 must-pass FAIL, 파싱 실패는 INCONCLUSIVE (A19)."""
 

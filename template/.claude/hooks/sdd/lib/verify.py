@@ -187,6 +187,47 @@ def batch(items: Sequence[Any], *, root: str, feature: str = "", fresh: bool = F
             "degradations": degradations}
 
 
+def batch_ac_records(result: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """배치 결과를 집계가 읽는 **must-pass AC 레코드**로 바꾼다.
+
+    코드 리뷰에서 나온 critical 의 수정이다. `cmd_verify` 는 `acs["results"]` 와 커버리지만
+    집계에 넣었고 `batch["ok"]`/`batch["failed"]` 는 **아무도 소비하지 않았다** —
+    `batch["results"]` 는 증거 렌더용으로만 흘렀다. 그래서 `config.verify.batch` 의
+    pytest·ruff·mypy 가 exit 1 이어도 AC 만 통과하면 `verdict: PASS` 가 나고
+    `/sdd:close` 가 **테스트가 깨진 채로 PR 을 열었다.**
+
+    저지 레이어가 구조적으로 없는 이 하네스에서 배치는 판정의 **절반**이다. 커버리지가
+    이미 "새 스키마가 아니라 AC 레코드 1건" 으로 들어가는 것과 같은 방식을 쓴다.
+
+    상태 매핑은 AC 레이어(`run_acs`)와 **같은 규칙**이다. 다르게 하면 같은 명령이 어느
+    레이어에 실렸는지에 따라 다른 판정을 받는다.
+    """
+    records: List[Dict[str, Any]] = []
+    for item in result.get("results") or []:
+        name = str(item.get("name") or "batch")
+        if name == COVERAGE_NAME:
+            continue          # 커버리지는 자기 레코드로 따로 들어간다 — 두 번 세지 않는다
+        entry = {"id": "BATCH:%s" % name, "class": "batch", "must_pass": True,
+                 "cmd": item.get("cmd"), "log_path": item.get("log_path"),
+                 "exit": item.get("exit"), "expect_exit": item.get("expect_exit")}
+        if not item.get("ok"):
+            entry.update(status=aggregate.AC_FAIL,
+                         reason="exit %s ≠ expect_exit %s"
+                                % (item.get("exit"), item.get("expect_exit")))
+            records.append(entry)
+            continue
+        body = _read_log(item.get("log_path") or "") or item.get("tail") or ""
+        vacuous = vacuity_reason(str(item.get("cmd") or ""), body,
+                                 item.get("exit"), item.get("expect_exit"))
+        if vacuous:
+            entry.update(status=aggregate.AC_INCONCLUSIVE, reason=vacuous)
+        else:
+            entry.update(status=aggregate.AC_PASS,
+                         reason="exit %s == expect_exit" % item.get("exit"))
+        records.append(entry)
+    return records
+
+
 # ── 커버리지 게이트 (config.verify.coverage) ────────────────────────────────
 def parse_coverage(output: str, pattern: Optional[str] = None) -> Tuple[Optional[float], str]:
     """출력에서 커버리지 퍼센트를 뽑는다. 실패는 `(None, 사유)` 다 — 절대 0% 로 접지 않는다.

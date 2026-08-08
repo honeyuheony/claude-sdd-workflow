@@ -784,8 +784,12 @@ def cmd_verify(ctx: Ctx) -> Dict[str, Any]:
 
     # 커버리지 게이트는 배치 레이어가 판정하고 여기서 **must-pass AC 로** 집계에 들어간다.
     # 새 스키마가 아니라 AC 레코드 1건이다 — 임계 미달은 FAIL, 파싱 실패는 INCONCLUSIVE.
+    # 배치 결과도 **must-pass AC 레코드로** 집계에 들어간다. 예전에는 `batch["ok"]` 를
+    # 아무도 소비하지 않아, `verify.batch` 의 pytest 가 exit 1 이어도 AC 만 통과하면
+    # PASS 가 났다 — 바로 위 주석이 "AC 와 배치로만 이뤄졌다" 고 말하는데 코드가 배신했다.
     coverage = batch.get("coverage") or {}
-    ac_records = list(acs["results"]) + ([coverage] if coverage.get("enabled") else [])
+    ac_records = (list(acs["results"]) + verify.batch_ac_records(batch)
+                  + ([coverage] if coverage.get("enabled") else []))
     verdict = aggregate.compute_verdict(judges, ac_records,
                                         {"required_dimensions": dims,
                                          "judges_expected": False})

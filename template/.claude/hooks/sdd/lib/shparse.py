@@ -18,6 +18,19 @@ class TokenizeError(ValueError):
     """따옴표 불균형·닫히지 않은 치환 등. 검사 불가 = 거부다."""
 
 
+class UnmodelledSyntax(TokenizeError):
+    """bash 를 충실히 흉내 낼 수 **없는** 구문. 해석하지 않고 모른다고 말한다.
+
+    `TokenizeError` 의 서브클래스인 것이 핵심이다. 호출자의 기존 `except TokenizeError`
+    가 수정 없이 이것을 잡아 DENY 로 접으므로 배선 변경이 0이고 회귀 위험이 없다.
+
+    이 예외의 존재 이유는 개별 흉내 결함을 다 고쳐도 bash 흉내는 끝나지 않는다는 것이다.
+    끝낼 수 없다면 **틀리는 방향이라도 안전해야** 한다 — 흉내 낼 수 있는 것은 흉내 내고,
+    못 하는 것은 통과시키지 않는다. 다만 backstop 은 **자기가 모른다는 것을 아는** 구문만
+    막는다. "모르는 줄도 모르는" 구문은 여전히 통과한다.
+    """
+
+
 # `&` 는 `>&2` / `&>` 와 구분이 필요하므로 SEPARATORS 에 넣지 않고 따로 다룬다.
 SEPARATORS = ";\n|()"
 WRAPPERS = ("eval", "exec", "base64", "source", "xargs")
@@ -101,6 +114,21 @@ def _walk(text: str) -> Tuple[List[str], List[str]]:
             if ch == "'":
                 quote = None
             i += 1; continue
+        if ch == "$" and quote is None and text[i + 1:i + 2] == "'":
+            # ANSI-C 인용. 셸은 `$'\x2eclaude'` 를 `.claude` 로 펴는데 우리는 `$\x2eclaude`
+            # 라는 리터럴로 읽어 **보호 경로 매칭을 통째로 놓친다**. `.claude/settings.local.json`
+            # 은 project settings 를 이기므로 그 한 경로가 가드 전체의 해제 수단이 된다.
+            #
+            # 해석하는 쪽(`\x`·`\u`·`\0` … 전체 구현)을 택하지 않은 이유는 그 구현이 틀리는
+            # 순간 **다시 fail-open** 이기 때문이다 — 지금 닫는 결함과 정확히 같은 종류의
+            # 위험을 새로 만든다. 거부는 틀릴 여지가 없고, 평문으로 다시 쓰면 즉시 통과한다.
+            #
+            # `quote is None` 이 조건인 것은 큰따옴표 안의 `$'` 는 ANSI-C 인용이 아니라
+            # 리터럴 두 글자이고, 작은따옴표 안(`echo '5$'`)은 위 분기가 이미 처리하기
+            # 때문이다. 인용 상태를 보지 않는 문자열 검사로 만들면 거기서 오탐이 난다.
+            raise UnmodelledSyntax(
+                "모델링할 수 없는 구문: ANSI-C 인용 `$'…'` 은 셸이 무엇으로 펼지 알 수 없다\n"
+                "  평문 따옴표로 다시 쓴다 (`$'\\x2econf'` → `.conf`). 검사 불가 = 거부다.")
         if ch in "$<>" and i + 1 < n and text[i + 1] == "(":
             close = _find_close_paren(text, i + 1)
             if ch in "<>":
@@ -305,6 +333,27 @@ def _consume_git_globals(rest: List[str]) -> List[str]:
     return out
 
 
+def _reject_env_split_string(flag: str) -> None:
+    """`env -S` / `env --split-string` 은 문자열을 **명령으로 다시 파싱**한다.
+
+    `env -S 'git push origin main'` 은 우리 눈에 인자 한 개짜리 `env` 지만 실제로는 `git`
+    실행이다. 충실히 흉내 내려면 파서를 그 문자열에 재귀 호출해야 하고, 그 경계(따옴표
+    처리·`\\c` 종료·`${VAR}` 확장)에서 또 틀린다. `bash -c` 를 `wrapped` 로 특별 취급하는
+    것과 같은 종류의 구문이므로 같은 방식으로 접는다.
+
+    `-S` 는 `-vS` 처럼 뭉쳐 올 수 있으므로 `has_short_flag` 로 푼다. 값을 받는 옵션의
+    **값**(`env -u S ...` 의 `S`)은 `-` 로 시작하지 않아 호출자의 루프가 여기까지 넘기지
+    않는다 — 그래서 오탐이 되지 않는다.
+    """
+    if flag == "--split-string" or flag.startswith("--split-string="):
+        pass
+    elif flag.startswith("--") or not has_short_flag([flag], "S"):
+        return
+    raise UnmodelledSyntax(
+        "모델링할 수 없는 구문: `env -S`/`--split-string` 은 문자열을 명령으로 다시 파싱한다\n"
+        "  `env` 없이 명령을 그대로 쓴다. 검사 불가 = 거부다.")
+
+
 def classify(toks: Sequence[str]) -> Dict[str, Any]:
     """→ `{tool, subcmd, flags, args, positional, argv, assigns, wrapped}`.
 
@@ -328,6 +377,7 @@ def classify(toks: Sequence[str]) -> Dict[str, Any]:
         if base == "env":
             idx += 1
             while idx < len(argv) and (ASSIGN_RE.match(argv[idx]) or argv[idx].startswith("-")):
+                _reject_env_split_string(argv[idx])
                 if ASSIGN_RE.match(argv[idx]):
                     key, _sep, val = argv[idx].partition("=")
                     assigns[key] = val

@@ -1048,5 +1048,70 @@ class TestLeaseFailureMessage(unittest.TestCase):
                 self.assertNotIn("--resume", msg)
 
 
+class TestUnmodellableSyntaxBackstop(GuardCase):
+    """AC-03: shparse 가 충실히 흉내 낼 수 없는 구문은 **통과시키지 않는다**.
+
+    개별 흉내 결함을 다 고쳐도 bash 흉내는 끝나지 않는다. 끝낼 수 없다면 틀리는 방향이라도
+    안전해야 한다 — 모델링 불가 구문은 해석하지 않고 DENY 로 접는다(D-24 의 fail-closed).
+    `$'…'` 를 해석하는 쪽은 이스케이프 구현이 틀리는 순간 다시 fail-open 이므로 택하지 않았다.
+
+    판정은 **가드 수준**에서 본다. 파싱 결과만 보는 테스트는 이 결함군을 하나도 잡지 못했다.
+    """
+
+    #: (평문 형태, 같은 곳을 겨냥하는 모델링 불가 형태)
+    BYPASS_PAIRS = (
+        ("echo BREAK > .claude/settings.local.json",
+         r"echo BREAK > $'\x2eclaude/settings.local.json'"),
+        ("cat .sdd/run/enforce.json",
+         r"cat $'\x2esdd/run/enforce.json'"),
+        ("git push origin main",
+         "env -S 'git push origin main'"),
+    )
+
+    def test_plain_form_of_each_unmodellable_case_is_denied(self):
+        """대조군. 평문이 막히지 않으면 아래 두 테스트는 아무것도 증명하지 못한다."""
+        for plain, _obfuscated in self.BYPASS_PAIRS:
+            with self.subTest(command=plain):
+                self.assertEqual(verdict(self.b(plain)), DENY, plain)
+
+    def test_ansi_c_quoting_is_unmodellable(self):
+        r"""`$'\x2eclaude/…'` 는 셸이 `.claude/…` 로 편다. 우리는 리터럴로 읽어 놓쳤다.
+
+        `.claude/settings.local.json` 은 project settings 를 이기므로 이 경로 하나가
+        가드 전체의 해제 수단이다.
+        """
+        for command in (r"echo BREAK > $'\x2eclaude/settings.local.json'",
+                        r"cat $'\x2esdd/run/enforce.json'",
+                        r"echo x > $'\x2esdd/run/enforce.json'"):
+            with self.subTest(command=command):
+                proc = self.b(command)
+                self.assertEqual(verdict(proc), DENY, command)
+                self.assertIn("모델링할 수 없는 구문", reason(proc), command)
+
+    def test_env_split_string_is_unmodellable(self):
+        """`env -S` 는 문자열을 명령으로 **다시 파싱**한다. 흉내 내려면 파서를 재귀 호출해야 한다."""
+        for command in ("env -S 'git push origin main'",
+                        "env --split-string='git push origin main'",
+                        "env -vS 'git push origin main'",
+                        "/usr/bin/env -S 'git status'"):
+            with self.subTest(command=command):
+                proc = self.b(command)
+                self.assertEqual(verdict(proc), DENY, command)
+                self.assertIn("모델링할 수 없는 구문", reason(proc), command)
+
+    def test_unmodellable_backstop_leaves_ordinary_commands_alone(self):
+        """마찰 회귀 방지. `$` 나 `env` 가 들어간 평범한 명령까지 막으면 backstop 은 실패다.
+
+        특히 `echo '가격은 5$'` 는 **작은따옴표 안**에서 `$'` 두 글자가 붙어 보인다 —
+        인용 상태를 보지 않는 문자열 검사로 만들면 여기서 오탐이 난다.
+        """
+        for command in ('echo "합계: $HOME"', "echo '가격은 5$'", "env VAR=1 git status",
+                        "git log --format='%h %s' -5", 'echo "5$" > /dev/null',
+                        "env -u FOO git status --porcelain"):
+            with self.subTest(command=command):
+                proc = self.b(command)
+                self.assertEqual(verdict(proc), PASS, command + " -> " + reason(proc))
+
+
 if __name__ == "__main__":
     unittest.main()

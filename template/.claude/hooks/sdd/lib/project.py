@@ -65,6 +65,14 @@ DEFAULT_CONFIG: Dict[str, Any] = {
                             "regex": r"^TOTAL\s+.*?(\d+(?:\.\d+)?)%"},
                "final": "uv run pytest -q"},
     "review": {"backend": "auto", "cycles": 3, "judges": 3, "lenses": 5},
+    # 자식 프로세스 라우팅. `lib/schedule.model_for`/`effort_for` 가 `task → 여기 → None`
+    # 순으로 폴백해 `lib/spawn.build_argv` 의 `--model`/`--effort` 로 흘린다.
+    # **기본값은 둘 다 미설정(None)** 이다 — 우리가 모델 이름이나 강도를 대신 정하면
+    # 사용자는 고르지 않은 값으로 과금되고, 그 값은 우리 쪽 근거가 아니라 추측이다.
+    # 미설정이면 argv 에 플래그가 아예 붙지 않으므로 세션 기본 동작이 그대로 유지된다.
+    # `implementer_effort` 의 닫힌 집합은 여기서 세지 않는다 — 목록을 두 곳에 적으면 갈라진다.
+    # 허용값의 단일 출처는 `lib/plan.py` 의 컴파일 시점 검증이다 (AC-03).
+    "agents": {"implementer_model": None, "implementer_effort": None},
     "defaults": {"tdd": True, "budget": {"tool_calls": 120, "edits_per_file": 6}},
     "residue": {"inject_k": 5},
     "telemetry": {"enabled": True, "dir": ".sdd/telemetry"},

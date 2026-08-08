@@ -376,11 +376,44 @@ def parse_output(text: str) -> Tuple[Optional[Any], Optional[Dict[str, Any]], Op
         fenced = _FENCE.search(candidate)
         if fenced:
             candidate = fenced.group(1).strip()
-        try:
-            return json.loads(candidate), envelope, None
-        except ValueError:
-            return None, envelope, "result 본문이 JSON 이 아니다 (스키마 위반)"
+        parsed = _loads_lenient(candidate)
+        if parsed is not None:
+            return parsed, envelope, None
+        return None, envelope, "result 본문이 JSON 이 아니다 (스키마 위반)"
     return None, envelope, "구조화 결과가 없다"
+
+
+def _loads_lenient(candidate: str) -> Optional[Any]:
+    """JSON 을 꺼낸다. 앞뒤에 붙은 산문을 **버린다**.
+
+    실측(빌드 1회에 자식 4개 중 2개): 모델이 스키마 제목을 펜스 **안**에 넣었다.
+
+        ```json
+        TASK_RESULT
+        {"tid": "T003", "status": "done", …}
+        ```
+
+    작업 자체는 완결돼 있었는데(파일 기록·RED 증거 포함) 이 한 줄 때문에 결과가 통째로
+    폐기됐다. 자식 하나가 $0.75 다. `--json-schema` 는 CLI 가 강제해 주지 않으므로(F-23)
+    관대함의 비용과 엄격함의 비용을 견주면 여기서는 관대한 쪽이 옳다 —
+    **형식이 아니라 내용을 검증하는 것은 러너가 파싱 뒤에 어차피 한다.**
+
+    다만 관대함에 바닥을 둔다: 바깥 괄호 쌍 하나만 본다. 여러 객체를 이어 붙였거나
+    괄호가 안 맞으면 `None` 이고 그것은 스키마 위반이다. 추측으로 복구하지 않는다.
+    """
+    try:
+        return json.loads(candidate)
+    except ValueError:
+        pass
+    for opener, closer in (("{", "}"), ("[", "]")):
+        start, end = candidate.find(opener), candidate.rfind(closer)
+        if start < 0 or end <= start:
+            continue
+        try:
+            return json.loads(candidate[start:end + 1])
+        except ValueError:
+            continue
+    return None
 
 
 def reap(proc: Proc, exit_code: int) -> Proc:

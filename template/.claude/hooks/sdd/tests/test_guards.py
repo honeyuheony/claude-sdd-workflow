@@ -18,7 +18,8 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import conftest  # noqa: E402  (sys.path 세팅이 먼저 필요하다)
-from conftest import SddTestCase, git, make_lease, make_project  # noqa: E402
+from conftest import (SddTestCase, git, isolated_env, make_lease,  # noqa: E402
+                      make_project)
 
 HOOKS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WRITE_GUARD = os.path.join(HOOKS, "events", "write_guard.py")
@@ -1018,10 +1019,17 @@ class TestLeaseFailureMessage(unittest.TestCase):
         return (write_guard, bash_guard)
 
     def test_no_path_does_not_raise(self):
-        for mod in self._both():
-            msg = mod._lease_failure_message(self._Res("malformed", "리스 필수 필드 누락: writes"))
-            self.assertIn("write-set 이 없다", msg)
-            self.assertIn("SDD_LEASE 미설정", msg)
+        # ★ 주변 환경을 **비우고** 검사한다. 이 메시지는 `res.path` 가 없을 때
+        # `os.environ["SDD_LEASE"]` 로 폴백하므로, 앰비언트 리스가 있으면 "미설정" 대신
+        # 그 경로를 인쇄한다. 실측: 하네스가 자기 테스트를 태스크 verify 로 돌릴 때
+        # 자식에게 물려준 `SDD_LEASE` 가 그대로 흘러들어 이 테스트만 실패했다.
+        # 테스트가 앰비언트 환경에 의존하면 "어디서 돌리느냐" 가 판정을 바꾼다.
+        with isolated_env():
+            for mod in self._both():
+                msg = mod._lease_failure_message(
+                    self._Res("malformed", "리스 필수 필드 누락: writes"))
+                self.assertIn("write-set 이 없다", msg)
+                self.assertIn("SDD_LEASE 미설정", msg)
 
     def test_cause_branches_are_distinct(self):
         from lib import leases as lz

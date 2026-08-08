@@ -23,7 +23,7 @@ from importlib.machinery import SourceFileLoader
 from tests.conftest import (HOOKS_DIR, SddTestCase, dead_pid, isolated_env,  # noqa: E402
                             make_project)
 
-from lib import doctor, project, runner, state  # noqa: E402
+from lib import doctor, project, runner, spawn, state  # noqa: E402
 
 CLI_PATH = os.path.join(HOOKS_DIR, "sdd")
 
@@ -622,3 +622,47 @@ class TestConfigSet(SddTestCase):
     def test_json_still_works_where_the_type_is_not_a_string(self):
         runner.cmd_config(self.ctx("set", "concurrency.max", "3"))
         self.assertEqual(3, runner.cmd_config(self.ctx("get", "concurrency.max"))["value"])
+
+
+class TestLenientResultParsing(unittest.TestCase):
+    """실측(빌드 1회, 자식 4개 중 **2개**): 스키마 제목이 펜스 **안**에 들어와 결과가 폐기됐다.
+
+        ```json
+        TASK_RESULT
+        {"tid": "T003", "status": "done", …}
+        ```
+
+    두 태스크 모두 작업이 완결돼 있었다 — 파일을 썼고 RED 증거도 있었다. 그런데 이 한 줄
+    때문에 통째로 버려졌고 각각 $0.75 였다. `--json-schema` 는 CLI 가 강제해 주지 않으므로
+    (F-23) 앞뒤 산문을 버리고 바깥 괄호 쌍만 읽는다. **형식이 아니라 내용의 검증은
+    러너가 파싱 뒤에 어차피 한다.**
+    """
+
+    @staticmethod
+    def _envelope(result: str) -> str:
+        return json.dumps({"subtype": "success", "is_error": False, "result": result})
+
+    def test_title_line_inside_the_fence_is_tolerated(self):
+        body = '```json\nTASK_RESULT\n{"tid": "T003", "status": "done"}\n```'
+        result, _env, error = spawn.parse_output(self._envelope(body))
+        self.assertIsNone(error)
+        self.assertEqual("T003", result["tid"])
+
+    def test_prose_around_the_object_is_tolerated(self):
+        body = '아래가 결과다.\n\n{"tid": "T009", "status": "blocked"}\n\n이상.'
+        result, _env, error = spawn.parse_output(self._envelope(body))
+        self.assertIsNone(error)
+        self.assertEqual("blocked", result["status"])
+
+    def test_clean_json_still_works(self):
+        result, _env, error = spawn.parse_output(self._envelope('{"tid": "T001"}'))
+        self.assertIsNone(error)
+        self.assertEqual("T001", result["tid"])
+
+    def test_garbage_is_still_a_schema_violation(self):
+        """관대함에는 바닥이 있다. 괄호가 안 맞으면 추측으로 복구하지 않는다."""
+        for body in ("결과를 못 냈다", "{여기는 JSON 이 아니다", "```json\n{,,,}\n```"):
+            with self.subTest(body=body[:20]):
+                result, _env, error = spawn.parse_output(self._envelope(body))
+                self.assertIsNone(result)
+                self.assertIn("스키마 위반", error)

@@ -1,0 +1,28 @@
+{
+  "_synthetic": true,
+  "_note": "합성 예시다. session_id·at·rounds·annotations_open 은 지어낸 값이고 backend:\"plannotator\" 도 합성이다(참 경로는 미실증 — 이 머신에서는 backend:\"native\" 가 나온다). **단 해시 필드 전부는 실제 계산값이다** — lib/plan.sha256_normalized() 로 재계산해 일치를 확인했다. 고치지 마라. 재계산 방법은 examples/README.md.",
+  "schema": 2,
+  "gate": "A",
+  "parts": [
+    1
+  ],
+  "feature": "001-token-refresh",
+  "verdict": "approved",
+  "backend": "plannotator",
+  "recorded_by": "hook:post-exit-plan-mode",
+  "session_id": "b7c1e0a2-4f13-4a9d-9e2b-0c5f6d8a1b34",
+  "at": "2026-08-06T01:12:47Z",
+  "content": "## Part 1: Context & Requirements\n\n### 한눈에\n\n| | 무엇 | 왜 |\n|---|---|---|\n| **한다** | 만료된 access token 을 refresh token 으로 1회 재발급 | 만료마다 사용자가 다시 로그인한다 |\n| **나란히 한다** | 갱신 실패 로깅 | 재발급 경로와 파일이 겹치지 않는다 |\n| **안 한다** | refresh token 회전·폐기 정책 | 재발급이 먼저 돌아야 정책을 정할 근거가 생긴다 |\n\n### 문제 정의\n\n액세스 토큰(TTL 15분)이 만료되면 보호 API 가 401 을 돌려주고, 클라이언트는 사용자를\n로그아웃시킨다. 리프레시 토큰은 이미 발급되고 있으나 이를 사용하는 경로가 서버에 없다.\n결과적으로 15분마다 재로그인이 발생한다.\n\n### 범위\n\n**In-Scope**\n- 만료된 액세스 토큰에 대한 서버측 1회 자동 재발급과 원 요청 재시도\n- 리프레시 토큰 회전(rotation)과 재사용 감지(reuse detection)\n- 회전 이력을 담는 테이블 1개와 그 마이그레이션\n\n**Out-of-Scope**\n- 인증 경계 자체의 변경(스코프·권한 모델·비밀 저장 위치는 불변)\n- 외부 IdP 연동, 소셜 로그인\n- 클라이언트(웹/앱) 코드 변경 — 서버가 계약을 유지하므로 필요 없다\n\n### Acceptance Criteria\n\n#### AC-01: 만료 토큰 자동 갱신\n- **WHEN** 액세스 토큰이 만료된 상태로 보호 API 를 호출하면\n- **THE SYSTEM SHALL** 유효한 리프레시 토큰으로 1회 재발급한 뒤 원 요청을 재시도한다\n- `verify:` uv run pytest tests/auth/test_refresh.py -q\n- `expect_exit:` 0\n- `class:` functionality\n- `must_pass:` true\n\n#### AC-02: 갱신 불가 시 401 계약 유지\n- **WHEN** 리프레시 토큰도 만료·부재·무효이면\n- **THE SYSTEM SHALL** 재시도하지 않고 기존과 동일한 401 본문(`{\"detail\": \"...\"}`)을 돌려준다\n- `verify:` uv run pytest tests/api/test_retry.py -q\n- `expect_exit:` 0\n- `class:` contract\n- `must_pass:` true\n\n#### AC-03: 재사용된 리프레시 토큰 거부\n- **WHEN** 이미 회전되어 폐기된 리프레시 토큰이 다시 제시되면\n- **THE SYSTEM SHALL** 재발급을 거부하고 해당 토큰 체인 전체를 무효화한다\n- `verify:` uv run pytest tests/auth/test_store.py -q -k reuse\n- `expect_exit:` 0\n- `class:` security\n- `must_pass:` true\n\n#### AC-04: 기존 세션 회귀 없음\n- **WHEN** 유효한 액세스 토큰으로 기존 엔드포인트를 호출하면\n- **THE SYSTEM SHALL** 갱신 경로를 타지 않고 이전과 동일한 응답과 지연을 유지한다\n- `verify:` uv run pytest tests/regression -q\n- `expect_exit:` 0\n- `class:` regression\n- `must_pass:` true\n\n### 실행 경로 Acceptance Criteria\n\n- `tool_calls_max:` 120\n- `edits_per_file_max:` 6\n- `forbidden_bash:` git push, rm -rf, uv add, uv remove, alembic upgrade\n- `required_verification:` uv run pytest\n",
+  "content_sha256": "e524a81c831e0dfff54c134dc2219499265db6dad1657bef2d7757d0e26a2beb",
+  "plan_gate_sha256": "e524a81c831e0dfff54c134dc2219499265db6dad1657bef2d7757d0e26a2beb",
+  "part_sha256": {
+    "1": "e524a81c831e0dfff54c134dc2219499265db6dad1657bef2d7757d0e26a2beb"
+  },
+  "plan_sha256": "e12ff32725ffe3be5612501f0dd1271a480d8249b3c36eff05e460957729b388",
+  "approved_text_sha256": "e524a81c831e0dfff54c134dc2219499265db6dad1657bef2d7757d0e26a2beb",
+  "edited_by_user": true,
+  "rounds": 2,
+  "identified_by": "ticket",
+  "annotations_open": 0,
+  "bypass_reason": null
+}

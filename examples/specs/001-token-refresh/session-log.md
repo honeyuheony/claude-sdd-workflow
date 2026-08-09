@@ -11,7 +11,9 @@
 ## Session: 2026-08-06 00:41
 
 ### 완료
-- Part 1 리뷰 승인 (`review/part-1.json` — 이 예시 디렉토리는 Part 1 레코드만 싣는다)
+- 게이트 A (Part 1) 리뷰 승인 (`review/gate-A.json`)
+- 게이트 B (Part 2+3+4) 리뷰 승인 (`review/gate-B.json`) — 두 게이트가 다 approved 라
+  `phase: planned` 로 전이됐다
 - [T001] 현행 인증 경로와 401 응답 계약 스캔 — L0 이라 파일 산출 없음, 결과 JSON 의 findings 만
 
 ### 발견사항

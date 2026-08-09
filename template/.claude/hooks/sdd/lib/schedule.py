@@ -117,6 +117,65 @@ def _conflicts(writes: Sequence[str], held: Sequence[str]) -> bool:
         return True
 
 
+#: 슬롯이 더 필요 없는 상태. 여기 있는 태스크는 워크트리를 잡지 않는다.
+_SETTLED = ("done", "done-unverified", "skipped", "adopted", "failed")
+
+
+def dag_width(tasks: Sequence[Dict[str, Any]]) -> int:
+    """이 DAG 가 **동시에 쓸 수 있는 슬롯의 최대 개수**.
+
+    풀 크기를 CEILING 으로 잡으면 완전 직렬 DAG 에도 워크트리 4개를 만들고 `bootstrap`
+    (`uv sync`, timeout 900s)을 4번 돌린다. 실측: 003 은 4태스크가 완전 직렬인데 pool-2·3·4 가
+    0회 쓰였고 002 도 마찬가지였다. **만들고 부트스트랩한 뒤 한 번도 쓰지 않는다.**
+
+    최대 동시 실행 수 = DAG 의 **최대 antichain** 크기다. Dilworth 정리로 그것은 최소 경로
+    덮개와 같고, 도달가능성 그래프의 이분 매칭으로 `n - 최대매칭` 이 된다. 레벨(깊이)별 개수의
+    최댓값을 쓰는 흔한 근사는 **과소 추정한다** — 서로 다른 깊이의 태스크도 동시에 돌 수 있기
+    때문이다. 슬롯이 모자라면 스케줄러가 기다리므로 과소 추정은 곧 느려짐이다. 그래서 정확히 센다.
+
+    격리 티어는 보지 않는다. L3 는 슬롯을 쓰지 않지만(`_dispatch` 의 L3 분기) 그 판정은
+    디스패치 시점이고 여기는 boot 시점이라, 미리 빼면 재시도로 티어가 승격될 때 슬롯이
+    모자란다. **이 함수는 상한만 좁힌다** — 그것만으로 002·003 이 4 → 2, 4 → 1 이 된다.
+    """
+    live = [t for t in tasks or [] if str(t.get("status") or "pending") not in _SETTLED]
+    ids = [str(t.get("tid")) for t in live]
+    if len(ids) <= 1:
+        return len(ids)
+    index = {tid: i for i, tid in enumerate(ids)}
+    n = len(ids)
+
+    # 직접 의존 → 도달가능성 (Floyd-Warshall). n 은 태스크 수라 언제나 작다.
+    reach = [[False] * n for _ in range(n)]
+    for task in live:
+        row = index[str(task.get("tid"))]
+        for need in task.get("needs") or []:
+            col = index.get(str(need))
+            if col is not None:
+                reach[col][row] = True          # need → task
+    for k in range(n):
+        for i in range(n):
+            if reach[i][k]:
+                for j in range(n):
+                    if reach[k][j]:
+                        reach[i][j] = True
+
+    # 최소 경로 덮개 = n - 최대 이분 매칭. 증가 경로 DFS 로 충분하다.
+    match: Dict[int, int] = {}
+
+    def augment(u: int, seen: set) -> bool:
+        for v in range(n):
+            if not reach[u][v] or v in seen:
+                continue
+            seen.add(v)
+            if v not in match or augment(match[v], seen):
+                match[v] = u
+                return True
+        return False
+
+    matched = sum(1 for u in range(n) if augment(u, set()))
+    return max(1, n - matched)
+
+
 def plan_admissions(st: Dict[str, Any], *, active_iso: Optional[Dict[str, str]] = None,
                     held: Sequence[str] = (), ceiling: int = 1,
                     only: Optional[Sequence[str]] = None,
@@ -544,8 +603,13 @@ class Scheduler:
             raise ScheduleError("통합 베이스를 해석할 수 없다: %s" % exc) from exc
         self.st["integration_sha"] = self.st.get("integration_sha") or base
         first = ceiling(self.root, self.cfg, requested=self.requested_ceiling)
+        # 슬롯은 **DAG 가 실제로 동시에 쓸 수 있는 만큼**만 만든다. CEILING 을 그대로 쓰면
+        # 완전 직렬 DAG 에도 워크트리 4개와 `bootstrap` 4회(`uv sync`, timeout 900s)를 치르고
+        # 그중 3개는 한 번도 쓰이지 않는다(003 실측). CEILING 은 여전히 상한이다 — 둘 중 작은 값.
+        width = dag_width(self.st.get("tasks") or [])
+        slots = max(1, min(int(first["value"]), width or 1))
         try:
-            ensured = pool.ensure(self.root, first["value"], base, config=self.cfg)
+            ensured = pool.ensure(self.root, slots, base, config=self.cfg)
         except pool.PoolError as exc:
             raise ScheduleError("워크트리 풀을 준비할 수 없다: %s" % exc) from exc
         for message in ensured.get("degradations") or []:

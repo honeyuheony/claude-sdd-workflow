@@ -48,6 +48,70 @@ def tids(tasks):
     return [t["tid"] for t in tasks]
 
 
+def _dag(*edges) -> list:
+    """`("T002", "T001")` = T002 가 T001 을 needs 한다."""
+    tasks, order = {}, []
+    for tid, *needs in edges:
+        if tid not in tasks:
+            tasks[tid] = {"tid": tid, "needs": [], "status": "pending"}
+            order.append(tid)
+        for need in needs:
+            if need not in tasks:
+                tasks[need] = {"tid": need, "needs": [], "status": "pending"}
+                order.append(need)
+            tasks[tid]["needs"].append(need)
+    return [tasks[t] for t in order]
+
+
+class TestDagWidth(unittest.TestCase):
+    """풀 크기는 CEILING 이 아니라 **DAG 가 실제로 동시에 쓸 수 있는 수**로 잡는다.
+
+    실측 회귀: 003 은 4태스크가 완전 직렬인데 CEILING 4 라서 워크트리 4개를 만들고
+    `bootstrap`(`uv sync`, timeout 900s)을 4번 돌렸다. pool-2·3·4 는 **0회** 쓰였다.
+    002 도 같았다(실제 사용 pool-1 하나 + L3 둘).
+    """
+
+    def test_serial_chain_needs_one_slot(self) -> None:
+        self.assertEqual(1, schedule.dag_width(_dag(("T001",), ("T002", "T001"),
+                                                    ("T003", "T002"), ("T004", "T003"))))
+
+    def test_independent_tasks_need_all_slots(self) -> None:
+        self.assertEqual(4, schedule.dag_width(_dag(("T001",), ("T002",),
+                                                    ("T003",), ("T004",))))
+
+    def test_real_runs_match_the_slots_actually_used(self) -> None:
+        """001 은 pool-1·pool-2 를 썼고 003 은 pool-1 만 썼다 — 계산이 그것과 맞아야 한다."""
+        self.assertEqual(2, schedule.dag_width(_dag(   # 001: T002·T003 이 T001 뒤에서 갈라진다
+            ("T001",), ("T002", "T001"), ("T003", "T001"),
+            ("T004", "T002", "T003"), ("T005", "T002"))))
+        self.assertEqual(1, schedule.dag_width(_dag(   # 003: 완전 직렬
+            ("T001",), ("T002", "T001"), ("T003", "T002"), ("T004", "T003"))))
+
+    def test_cross_level_concurrency_is_not_undercounted(self) -> None:
+        """깊이별 개수의 최댓값을 쓰는 흔한 근사가 **틀리는** 모양이다.
+
+        A → B → C 와 독립 D. 깊이별로 세면 max=1(A·D 가 같은 깊이라 2)… 이 아니라,
+        중요한 것은 **서로 다른 깊이의 태스크도 동시에 돈다**는 점이다. C 가 도는 동안
+        D 도 돌 수 있으므로 폭은 2다. 과소 추정하면 슬롯이 모자라 스케줄러가 기다린다 —
+        즉 과소 추정은 곧 느려짐이고, 이 테스트가 그것을 막는다.
+        """
+        self.assertEqual(2, schedule.dag_width(
+            _dag(("A",), ("B", "A"), ("C", "B"), ("D",))))
+
+    def test_settled_tasks_do_not_reserve_slots(self) -> None:
+        """재개할 때 이미 끝난 태스크가 슬롯을 잡아 두면 안 된다."""
+        tasks = _dag(("T001",), ("T002",), ("T003",))
+        for task, status in zip(tasks, ("done", "skipped", "pending")):
+            task["status"] = status
+        self.assertEqual(1, schedule.dag_width(tasks))
+
+    def test_degenerate_inputs(self) -> None:
+        self.assertEqual(0, schedule.dag_width([]))
+        self.assertEqual(1, schedule.dag_width(_dag(("T001",))))
+        # 존재하지 않는 needs 는 무시한다 — 계획이 깨졌다고 폭 계산이 터지면 안 된다
+        self.assertEqual(1, schedule.dag_width([{"tid": "T001", "needs": ["없음"]}]))
+
+
 class FakeProc:
     """spawn.Proc 흉내. failed/result/record 만 있으면 스케줄러는 만족한다."""
 

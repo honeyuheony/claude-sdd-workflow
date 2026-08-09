@@ -139,17 +139,6 @@ def await_cmdline(pid: int, needle: str, timeout_s: float = 5.0) -> bool:
     return False
 
 
-def write_pidfile(root: str, run_id: str, key: str, pid: int) -> str:
-    """`kill_stray` 가 읽는 pid 파일. 두 테스트 파일이 각자 사본을 갖고 있었다."""
-    from lib import spawn
-    directory = spawn.pidfile_dir(root, run_id)
-    os.makedirs(directory, exist_ok=True)
-    path = os.path.join(directory, "%s%s" % (key, spawn.PID_SUFFIX))
-    with open(path, "w", encoding="utf-8") as handle:
-        json.dump({"pid": pid, "key": key, "agent": "implementer"}, handle)
-    return path
-
-
 def dead_pid() -> int:
     proc = subprocess.Popen([sys.executable, "-c", "pass"])
     proc.wait()

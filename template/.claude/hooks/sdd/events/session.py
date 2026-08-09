@@ -21,15 +21,19 @@ from __future__ import annotations
 
 import glob
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 #: 브리핑 상한. 넘으면 잘라낸다 — 항상 로딩되는 예산(tests/test_template_tree.py)을 지킨다.
 BUDGET_B = 2000
-#: `specs/<feature>/` 의 커밋된 phase 스냅샷. 같은 리터럴이 `runner.py`·`write_guard.py`
-#: 에도 있다 — 세 번째 사본을 만들지 않으려고 여기 이름을 준다.
+#: `specs/<feature>/` 의 커밋된 close 스냅샷. **존재 자체가 "close 를 통과했다" 는 신호다**
+#: — 내용의 `phase` 는 전이 전 값이라 믿을 수 없다(`_features` 아래 주석 참조).
 SNAPSHOT_NAME = "state-snapshot.json"
+
+#: `handoff-YYYY-MM-DD.md` — 이 형태만 이름으로 정렬한다 (나머지는 mtime).
+_ISO_HANDOFF = re.compile(r"^handoff-\d{4}-\d{2}-\d{2}\.md$")
 DORMANT = ("closed", "abandoned")
 
 
@@ -60,8 +64,17 @@ def _latest_handoff(root: str, project) -> str:
     그것을 모른다. 파일명을 약속하지 않고 **glob 의 마지막**을 쓴다 — 이름을 못박으면
     존재한 적 없는 파일을 가리키는 유령 참조가 또 생긴다(그 전례가 이 레포에 있다).
     """
-    found = max(glob.glob(os.path.join(root, "specs", "_memory", "handoff-*.md")), default="")
-    return project.rel(root, found) if found else ""
+    paths = glob.glob(os.path.join(root, "specs", "_memory", "handoff-*.md"))
+    # **문자열 최댓값은 이름 규약이 없으면 틀린다.** 파일을 만드는 것은 절차가 아니라 모델이라
+    # `handoff-2026-8-9.md`(zero-pad 없음)나 `handoff-final.md` 가 섞일 수 있고, 그러면
+    # `'8' > '0'`·`'f' > '2'` 로 낡은 파일이 영원히 이긴다 — 브리핑은 "이 파일부터 읽어라"
+    # 라고 단정하므로 스스로 회복하지 않는다. ISO 날짜만 정렬하고, 하나도 없으면 mtime 으로 떨어진다.
+    dated = [p for p in paths if _ISO_HANDOFF.match(os.path.basename(p))]
+    if dated:
+        return project.rel(root, max(dated))
+    if not paths:
+        return ""
+    return project.rel(root, max(paths, key=lambda p: (os.path.getmtime(p), p)))
 
 
 def _lines_for(feature: str, state, residue_n: int) -> "list":
@@ -122,22 +135,22 @@ def main() -> int:
     # 실측: `/clear` 직후 첫 화면이 `phase: closed` 인 001·002·003 을 계획 작성 중이라 부르고
     # `/sdd:review` 를 권했다 — **유일한 진입점이 사용자를 잘못된 행동으로 유도했다.**
     # 커밋된 `specs/<f>/state-snapshot.json` 이 그 feature 의 마지막 phase 를 알고 있다.
-    # `try` 로 루프 **전체**를 감싸면 스냅샷 하나가 깨졌을 때 브리핑이 통째로 침묵한다.
-    # 이 모듈은 `_features` 에서 "읽을 수 없는 것은 건너뛴다(브리핑은 게이트가 아니다)" 를
-    # 정책으로 선언했고, 침묵도 거짓말의 한 형태다 — 항목 단위로만 접는다.
+    # **판정은 스냅샷의 `phase` 가 아니라 파일의 존재다.** `cmd_close` 는 verify PASS 게이트
+    # 뒤에 스냅샷을 쓰고 **그 다음에** `closing → closed` 로 전이한다(`runner.py`). 그래서
+    # 정상적으로 한 번 close 한 feature 의 스냅샷은 `phase: "verifying"` 이지 `"closed"` 가
+    # 아니다 — phase 로 거르면 아무것도 걸러지지 않는다. 이 레포의 001~003 이 `closed` 인 것은
+    # `sdd close` 가 우연히 **두 번** 돌았기 때문이고, 그 우연 위에 필터를 세울 수 없다.
+    #
+    # 스냅샷을 쓰는 코드는 `cmd_close` 하나뿐이고 그것은 verify PASS 뒤에만 쓴다. 따라서
+    # **파일이 있다 = 이 feature 는 검증을 통과하고 close 경로에 들어갔다** 가 정확한 신호다.
     known = {f for f, _ in found}
     drafting = []
     for path in sorted(glob.glob(os.path.join(root, "specs", "[0-9]*", "plan.md"))):
         feature = os.path.basename(os.path.dirname(path))
         if feature in known:
             continue
-        try:
-            snap = io.read_json(os.path.join(os.path.dirname(path), SNAPSHOT_NAME),
-                                default=None)
-        except Exception:
-            snap = None                    # 깨진 스냅샷 = 상태를 모른다 = 계획 중으로 본다
-        if str((snap or {}).get("phase") or "") in DORMANT:
-            continue
+        if os.path.exists(os.path.join(os.path.dirname(path), SNAPSHOT_NAME)):
+            continue                       # close 를 통과했다 — "계획 작성 중" 이 아니다
         drafting.append(feature)
 
     # 진행 중인 작업이 없어도 **이어받을 실마리**는 있을 수 있다. 목적 2("세션을 지워도

@@ -258,7 +258,8 @@ class TestSpawnDriver(SddTestCase):
                                   "import time;time.sleep(30)  # --agent my-own-thing"],
                                  start_new_session=True)
         self.addCleanup(other.kill)
-        self.assertTrue(await_cmdline(other.pid, "my-own-thing"))
+        self.assertTrue(await_cmdline(other.pid, "my-own-thing"),
+                        "자식이 exec 를 끝내지 못했다")
         self._pidfile("T001", other.pid)
         actions = [i["action"] for i in spawn.kill_stray(self.root, "r_test")]
         self.assertEqual(["skipped-fingerprint-mismatch"], actions)
@@ -270,7 +271,8 @@ class TestSpawnDriver(SddTestCase):
                                   "import time;time.sleep(30)  # --agent sdd-implementer"],
                                  start_new_session=True, env=env)
         self.addCleanup(other.kill)
-        self.assertTrue(await_cmdline(other.pid, spawn.PID_FINGERPRINT))
+        self.assertTrue(await_cmdline(other.pid, spawn.PID_FINGERPRINT),
+                        "자식이 exec 를 끝내지 못했다")
         self._pidfile("T002", other.pid)
         actions = [i["action"] for i in spawn.kill_stray(self.root, "r_test")]
         self.assertEqual(["skipped-other-run"], actions)

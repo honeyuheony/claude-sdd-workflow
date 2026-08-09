@@ -532,12 +532,23 @@ class TestSessionBriefingTellsTheTruth(GuardCase):
                 json.dump({"feature": name, "phase": phase}, handle)
 
     def test_closed_features_are_not_called_drafting(self):
+        """**`cmd_close` 가 실제로 남기는 값**으로 검사한다.
+
+        스냅샷은 verify PASS 뒤 · phase 전이 **앞**에 쓰이므로 정상 close 한 feature 의
+        스냅샷은 `phase: "verifying"` 이다. 처음 이 테스트는 `phase="closed"` 픽스처를 써서
+        **버그와 같은 가정을 공유했고** 그래서 필터가 아무것도 못 거르는데도 초록불이었다.
+        판정 신호는 phase 가 아니라 **파일의 존재**다.
+        """
         root = self.project()
-        self.feature(root, "001-done", phase="closed")
-        self.feature(root, "002-live")          # 스냅샷 없음 = 진짜 작성 중
+        for name, phase in (("001-done", "verifying"),   # 정상 close 가 남기는 값
+                            ("002-halted", "closing"),   # 전이 중 중단
+                            ("003-twice", "closed")):    # close 를 두 번 돌린 경우
+            self.feature(root, name, phase=phase)
+        self.feature(root, "004-live")          # 스냅샷 없음 = 진짜 작성 중
         text = self.brief(root)
-        self.assertNotIn("001-done", text, "끝난 feature 를 재개하라고 권했다")
-        self.assertIn("002-live", text)
+        for name in ("001-done", "002-halted", "003-twice"):
+            self.assertNotIn(name, text, "%s 를 재개하라고 권했다" % name)
+        self.assertIn("004-live", text)
 
     def test_briefing_points_at_the_latest_handoff(self):
         """진행 중인 작업이 없어도 **이어받을 실마리**는 가리켜야 한다 (목적 2)."""
@@ -552,29 +563,67 @@ class TestSessionBriefingTellsTheTruth(GuardCase):
         self.assertNotIn("handoff-2026-01-01.md", text, "낡은 핸드오프를 가리켰다")
         self.assertIn("진행 중인 작업은 없다", text, "머리말이 실제 상태와 어긋난다")
 
+    def test_handoff_pick_survives_irregular_names(self):
+        """문자열 최댓값은 이름 규약이 없으면 **틀린다.**
+
+        핸드오프를 만드는 것은 절차가 아니라 모델이라 zero-pad 없는 이름이나 날짜가 아닌
+        이름이 섞일 수 있다. 그때 `max()` 는 `'8' > '0'` · `'f' > '2'` 로 **낡은 파일을**
+        고르고, 브리핑은 "이 파일부터 읽어라" 라고 단정하므로 스스로 회복하지 않는다.
+        """
+        for extra, want in (("handoff-2026-8-9.md", "handoff-2026-08-10.md"),
+                            ("handoff-final.md", "handoff-2026-08-10.md")):
+            with self.subTest(extra=extra):
+                root = self.project(name="pick-%s" % extra.replace(".", "-"))
+                mem = os.path.join(root, "specs", "_memory")
+                os.makedirs(mem, exist_ok=True)
+                for name in ("handoff-2026-08-10.md", extra):
+                    with open(os.path.join(mem, name), "w", encoding="utf-8") as handle:
+                        handle.write("# %s\n" % name)
+                text = self.brief(root)
+                self.assertIn(want, text, "규칙에 맞는 최신 핸드오프를 고르지 못했다")
+                self.assertNotIn(extra, text)
+
+    def test_handoff_falls_back_to_mtime_when_no_iso_name(self):
+        """ISO 이름이 하나도 없으면 mtime 으로 고른다 — 침묵하지 않는다."""
+        root = self.project(name="pick-mtime")
+        mem = os.path.join(root, "specs", "_memory")
+        os.makedirs(mem, exist_ok=True)
+        old_p = os.path.join(mem, "handoff-zeta.md")
+        new_p = os.path.join(mem, "handoff-alpha.md")
+        for path in (old_p, new_p):
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("# x\n")
+        os.utime(old_p, (1000, 1000))       # zeta 가 이름은 크지만 오래됐다
+        os.utime(new_p, (2000, 2000))
+        text = self.brief(root)
+        self.assertIn("handoff-alpha.md", text)
+        self.assertNotIn("handoff-zeta.md", text)
+
     def test_silent_when_there_is_nothing_at_all(self):
         """알릴 것이 정말 없으면 침묵한다 — 빈 화면에 잡음을 넣지 않는다."""
         self.assertEqual("", self.brief(self.project()))
 
-    def test_broken_snapshot_does_not_silence_the_whole_briefing(self):
-        """스냅샷 하나가 깨져도 **나머지는 말해야 한다.**
+    def test_snapshot_content_is_never_parsed(self):
+        """판정은 **파일의 존재**다 — 내용을 읽지 않는다.
 
-        실측 회귀: 필터를 넣으면서 `try` 로 루프 전체를 감쌌더니 `io.read_json` 이
-        파싱 실패에 raise 하는 탓에(`io.py` 독스트링 명시) 브리핑이 통째로 침묵했다
-        (`stdout = <EMPTY>`). 이 모듈은 `_features` 에서 "읽을 수 없는 것은 건너뛴다
-        (브리핑은 게이트가 아니다)" 를 정책으로 선언했고, **침묵도 거짓말의 한 형태다.**
+        두 가지를 한 번에 고정한다.
+        ① `cmd_close` 는 스냅샷을 쓰고 **그 뒤에** phase 를 전이하므로 내용의 `phase` 는
+           믿을 수 없다. 그래서 phase 로 거르면 아무것도 안 걸러진다(이 테스트 위의 것).
+        ② 내용을 읽지 않으므로 **깨진 스냅샷이 브리핑을 침묵시킬 수 없다.** 한때 `try` 가
+           루프 전체를 감싸 `io.read_json` 의 `JSONDecodeError` 하나로 브리핑 전체가
+           사라졌다(`stdout = <EMPTY>`). 지금은 그 경로 자체가 없다.
         """
         root = self.project()
-        self.feature(root, "001-bad")
-        with open(os.path.join(root, "specs", "001-bad", "state-snapshot.json"),
+        self.feature(root, "001-broken")
+        with open(os.path.join(root, "specs", "001-broken", "state-snapshot.json"),
                   "w", encoding="utf-8") as handle:
-            handle.write("{ not json")
+            handle.write("{ not json")      # 파싱하면 raise 하는 내용
         self.feature(root, "002-live")
         text = self.brief(root)
-        self.assertTrue(text, "깨진 스냅샷 하나가 브리핑을 통째로 침묵시켰다")
+        self.assertTrue(text, "깨진 스냅샷 하나가 브리핑을 침묵시켰다")
         self.assertIn("002-live", text)
-        # 상태를 모르는 feature 는 숨기지 않는다 — 모르는 것을 끝난 것으로 취급하지 않는다
-        self.assertIn("001-bad", text)
+        self.assertNotIn("001-broken", text,
+                         "스냅샷이 있으면 close 를 통과한 것이다 — 내용과 무관하다")
 
 
 class TestReadOnlyCommandsAreNotBlocked(GuardCase):

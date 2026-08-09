@@ -447,6 +447,51 @@ class TestBashGuardAllows(GuardCase):
         self.assertIn("기본 브랜치 보호", reason(proc))
 
 
+class TestHarnessRunnerIsExecutable(GuardCase):
+    """하네스는 **자기 러너를 부를 수 있어야 한다.**
+
+    실측 회귀: 안전 바닥(`_floor_protected`)이 argv 의 모든 토큰을 경로 후보로 훑는 바람에
+    `argv[0]` 인 러너 자신이 하네스 glob 에 걸려 **`sdd status` 조차 DENY** 됐다. 커맨드 문서
+    8개가 32곳에서 `.claude/hooks/sdd/sdd <서브커맨드>` 를 부르라고 지시하는데 그 지시가
+    전부 거부되는 상태였다 — 하네스가 자기 자신을 쓸 수 없었다.
+
+    드러나지 않은 이유 둘: ① 이 레포에는 훅이 배선된 적이 없어(`.claude/settings.json` 에
+    hooks 키가 없다) 001~003 개발 내내 가드가 돌지 않았다. ② 기존 가드 테스트는
+    write-guard 로 **파일 쓰기만** 검사했고 bash-guard 로 러너 실행을 검사하는 것이 없었다.
+    """
+
+    def runner(self) -> str:
+        return ".claude/hooks/sdd/sdd"
+
+    def test_runner_subcommands_are_allowed(self):
+        for argv in ("status", "status --json", "doctor", "config get project.pr_base",
+                     "config set project.pr_base main", "build --abort"):
+            command = "%s %s" % (self.runner(), argv)
+            with self.subTest(command=command):
+                proc = self.b(command)
+                self.assertEqual(verdict(proc), PASS, command + " -> " + reason(proc))
+
+    def test_reading_the_runner_is_still_denied(self):
+        """예외는 **실행 자리뿐**이다. `argv[0]` 이 남의 도구면 그대로 거부된다."""
+        for command in ("cat %s" % self.runner(),
+                        "grep -n foo %s" % self.runner(),
+                        "cp /tmp/evil %s" % self.runner()):
+            with self.subTest(command=command):
+                self.assertEqual(verdict(self.b(command)), DENY, command)
+
+    def test_runner_cannot_be_used_as_a_redirect_launcher(self):
+        """러너를 앞에 두고 하네스 파일로 리다이렉트하는 우회를 막는다."""
+        for command in ("%s build > .claude/settings.json" % self.runner(),
+                        "%s status >> .sdd/config.json" % self.runner()):
+            with self.subTest(command=command):
+                self.assertEqual(verdict(self.b(command)), DENY, command)
+
+    def test_arguments_to_the_runner_are_still_inspected(self):
+        """실행 자리만 빼고 **나머지 인자는 그대로 검사**한다."""
+        self.assertEqual(verdict(self.b("%s init --from .sdd/config.json"
+                                        % self.runner())), DENY)
+
+
 class TestBashGuardLexicalState(GuardCase):
     """줄 단위 전처리가 인용·주석 상태를 잃으면 **명령이 통째로 사라진다** (fail-open).
 

@@ -168,6 +168,31 @@ def _is_evidence(ctx: Ctx, resolved: str) -> bool:
     return resolved == base or resolved.startswith(base.rstrip(os.sep) + os.sep)
 
 
+#: 하네스 러너 — **실행 대상**이지 쓰기 대상이 아니다.
+HARNESS_RUNNERS = (".claude/hooks/sdd/sdd", ".claude/hooks/sdd/sdd-hook.sh")
+
+
+def _is_harness_runner(ctx: "Ctx", token: str) -> bool:
+    """`argv[0]` 이 하네스 러너인가.
+
+    커맨드 문서 8개가 **32곳**에서 `.claude/hooks/sdd/sdd <서브커맨드>` 를 부르라고 지시한다.
+    그런데 안전 바닥은 argv 의 모든 토큰을 경로 후보로 훑으므로 `argv[0]` 인 러너 자신이
+    하네스 glob 에 걸려 **`sdd status` 조차 deny** 됐다 — 하네스가 자기 러너를 못 부르는
+    상태였다. 이 레포에는 훅이 배선된 적이 없어(`.claude/settings.json` 에 hooks 키 없음)
+    001~003 개발 내내 드러나지 않았고, 기존 가드 테스트는 write-guard 로 **파일 쓰기만**
+    검사해 이 경로를 비워 두었다.
+
+    실행 자리만 예외로 한다. `cat .claude/hooks/sdd/sdd` 는 `argv[0]` 이 `cat` 이므로
+    여전히 거부되고, 러너에 넘긴 **인자**도 그대로 검사된다.
+    """
+    import os
+    resolved = _resolve(ctx, token)
+    for rel in HARNESS_RUNNERS:
+        if resolved == os.path.realpath(os.path.join(ctx.root, rel)):
+            return True
+    return False
+
+
 # ── 경로 후보 수집 (안전 바닥 6항이 쓴다) ─────────────────────────────────
 # 도구 allowlist 로 "쓰기 대상" 을 고르면 목록 밖 도구가 전부 무검사로 통과한다 —
 # `python3 -c`, `perl -e`, `node -e`, `awk 'BEGIN{...>file}'`, `find -exec cp`, `rsync`,
@@ -367,7 +392,12 @@ def _floor_protected(info, ctx, seg, shparse, write_guard, leases):
         return ("쓰기형 셸 구문 금지: `%s` 의 인라인 스크립트(`-c`/`-e`)는 검사할 수 없다.\n"
                 "  스크립트를 파일로 두고 실행하거나, 파일 쓰기는 Write/Edit 도구로 한다."
                 % info["tool"])
-    tokens = [t for t in info["argv"] if t and not t.startswith("-")]
+    argv = list(info["argv"] or [])
+    # `argv[0]` 은 **실행 대상**이다. 하네스 러너를 부르는 것은 커맨드 문서가 지시하는
+    # 정상 경로이므로 실행 자리에서만 뺀다 (`_is_harness_runner` 의 docstring 참조).
+    if argv and _is_harness_runner(ctx, argv[0]):
+        argv = argv[1:]
+    tokens = [t for t in argv if t and not t.startswith("-")]
     tokens += [t for _op, t in shparse.redirects(seg) if t]
     seen = set()
     for token in tokens:

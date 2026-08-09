@@ -7,6 +7,10 @@
 #   install.sh <레포>          → 프로젝트 스코프 벤더링. `<레포>/.claude`
 #   install.sh --config-dir P  → P 를 config 디렉토리로 그대로 쓴다
 #
+# **표기는 목적지를 정할 뿐 결과를 바꾸지 않는다.** `install.sh <레포>` 와
+# `install.sh --config-dir <레포>/.claude` 는 같은 목적지를 가리키므로 같은 것을 설치한다.
+# 무엇을 설치할지는 아래 SCOPE 유도가 **목적지만 보고** 정한다.
+#
 # 어느 모드든 **레포의 `.sdd/`·`specs/`·`.gitignore`·`CLAUDE.md` 는 건드리지 않는다**.
 # 그 준비는 `sdd init` 의 몫이다 — 설치 뒤 레포 최상위에서 한 번 돌려야 한다.
 #
@@ -26,9 +30,9 @@ HARNESS_VERSION="2.0.0"
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TPL="$SRC/template"
 CFG="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
-# SCOPE 가 곧 "대상이 정해졌는가" 다 — `user` 는 아무도 지정하지 않은 기본값이다.
-# 별도의 CFG_SET 플래그를 두면 둘이 어긋날 수 있고, 한쪽만 세팅하는 실수가 조용히 통과한다.
-DRY=0; FORCE=0; SCOPE="user"
+# TARGET_SET 은 "대상이 인자로 정해졌는가" 만 뜻한다. **스코프는 여기서 정하지 않는다** —
+# 인자 파싱은 목적지만 고르고, 무엇을 설치할지는 정규화된 목적지가 정한다(아래 SCOPE 유도).
+DRY=0; FORCE=0; TARGET_SET=0; SCOPE=""
 
 usage() {
   cat <<'EOF'
@@ -51,7 +55,11 @@ usage() {
 설치 후 레포 최상위에서 반드시 한 번:
   <CFG>/hooks/sdd/sdd init
 
-종료 코드: 0 정상 / 1 인자 오류 / 2 템플릿 없음 / 3 python3 없음 / 4 claude 실행파일 없음
+종료 코드 (1~4 는 한 글자도 쓰기 전에 멈춘 것이다):
+  0 정상
+  1 인자 오류        2 템플릿 없음      3 python3 없음      4 claude 실행파일 없음
+  5 settings.json 병합 중단 — **파일과 manifest 는 이미 배치된 상태다.**
+    그 파일을 손으로 고친 뒤 같은 명령을 다시 실행하면 병합만 이어서 끝난다.
 EOF
 }
 say()  { printf '%s\n' "$*"; }
@@ -66,14 +74,21 @@ while [ $# -gt 0 ]; do
     --dry-run)    DRY=1 ;;
     --force)      FORCE=1 ;;
     --config-dir) shift; [ $# -gt 0 ] || die_usage "--config-dir 에 경로가 필요하다"
-                  [ "$SCOPE" = user ] || die_usage "설치 대상이 이미 정해졌다: $CFG"
-                  CFG="$1"; SCOPE="explicit" ;;
+                  [ "$TARGET_SET" -eq 0 ] || die_usage "설치 대상이 이미 정해졌다: $CFG"
+                  CFG="$1"; TARGET_SET=1 ;;
     -h|--help)    usage; exit 0 ;;
-    # 위치 인자 = **레포 경로**. 그 레포에 프로젝트 스코프로 벤더링한다.
+    # 위치 인자 = **레포 경로**. 그 레포의 `.claude/` 에 벤더링한다.
     # `install.sh .` / `install.sh "$PWD"` 가 README·commands/sdd/init.md 가 안내하는 형태다.
-    *)            [ "$SCOPE" = user ] || die_usage "설치 대상이 이미 정해졌다: $CFG"
+    # 이미 `.claude` 를 가리키는 경로를 주면 그것을 config 디렉토리로 본다 —
+    # `--config-dir` 가 `.claude` 를 직접 받는 인자라 혼동이 자연스럽고,
+    # `.claude/.claude` 에 조용히 설치하면 뒤따르는 안내가 전부 거짓이 된다.
+    *)            [ "$TARGET_SET" -eq 0 ] || die_usage "설치 대상이 이미 정해졌다: $CFG"
                   [ -d "$1" ] || die_usage "알 수 없는 인자: $1 (디렉토리가 아니다)"
-                  CFG="$1/.claude"; SCOPE="project" ;;
+                  case "$(basename "$1")" in
+                    .claude) CFG="$1" ;;
+                    *)       CFG="$1/.claude" ;;
+                  esac
+                  TARGET_SET=1 ;;
   esac
   shift
 done
@@ -85,6 +100,23 @@ PY=python3
 command -v claude >/dev/null 2>&1 || die "claude 실행파일이 없다. 러너가 자식 프로세스를 띄울 수 없다." 4
 
 CFG="$("$PY" -c 'import os,sys; print(os.path.abspath(os.path.expanduser(sys.argv[1])))' "$CFG")"
+
+# --- 스코프는 **목적지**가 정한다 (어떻게 적었는가는 무관하다) -----------------
+# `install.sh <레포>` 와 `install.sh --config-dir <레포>/.claude` 는 글자 단위로 같은
+# 디렉토리를 가리킨다. 표기로 스코프를 갈랐더니 한쪽만 훅 command 에 절대 경로를 박아
+# (a) 레포를 옮기면 훅이 죽고 (b) doctor 의 HOOK_CMD_PREFIX 검사가 정상 설치에서 FAIL 했다.
+#
+# `project` 의 뜻은 하나뿐이다: **목적지가 어떤 레포의 `.claude` 다.** 그때만
+# 세션의 `$CLAUDE_PROJECT_DIR/.claude` 가 곧 목적지라서 템플릿의 상대 경로를 그대로 둘 수 있다.
+# 유저 config 디렉토리이거나 `.claude` 가 아닌 임의 경로면 그 등식이 성립하지 않으므로
+# 절대 경로로 치환해야 한다 — 그쪽이 `user` 다.
+CFG_USER="$("$PY" -c 'import os,sys; print(os.path.abspath(os.path.expanduser(sys.argv[1])))' \
+           "${CLAUDE_CONFIG_DIR:-$HOME/.claude}")"
+if [ "$CFG" != "$CFG_USER" ] && [ "$(basename "$CFG")" = ".claude" ]; then
+  SCOPE="project"
+else
+  SCOPE="user"
+fi
 
 if command -v sha256sum >/dev/null 2>&1; then
   sha256_of() { sha256sum "$1" | cut -d' ' -f1; }
@@ -201,19 +233,62 @@ place "$TPL/.sdd/README.md"        "hooks/sdd/repo-template/sdd-README.md"      
 # `permissions` 의 단일 소스. `sdd init` 이 이 파일에서 그 절만 떼어 레포 settings 에 넣는다.
 place "$TPL/.claude/settings.json.tmpl" "hooks/sdd/repo-template/settings.json"  644
 
-# --- 3. settings.json 병합 — 덮어쓰지 않는다 --------------------------------
+# --- 3. manifest — **파일 배치 직후**, settings 병합보다 먼저 쓴다 -------------
+# 순서가 뒤집혀 있었을 때: 병합이 중단되면 파일 63개는 이미 배치됐는데 manifest 가 없다.
+# 다음 실행은 `prev_sha` 를 못 찾아 자기가 배치한 파일을 '사용자 수정본' 으로 오인해
+# `.sdd-new` 로 접고, 그때 기록되는 엔트리의 `deployed_sha` 가 빈 문자열이라
+# 세 번째 실행도 같은 판정을 반복한다 — 업그레이드가 영구히 보류된다.
+# manifest 는 "무엇을 배치했는가" 의 기록이므로 배치가 끝난 이 자리가 그 기록의 제자리다.
+if [ "$DRY" -eq 0 ]; then
+  "$PY" - "$RECS" "$MANIFEST" "$HARNESS_VERSION" "$TEMPLATE_REF" "$INSTALLED_AT" "$SCOPE" <<'PYEOF'
+import datetime, json, os, sys
+recs, out, version, ref, installed_at, scope = sys.argv[1:7]
+if not installed_at:
+    installed_at = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+files = []
+for line in open(recs, encoding="utf-8"):
+    line = line.rstrip("\n")
+    if not line:
+        continue
+    path, tsha, dsha, mode = line.split("\t")
+    files.append({"path": path, "template_sha": tsha, "deployed_sha": dsha, "mode": mode})
+doc = {"schema": 3, "scope": scope, "harness_version": version,
+       "installed_at": installed_at, "template_ref": ref, "files": files,
+       # 레포 안에서 **사용자가 소유**하는 경로. `sdd init` 이 만들되 이후 덮어쓰지 않고,
+       # doctor 도 이 경로의 변경을 드리프트로 보지 않는다.
+       "repo_user_zones": [".sdd/config.json", ".sdd/glossary.md", ".sdd/README.md",
+                           "CLAUDE.md", "specs/**", ".claude/settings.json",
+                           ".claude/agents/local/**", ".claude/skills/local/**",
+                           ".claude/commands/local/**"]}
+os.makedirs(os.path.dirname(out), exist_ok=True)
+tmp = out + ".tmp"
+with open(tmp, "w", encoding="utf-8") as fh:
+    json.dump(doc, fh, ensure_ascii=False, indent=2, sort_keys=False)
+    fh.write("\n")
+os.replace(tmp, out)
+print("  [ok] %s  (%d 파일)" % (out, len(files)))
+PYEOF
+else
+  say "  [dry] manifest.json 을 생성할 것이다 ($(wc -l <"$RECS" | tr -d ' ') 파일)"
+fi
+
+# --- 4. settings.json 병합 — 덮어쓰지 않는다 --------------------------------
 # 유저 레벨 settings.json 에는 사용자의 theme·model 등이 이미 있다. SDD 가 소유하는 것은
 # ① 우리 sdd-hook.sh 를 가리키는 hooks 엔트리 ② SDD_* env 키 ③ 우리 스크립트를 가리키는 statusLine
 # 뿐이고, 그 셋만 교체한다. **permissions 는 건드리지 않는다** — 프로젝트마다 다르고
 # 유저 전역에 강요할 성질이 아니다. 그쪽은 `sdd init` 이 레포 settings 에 넣는다.
 if [ "$DRY" -eq 0 ]; then mkdir -p "$CFG"; fi
-"$PY" - "$CFG/settings.json" "$TPL/.claude/settings.json.tmpl" "$CFG" "$DRY" "$SCOPE" <<'PYEOF'
+if ! "$PY" - "$CFG/settings.json" "$TPL/.claude/settings.json.tmpl" "$CFG" "$DRY" "$SCOPE" <<'PYEOF'
 import json, os, sys
 
 target, tmpl_path, cfg, dry, scope = sys.argv[1:6]
 OWNED_ENV = ("SDD_AUTONOMY", "CLAUDE_CODE_STOP_HOOK_BLOCK_CAP")
 MARK = "/hooks/sdd/sdd-hook.sh"          # 우리 엔트리를 식별하는 유일한 표식
-STATUSLINE = "%s/scripts/sdd-statusline.sh" % cfg
+# statusLine 도 훅 command 와 **같은 조건**으로 가른다. 프로젝트 스코프에서 절대 경로를
+# 박으면 `.claude/settings.json` 은 git 추적 대상이라 (a) 클론·이동한 사람에게 없는 경로를
+# 가리키고 (b) 개발자마다 이 한 줄이 diff 로 튄다.
+STATUSLINE = ("$CLAUDE_PROJECT_DIR/.claude/scripts/sdd-statusline.sh" if scope == "project"
+              else "%s/scripts/sdd-statusline.sh" % cfg)
 
 tmpl = json.load(open(tmpl_path, encoding="utf-8"))
 try:
@@ -291,39 +366,13 @@ else:
     os.replace(tmp, target)
     print("  [ok] settings.json 병합 (hooks/env/statusLine)")
 PYEOF
-
-# --- 4. manifest ------------------------------------------------------------
-if [ "$DRY" -eq 0 ]; then
-  "$PY" - "$RECS" "$MANIFEST" "$HARNESS_VERSION" "$TEMPLATE_REF" "$INSTALLED_AT" "$SCOPE" <<'PYEOF'
-import datetime, json, os, sys
-recs, out, version, ref, installed_at, scope = sys.argv[1:7]
-if not installed_at:
-    installed_at = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
-files = []
-for line in open(recs, encoding="utf-8"):
-    line = line.rstrip("\n")
-    if not line:
-        continue
-    path, tsha, dsha, mode = line.split("\t")
-    files.append({"path": path, "template_sha": tsha, "deployed_sha": dsha, "mode": mode})
-doc = {"schema": 3, "scope": scope, "harness_version": version,
-       "installed_at": installed_at, "template_ref": ref, "files": files,
-       # 레포 안에서 **사용자가 소유**하는 경로. `sdd init` 이 만들되 이후 덮어쓰지 않고,
-       # doctor 도 이 경로의 변경을 드리프트로 보지 않는다.
-       "repo_user_zones": [".sdd/config.json", ".sdd/glossary.md", ".sdd/README.md",
-                           "CLAUDE.md", "specs/**", ".claude/settings.json",
-                           ".claude/agents/local/**", ".claude/skills/local/**",
-                           ".claude/commands/local/**"]}
-os.makedirs(os.path.dirname(out), exist_ok=True)
-tmp = out + ".tmp"
-with open(tmp, "w", encoding="utf-8") as fh:
-    json.dump(doc, fh, ensure_ascii=False, indent=2, sort_keys=False)
-    fh.write("\n")
-os.replace(tmp, out)
-print("  [ok] %s  (%d 파일)" % (out, len(files)))
-PYEOF
-else
-  say "  [dry] manifest.json 을 생성할 것이다 ($(wc -l <"$RECS" | tr -d ' ') 파일)"
+then
+  # 인자 오류(1)와 구분되는 별도 코드다 — 여기까지 왔으면 **파일은 이미 배치돼 있다**.
+  # manifest 도 위에서 이미 썼으므로 settings 를 손으로 고친 뒤 그대로 재실행하면 된다.
+  err ""
+  err "설치 파일과 manifest 는 $CFG 에 이미 배치됐다. 위 settings.json 을 고친 뒤"
+  err "같은 명령을 다시 실행하면 병합만 이어서 끝난다."
+  exit 5
 fi
 
 say ""
@@ -337,7 +386,7 @@ say ""
 say "다음:"
 say "  1. claude 를 재시작한다 (훅과 커맨드는 시작 시 로드된다)"
 if [ "$SCOPE" = "project" ]; then
-  say "  2. 이 레포 최상위에서:  .claude/hooks/sdd/sdd init"
+  say "  2. 레포 최상위($(dirname "$CFG"))에서:  .claude/hooks/sdd/sdd init"
 else
   say "  2. SDD 로 개발할 레포 최상위에서:  $CFG/hooks/sdd/sdd init"
   say "     (유저 레벨이라 레포에 .claude/hooks/sdd/sdd 가 생기지 않는다 —"

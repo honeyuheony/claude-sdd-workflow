@@ -1,0 +1,398 @@
+{
+  "schema": 3,
+  "scope": "project",
+  "harness_version": "2.0.0",
+  "installed_at": "2026-08-09T16:10:16+00:00",
+  "template_ref": "f9a0dd1",
+  "files": [
+    {
+      "path": "agents/sdd/implementer.md",
+      "template_sha": "b95f22609cd531df492e6b9d0c678163e4afdde2beee73b508b78a493ba30e45",
+      "deployed_sha": "b95f22609cd531df492e6b9d0c678163e4afdde2beee73b508b78a493ba30e45",
+      "mode": "644"
+    },
+    {
+      "path": "commands/sdd/build.md",
+      "template_sha": "55d732b8490eca7bf8e0c5a203b6e229c7332e7c412769b696e2a2942e3c6366",
+      "deployed_sha": "55d732b8490eca7bf8e0c5a203b6e229c7332e7c412769b696e2a2942e3c6366",
+      "mode": "644"
+    },
+    {
+      "path": "commands/sdd/close.md",
+      "template_sha": "9d7697d7c117a2cb13e9b2df68512fcd3dd9e951d78d37f09c4f46f03c8359fc",
+      "deployed_sha": "9d7697d7c117a2cb13e9b2df68512fcd3dd9e951d78d37f09c4f46f03c8359fc",
+      "mode": "644"
+    },
+    {
+      "path": "commands/sdd/doctor.md",
+      "template_sha": "f8fc0d8ed0287830446fcc6887d5f46322e96b7c402704f9a4eafca1238a0489",
+      "deployed_sha": "f8fc0d8ed0287830446fcc6887d5f46322e96b7c402704f9a4eafca1238a0489",
+      "mode": "644"
+    },
+    {
+      "path": "commands/sdd/init.md",
+      "template_sha": "2070f9887bd031771d325cc9727b6068c19a81ab0e3d4f25e303c1e868c573f9",
+      "deployed_sha": "2070f9887bd031771d325cc9727b6068c19a81ab0e3d4f25e303c1e868c573f9",
+      "mode": "644"
+    },
+    {
+      "path": "commands/sdd/plan.md",
+      "template_sha": "478726ff113d345f6e6d8c35726df59bf13ec24c2bf6b8e152a23019340eeb70",
+      "deployed_sha": "478726ff113d345f6e6d8c35726df59bf13ec24c2bf6b8e152a23019340eeb70",
+      "mode": "644"
+    },
+    {
+      "path": "commands/sdd/review.md",
+      "template_sha": "a434ca534b446e3caf2f75079b613848a5c6e4e19faaf285c18da4335e61d1ce",
+      "deployed_sha": "a434ca534b446e3caf2f75079b613848a5c6e4e19faaf285c18da4335e61d1ce",
+      "mode": "644"
+    },
+    {
+      "path": "commands/sdd/status.md",
+      "template_sha": "d2152fe8e7ccd9ccb068931a35d92a4ecea7ace94d0fc6a573ac67e3dda7a910",
+      "deployed_sha": "d2152fe8e7ccd9ccb068931a35d92a4ecea7ace94d0fc6a573ac67e3dda7a910",
+      "mode": "644"
+    },
+    {
+      "path": "commands/sdd/verify.md",
+      "template_sha": "2e313ebc3efb5678bc0ad2a2a6e953df0771b95b30436ac94c806130b8fd7dd5",
+      "deployed_sha": "2e313ebc3efb5678bc0ad2a2a6e953df0771b95b30436ac94c806130b8fd7dd5",
+      "mode": "644"
+    },
+    {
+      "path": "hooks/sdd/events/bash_guard.py",
+      "template_sha": "72dd596d8b04af18b026b869891476c45216c07dae9dcbf05366a2284ab16352",
+      "deployed_sha": "72dd596d8b04af18b026b869891476c45216c07dae9dcbf05366a2284ab16352",
+      "mode": "644"
+    },
+    {
+      "path": "hooks/sdd/events/plan_gate.py",
+      "template_sha": "0d559a534c8b220da8032901c69d7d4a14bbc41b97f9ef837e380ef1b2226c13",
+      "deployed_sha": "0d559a534c8b220da8032901c69d7d4a14bbc41b97f9ef837e380ef1b2226c13",
+      "mode": "644"
+    },
+    {
+      "path": "hooks/sdd/events/plan_record.py",
+      "template_sha": "b2f83bf00aba04e27bd736c687339be441c403dec2405ca8654eb615dcf6efc2",
+      "deployed_sha": "b2f83bf00aba04e27bd736c687339be441c403dec2405ca8654eb615dcf6efc2",
+      "mode": "644"
+    },
+    {
+      "path": "hooks/sdd/events/session.py",
+      "template_sha": "3284f197414cdd72a9a9bb9058fc9c8100d5d43759561492cd09691d43e14149",
+      "deployed_sha": "3284f197414cdd72a9a9bb9058fc9c8100d5d43759561492cd09691d43e14149",
+      "mode": "644"
+    },
+    {
+      "path": "hooks/sdd/events/write_guard.py",
+      "template_sha": "39f0634ffabf8f16cc40001856e48ba7a62b89dd29538eb13496c35fa7996dc1",
+      "deployed_sha": "39f0634ffabf8f16cc40001856e48ba7a62b89dd29538eb13496c35fa7996dc1",
+      "mode": "644"
+    },
+    {
+      "path": "hooks/sdd/lib/aggregate.py",
+      "template_sha": "a186bd3b6332df2f4a6d7f103fb8933da6db15bf01273d392e4d080e6df7f512",
+      "deployed_sha": "a186bd3b6332df2f4a6d7f103fb8933da6db15bf01273d392e4d080e6df7f512",
+      "mode": "644"
+    },
+    {
+      "path": "hooks/sdd/lib/budget.py",
+      "template_sha": "85f9cb302ed29959118c321d0ac5391b6c2ed20eb696e80c5028b6e318264a6c",
+      "deployed_sha": "85f9cb302ed29959118c321d0ac5391b6c2ed20eb696e80c5028b6e318264a6c",
+      "mode": "644"
+    },
+    {
+      "path": "hooks/sdd/lib/doctor.py",
+      "template_sha": "de63fe19580e98f802baae96849bdaf806addccf0a9502fc98286a692d798fa7",
+      "deployed_sha": "de63fe19580e98f802baae96849bdaf806addccf0a9502fc98286a692d798fa7",
+      "mode": "644"
+    },
+    {
+      "path": "hooks/sdd/lib/gitq.py",
+      "template_sha": "f0087dd0062af21aec75f8635efe790ac4303e269cf4c871d012d89d2be1aec1",
+      "deployed_sha": "f0087dd0062af21aec75f8635efe790ac4303e269cf4c871d012d89d2be1aec1",
+      "mode": "644"
+    },
+    {
+      "path": "hooks/sdd/lib/io.py",
+      "template_sha": "bfffe1c33273d301688e44e63615777651650c44f0264b34884f062e3c51c461",
+      "deployed_sha": "bfffe1c33273d301688e44e63615777651650c44f0264b34884f062e3c51c461",
+      "mode": "644"
+    },
+    {
+      "path": "hooks/sdd/lib/leases.py",
+      "template_sha": "ff8ad798e6007cad2afd7e90892809d0bc84a70a9dfeb7f347dfcdb8457387ae",
+      "deployed_sha": "ff8ad798e6007cad2afd7e90892809d0bc84a70a9dfeb7f347dfcdb8457387ae",
+      "mode": "644"
+    },
+    {
+      "path": "hooks/sdd/lib/plan.py",
+      "template_sha": "922eadb2e13ea04fb1da8c3dec510ed70e77cd43d433ae9e325ab63a41a3fa98",
+      "deployed_sha": "922eadb2e13ea04fb1da8c3dec510ed70e77cd43d433ae9e325ab63a41a3fa98",
+      "mode": "644"
+    },
+    {
+      "path": "hooks/sdd/lib/pool.py",
+      "template_sha": "0ba6ad477df1699fee8dad21b78c9bb5402ae9cac8d17b30c7f7ade069879180",
+      "deployed_sha": "0ba6ad477df1699fee8dad21b78c9bb5402ae9cac8d17b30c7f7ade069879180",
+      "mode": "644"
+    },
+    {
+      "path": "hooks/sdd/lib/preflight.py",
+      "template_sha": "29088eb81a820d5d7a465b8f026d23572f9dab87e5baffda062672cf58f20a52",
+      "deployed_sha": "29088eb81a820d5d7a465b8f026d23572f9dab87e5baffda062672cf58f20a52",
+      "mode": "644"
+    },
+    {
+      "path": "hooks/sdd/lib/project.py",
+      "template_sha": "8b62f40fb2eeed89a5dce75820d01e2c739780ba3e2f8cea1dfe7d9bc57dfaa4",
+      "deployed_sha": "8b62f40fb2eeed89a5dce75820d01e2c739780ba3e2f8cea1dfe7d9bc57dfaa4",
+      "mode": "644"
+    },
+    {
+      "path": "hooks/sdd/lib/prompts.py",
+      "template_sha": "53f5278c8463e51c1ebf72b9f964c9fb0c812284545b3bccf7edfbf513b74c69",
+      "deployed_sha": "53f5278c8463e51c1ebf72b9f964c9fb0c812284545b3bccf7edfbf513b74c69",
+      "mode": "644"
+    },
+    {
+      "path": "hooks/sdd/lib/runner.py",
+      "template_sha": "45ab33f56a596b789beff5d6b407c9add8ec43d7782bbe689b2ccf62e72d3246",
+      "deployed_sha": "45ab33f56a596b789beff5d6b407c9add8ec43d7782bbe689b2ccf62e72d3246",
+      "mode": "644"
+    },
+    {
+      "path": "hooks/sdd/lib/schedule.py",
+      "template_sha": "6d53c4f62defb031a5bea7515aa796b1f4fe56162e0360f1d50c9a140d56d74f",
+      "deployed_sha": "6d53c4f62defb031a5bea7515aa796b1f4fe56162e0360f1d50c9a140d56d74f",
+      "mode": "644"
+    },
+    {
+      "path": "hooks/sdd/lib/shparse.py",
+      "template_sha": "622e6f0606d0353a558880f9cc6c008d2a9d375de47fe2de74a8e912b8cbc00d",
+      "deployed_sha": "622e6f0606d0353a558880f9cc6c008d2a9d375de47fe2de74a8e912b8cbc00d",
+      "mode": "644"
+    },
+    {
+      "path": "hooks/sdd/lib/spawn.py",
+      "template_sha": "e83b9c538a39035ea9f76edebcc302279ca1a972ab94c5b8c136ccda24723fc5",
+      "deployed_sha": "e83b9c538a39035ea9f76edebcc302279ca1a972ab94c5b8c136ccda24723fc5",
+      "mode": "644"
+    },
+    {
+      "path": "hooks/sdd/lib/state.py",
+      "template_sha": "ed234e408c8a4d97a633fbb2ecc6dab91aafe406edf6bad925cbb571c4ac0717",
+      "deployed_sha": "ed234e408c8a4d97a633fbb2ecc6dab91aafe406edf6bad925cbb571c4ac0717",
+      "mode": "644"
+    },
+    {
+      "path": "hooks/sdd/lib/verify.py",
+      "template_sha": "c0cd7372d1edeb2d71cfd84a3492582d1cbe68e1e64611ac7e117a8b0039885c",
+      "deployed_sha": "c0cd7372d1edeb2d71cfd84a3492582d1cbe68e1e64611ac7e117a8b0039885c",
+      "mode": "644"
+    },
+    {
+      "path": "hooks/sdd/sdd",
+      "template_sha": "6613fca2c7f100dd3491b6dee893af0e4b5925e3e15de6ee519c00ee6f39d96e",
+      "deployed_sha": "6613fca2c7f100dd3491b6dee893af0e4b5925e3e15de6ee519c00ee6f39d96e",
+      "mode": "755"
+    },
+    {
+      "path": "hooks/sdd/sdd-hook.sh",
+      "template_sha": "1113f57a31f5e31d654b5f179a7f8ae24ba3ca5cb8efefcb32bbf3f06a31459f",
+      "deployed_sha": "1113f57a31f5e31d654b5f179a7f8ae24ba3ca5cb8efefcb32bbf3f06a31459f",
+      "mode": "755"
+    },
+    {
+      "path": "hooks/sdd/testdata/globs.json",
+      "template_sha": "050391727442fdfb1a78b0d0df527403588f5c467b945e0f593bd0b0902ab3ca",
+      "deployed_sha": "050391727442fdfb1a78b0d0df527403588f5c467b945e0f593bd0b0902ab3ca",
+      "mode": "644"
+    },
+    {
+      "path": "hooks/sdd/tests/conftest.py",
+      "template_sha": "c84c64b38ff8a1521b241bce6d2738422980c0b3730e11a3974ce9fdbe4d423c",
+      "deployed_sha": "c84c64b38ff8a1521b241bce6d2738422980c0b3730e11a3974ce9fdbe4d423c",
+      "mode": "644"
+    },
+    {
+      "path": "hooks/sdd/tests/test_budget.py",
+      "template_sha": "38be7cded60f4fc7117ee3df8da914350e0d06f0fe27cd12d8bd8afda498083a",
+      "deployed_sha": "38be7cded60f4fc7117ee3df8da914350e0d06f0fe27cd12d8bd8afda498083a",
+      "mode": "644"
+    },
+    {
+      "path": "hooks/sdd/tests/test_guards.py",
+      "template_sha": "154b1632b02bc69c92a68279ee0623efbd964b98b9d34eaefaebbf3db17acf89",
+      "deployed_sha": "154b1632b02bc69c92a68279ee0623efbd964b98b9d34eaefaebbf3db17acf89",
+      "mode": "644"
+    },
+    {
+      "path": "hooks/sdd/tests/test_leases.py",
+      "template_sha": "06922a0f84fbc989b7b14112e026fd08e80101a59a90ba56f1de04041bf1b0af",
+      "deployed_sha": "06922a0f84fbc989b7b14112e026fd08e80101a59a90ba56f1de04041bf1b0af",
+      "mode": "644"
+    },
+    {
+      "path": "hooks/sdd/tests/test_plan.py",
+      "template_sha": "285ef1f6610c00b2f30e342287b6275723d95b1d73f99b91540d752f6d449d27",
+      "deployed_sha": "285ef1f6610c00b2f30e342287b6275723d95b1d73f99b91540d752f6d449d27",
+      "mode": "644"
+    },
+    {
+      "path": "hooks/sdd/tests/test_pool.py",
+      "template_sha": "6907cde1c1f37868099e2592a8ba03f79243420313e4b3ac3d3d76a30ee63f7b",
+      "deployed_sha": "6907cde1c1f37868099e2592a8ba03f79243420313e4b3ac3d3d76a30ee63f7b",
+      "mode": "644"
+    },
+    {
+      "path": "hooks/sdd/tests/test_preflight.py",
+      "template_sha": "c23c4ef1bd16cd9627581e46374f1c14f6dab8d4af1b50314c8258f61857fa1c",
+      "deployed_sha": "c23c4ef1bd16cd9627581e46374f1c14f6dab8d4af1b50314c8258f61857fa1c",
+      "mode": "644"
+    },
+    {
+      "path": "hooks/sdd/tests/test_runner.py",
+      "template_sha": "58162cdb00c60ed778a83cd3bac2686c09c932eb6ce83307c40c4e29ccb39498",
+      "deployed_sha": "58162cdb00c60ed778a83cd3bac2686c09c932eb6ce83307c40c4e29ccb39498",
+      "mode": "644"
+    },
+    {
+      "path": "hooks/sdd/tests/test_schedule.py",
+      "template_sha": "9984f3197116b2405fe5fa3176d7665c3fcb8c536a345c00e6d95f545ff59f9c",
+      "deployed_sha": "9984f3197116b2405fe5fa3176d7665c3fcb8c536a345c00e6d95f545ff59f9c",
+      "mode": "644"
+    },
+    {
+      "path": "hooks/sdd/tests/test_spawn_routing.py",
+      "template_sha": "afd0687c7287c0af83addb4f0ff28dc631091f7f015243af4c04bef938f98925",
+      "deployed_sha": "afd0687c7287c0af83addb4f0ff28dc631091f7f015243af4c04bef938f98925",
+      "mode": "644"
+    },
+    {
+      "path": "hooks/sdd/tests/test_state.py",
+      "template_sha": "845add9e9b6ef2ec19e8e295ff97c5fb89fe1d96ed852aa9bcc32535de8dbb58",
+      "deployed_sha": "845add9e9b6ef2ec19e8e295ff97c5fb89fe1d96ed852aa9bcc32535de8dbb58",
+      "mode": "644"
+    },
+    {
+      "path": "hooks/sdd/tests/test_verify.py",
+      "template_sha": "6745e9a930c1178807aed186ba9c81955d441c4648b94f7d04a179a4839bc241",
+      "deployed_sha": "6745e9a930c1178807aed186ba9c81955d441c4648b94f7d04a179a4839bc241",
+      "mode": "644"
+    },
+    {
+      "path": "scripts/sdd-statusline.sh",
+      "template_sha": "a30a0a52f74e5ba779f60a5bd53a0dc7527db2ec2cf7f76f4bec2c45a12714b9",
+      "deployed_sha": "a30a0a52f74e5ba779f60a5bd53a0dc7527db2ec2cf7f76f4bec2c45a12714b9",
+      "mode": "755"
+    },
+    {
+      "path": "skills/sdd-engineering-discipline/SKILL.md",
+      "template_sha": "28af1b9af968d29b5d052e85c835f8e2d99cffbb53791d89b42a1240a517fcc2",
+      "deployed_sha": "28af1b9af968d29b5d052e85c835f8e2d99cffbb53791d89b42a1240a517fcc2",
+      "mode": "644"
+    },
+    {
+      "path": "skills/sdd-engineering-discipline/references/architecture.md",
+      "template_sha": "981de0e96ed620f4db21866766e8eb5d0d090a4f30b1595fb221f1cd5aadb9b8",
+      "deployed_sha": "981de0e96ed620f4db21866766e8eb5d0d090a4f30b1595fb221f1cd5aadb9b8",
+      "mode": "644"
+    },
+    {
+      "path": "skills/sdd-parallel-build/SKILL.md",
+      "template_sha": "60428957aa4e799fde4882458230f20c8cf49ca22fc75e0e8f1f2412fd4724da",
+      "deployed_sha": "60428957aa4e799fde4882458230f20c8cf49ca22fc75e0e8f1f2412fd4724da",
+      "mode": "644"
+    },
+    {
+      "path": "skills/sdd-plan-authoring/SKILL.md",
+      "template_sha": "7dda6b23533368b45dd511231061f09fff6c3bec1d207076a0a516464d8ceb72",
+      "deployed_sha": "7dda6b23533368b45dd511231061f09fff6c3bec1d207076a0a516464d8ceb72",
+      "mode": "644"
+    },
+    {
+      "path": "skills/sdd-plan-authoring/templates/plan.md",
+      "template_sha": "ff12b65f779703b0e0ae805f0c9c9742cf99fb4c56ff21b13812f536583fdcd3",
+      "deployed_sha": "ff12b65f779703b0e0ae805f0c9c9742cf99fb4c56ff21b13812f536583fdcd3",
+      "mode": "644"
+    },
+    {
+      "path": "skills/sdd-python-conventions/SKILL.md",
+      "template_sha": "02e137048d8af578c94cec1a1d108758cb1239719df38fabadc9de025211842d",
+      "deployed_sha": "02e137048d8af578c94cec1a1d108758cb1239719df38fabadc9de025211842d",
+      "mode": "644"
+    },
+    {
+      "path": "skills/sdd-review-cycle/SKILL.md",
+      "template_sha": "94a371b5ab158278e24d8b6bb1bdc9fef57f3ffef329f1858fbc91d19b4c2df4",
+      "deployed_sha": "94a371b5ab158278e24d8b6bb1bdc9fef57f3ffef329f1858fbc91d19b4c2df4",
+      "mode": "644"
+    },
+    {
+      "path": "skills/sdd-task-execution/SKILL.md",
+      "template_sha": "de46734f7144810e9a18dd882e20f22620ff271030428e3a51b635d92cf688e9",
+      "deployed_sha": "de46734f7144810e9a18dd882e20f22620ff271030428e3a51b635d92cf688e9",
+      "mode": "644"
+    },
+    {
+      "path": "skills/sdd-terminology/SKILL.md",
+      "template_sha": "eaedc265847f1cc919dc4b362a518815412cd49bb2a605156567c7086523227d",
+      "deployed_sha": "eaedc265847f1cc919dc4b362a518815412cd49bb2a605156567c7086523227d",
+      "mode": "644"
+    },
+    {
+      "path": "skills/sdd-troubleshooting/SKILL.md",
+      "template_sha": "c3fa65b8e0338a2a85851daef4483466b0425fb78f4234c4a73bd7f62be3d4ed",
+      "deployed_sha": "c3fa65b8e0338a2a85851daef4483466b0425fb78f4234c4a73bd7f62be3d4ed",
+      "mode": "644"
+    },
+    {
+      "path": "hooks/sdd/repo-template/CLAUDE.md",
+      "template_sha": "471f2ffb25e673f2e85d31e8854a2e758680cea0d1697de10f2686b8acb4743b",
+      "deployed_sha": "471f2ffb25e673f2e85d31e8854a2e758680cea0d1697de10f2686b8acb4743b",
+      "mode": "644"
+    },
+    {
+      "path": "hooks/sdd/repo-template/gitignore.fragment",
+      "template_sha": "9c16d296aef05b2c5c3954139055747a2877f7566be7612e462aba87b01e141d",
+      "deployed_sha": "9c16d296aef05b2c5c3954139055747a2877f7566be7612e462aba87b01e141d",
+      "mode": "644"
+    },
+    {
+      "path": "hooks/sdd/repo-template/config.json",
+      "template_sha": "2a34bfd5067a2614f05a10a95c2e38ab830aed6c8742db1caaa25a0396c0e092",
+      "deployed_sha": "2a34bfd5067a2614f05a10a95c2e38ab830aed6c8742db1caaa25a0396c0e092",
+      "mode": "644"
+    },
+    {
+      "path": "hooks/sdd/repo-template/glossary.md",
+      "template_sha": "bd0511773a42ab217489129598a9077653f6933dc8fd3e23c716583953896bbf",
+      "deployed_sha": "bd0511773a42ab217489129598a9077653f6933dc8fd3e23c716583953896bbf",
+      "mode": "644"
+    },
+    {
+      "path": "hooks/sdd/repo-template/sdd-README.md",
+      "template_sha": "8d6d2ad8c89efc29b5ba97ff3bfeca0b5bec73c2fb30a2c4b000ed8df63fe2bf",
+      "deployed_sha": "8d6d2ad8c89efc29b5ba97ff3bfeca0b5bec73c2fb30a2c4b000ed8df63fe2bf",
+      "mode": "644"
+    },
+    {
+      "path": "hooks/sdd/repo-template/settings.json",
+      "template_sha": "4fff712cf4f64a05ed6fe921988076cd9a8f8a3419b06da78c01a44c7ce899ad",
+      "deployed_sha": "4fff712cf4f64a05ed6fe921988076cd9a8f8a3419b06da78c01a44c7ce899ad",
+      "mode": "644"
+    }
+  ],
+  "repo_user_zones": [
+    ".sdd/config.json",
+    ".sdd/glossary.md",
+    ".sdd/README.md",
+    "CLAUDE.md",
+    "specs/**",
+    ".claude/settings.json",
+    ".claude/agents/local/**",
+    ".claude/skills/local/**",
+    ".claude/commands/local/**"
+  ]
+}

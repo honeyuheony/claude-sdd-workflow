@@ -1,0 +1,356 @@
+#!/usr/bin/env python3
+"""SDD 러너 CLI — control plane 진입점 (D-02). 조립과 인자 파싱만 한다.
+
+출력 계약: **stdout 에는 JSON 객체 1개만** 나간다(커맨드 마크다운이 파싱한다).
+사람이 읽는 진단은 전부 stderr 다. 유일한 예외는 `status --line` 으로, 소비자가
+jq 없는 statusline 셸 스크립트라 한 줄 텍스트를 낸다(`--line --json` 이면 JSON).
+
+exit code: 0 성공 / 1 실패(ok:false) / 2 사용법 / 3 PROJECT 미해석·알 수 없는 플래그
+           watch 만: 0 진행 중 / 10 완료 / 20 실패
+
+장시간 작업 폴링 프로토콜 (`--detach`):
+  1. `sdd <cmd> --detach` → 즉시 `{"run_id","pid","progress","poll"}` 반환, exit 0
+  2. 자식이 `.sdd/run/<run_id>/progress.json` 에 `state: running` 을 쓰고 일한다
+  3. 끝나면 `report.json` 을 쓰고 `progress.json` 을 `done`/`failed` 로 갱신한다
+  4. `sdd watch --run <id> --timeout 90` 을 반복 호출한다. 완료 판정은 오직 위 두 파일이며
+     pid 가 완료 신호 없이 사라지면 **실패**(exit 20)다 — 침묵 성공으로 접지 않는다.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+# ★ `lib/*.pyc` 를 추적 트리 밖에 쓴다. 러너는 워크트리 슬롯 안에서도 돌고, 슬롯에 생긴
+# `__pycache__` 는 통합 단계의 관측 write-set 검사에서 "선언되지 않은 경로" 가 된다
+# (실측: 그것 하나로 모든 태스크가 lease-violation 으로 실패했다). 자식에게도 물려준다.
+os.environ.setdefault("PYTHONPYCACHEPREFIX",
+                      os.path.join(os.environ.get("TMPDIR") or "/tmp", "sdd-pycache"))
+sys.pycache_prefix = os.environ["PYTHONPYCACHEPREFIX"]
+
+# 순수 불리언. 뒤 토큰을 절대 값으로 삼키지 않는다(`--from-plan "cond"` 회귀).
+# `--skip`/`--adopt` 는 값(TID)을 받을 수도, 단독 플래그일 수도 있어 여기 없다.
+BOOL_FLAGS = frozenset((
+    "detach", "fresh", "why", "line", "json", "update", "repair", "abort", "resume",
+    "off", "from-plan", "no-write", "show", "quiet", "include-partial", "help",
+    # `--retry` 는 `--skip`/`--adopt` 처럼 TID 를 값으로 받을 수도, 단독 플래그일 수도 있다.
+    # 그래서 여기 두지 않는다 — 두면 뒤 토큰(TID)을 삼키지 못한다.
+    # `--force` 는 pre-flight 중단 사유를 강등으로 낮춘다(끄지 않는다). 순수 불리언이라
+    # 여기 없으면 `sdd build --force --feature X` 가 "force=--feature" 로 파싱된다.
+    "force",
+    # `--drafts` 는 단독 플래그(기본 종류 전부) 또는 `--drafts=changelog,memory` 로 쓴다.
+    # 여기 두어야 `--drafts` 뒤의 위치 인자를 값으로 삼키지 않는다.
+    "drafts",
+))
+# 서브커맨드 → (핸들러 이름, detach 가능 여부)
+# **여기 없는 이름은 존재하지 않는 명령이다.** 커맨드 마크다운이 없는 이름을 부르면
+# exit 2 로 끊긴다 — 조용히 무시되지 않는다. L0 팬아웃(research/critique)과 goal 루프는
+# `a52bfee` 에서 걷어냈고, 그 자리는 메인 세션이 네이티브 서브에이전트로 대신한다.
+COMMANDS = {
+    "init": ("init", False), "plan-compile": ("plan_compile", False),
+    # `review` 는 verdict 를 만들지 않는다 — plan-record 훅이 소비할 1회용 티켓만 발급한다.
+    "review": ("review", False),
+    "build": ("build", True), "watch": ("watch", False), "verify": ("verify", True),
+    "close": ("close", False),
+    "status": ("status", False), "doctor": ("doctor", False),
+    # `.sdd/**` 는 모델이 못 읽고 못 쓴다. 그래서 config 를 고칠 주체가 아무도 없었다 —
+    # `init detect` 는 제안만 하고 사람은 JSON 을 손으로 고쳐야 했다. 러너가 소유자이므로
+    # 여기서 닫되, 허용목록 밖 키와 검증을 공허하게 만드는 값은 거부한다.
+    "config": ("config", False),
+    "task": ("task", False), "testlease": ("testlease", False), "abort": ("abort", False),
+    # typed residue 는 소비 경로가 없어 **쓰기 전용**이었다 — 원인이 해소된 뒤에도 미소비로
+    # 남아 SessionStart 브리핑이 매 세션 같은 경고를 반복했다. 처분을 여기서 닫는다.
+    "residue": ("residue", False),
+}
+
+
+# `--resume` 는 **명시적 재개 별칭**이다. 재개 자체는 인자 없이 다시 실행해도 일어난다
+# (재개의 근거는 `.sdd/features/<f>/state.json` + residue 파일이지 플래그가 아니다 — D-37).
+# 그래도 플래그를 지우지 않는 이유는 훅이 인쇄하는 복구 문구(`events/session.py`)가 이것을
+# 권하기 때문이다. (`events/stop.py` 도 함께 적혀 있었으나 **그런 파일은 없다** — v2 에 Stop
+# 훅은 0개다. 되살린다면 `docs/runtime-facts.md` 의 F-12~F-14 를 먼저 읽어라.) 예전에는 파싱만 되고 아무도 읽지 않아
+# "있는데 아무 일도 안 하는 인자" 였다. 지금은 ① build 전용이고(다른 서브커맨드에 붙으면
+# 사용법 오류로 끊는다 — 조용히 삼키지 않는다) ② 보고서에 `resume: true` 로 남는다.
+RESUME_COMMANDS = frozenset(("build",))
+
+# 디스패처 **자신이** 읽는 플래그. 러너 소스에 소비처가 없으므로 여기가 선언처다.
+# `--detach` 와 `--resume` 은 detachable / RESUME_COMMANDS 로 이미 좁혀지므로 여기 없다.
+DISPATCHER_FLAGS = {
+    "status": frozenset(("json",)),   # `--line --json` 은 main 이 직접 읽는다
+}
+
+# ── 알 수 없는 플래그 거부 (fail-closed) ───────────────────────────────────
+# 예전에는 `parse` 가 무엇이든 받아들였다. 그래서 `sdd build --retry T003` 이 **아무 오류
+# 없이 그냥 빌드**를 돌렸다 — `--retry` 는 `cmd_task` 만 읽는데 `cmd_build` 는 쳐다보지도
+# 않으므로 재시도 요청은 통째로 증발했다. 오타(`--reson`)도 같은 방식으로 침묵 통과했다.
+#
+# 허용 표를 여기 손으로 적지 않는 이유: 표와 소비처는 반드시 갈라지고, 갈라진 표는
+# "허용된다" 고 거짓말한다. 그래서 **소비처에서 뽑는다**. 이 CLI 에서 플래그를 읽는 문법은
+# `ctx.flag/opt/csv/num("이름")` 과 `ctx.args.get("이름")` 둘뿐이고(값도 불리언도 되는
+# `--skip`/`--adopt`/`--retry`/`--consume` 이 후자를 쓴다), ctx 를 소비하는 모듈은
+# `lib/runner.py` 와 `lib/doctor.py` 둘뿐이다(tests/test_runner.py 가 이 전제를 고정한다).
+CTX_NAMES = frozenset(("ctx", "self"))
+FLAG_READERS = frozenset(("flag", "opt", "csv", "num"))
+FLAG_SOURCES = ("runner.py", "doctor.py")
+
+
+def _record_call(call, reads: set, calls: set) -> "None":
+    """호출 하나에서 (읽는 플래그 이름, ctx 가 흘러가는 다음 함수 이름) 을 건진다."""
+    func = call.func
+    first = call.args[0].value if (call.args and isinstance(call.args[0], ast.Constant)
+                                   and isinstance(call.args[0].value, str)) else None
+    if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) \
+            and func.value.id in CTX_NAMES:
+        calls.add(func.attr)                    # `ctx.feature()` — 메서드도 플래그를 읽는다
+        if func.attr in FLAG_READERS and first is not None:
+            reads.add(first)
+    elif isinstance(func, ast.Attribute) and func.attr == "get" \
+            and isinstance(func.value, ast.Attribute) and func.value.attr == "args" \
+            and isinstance(func.value.value, ast.Name) and func.value.value.id in CTX_NAMES:
+        if first is not None:
+            reads.add(first)                    # `ctx.args.get("skip")` — 값/불리언 겸용
+    elif isinstance(func, ast.Name) and any(isinstance(a, ast.Name) and a.id in CTX_NAMES
+                                            for a in call.args):
+        calls.add(func.id)                      # `_why(ctx, ...)` 처럼 ctx 를 넘기는 헬퍼
+
+
+def flag_tables():
+    """`FLAG_SOURCES` 를 읽어 (함수 → 읽는 플래그, 함수 → ctx 를 넘기는 호출) 두 표를 만든다.
+
+    이름은 클래스를 뗀 짧은 이름으로 묶는다(`Ctx.feature` 도 `_why` 도 그냥 키 하나).
+    동명이인이 있으면 허용 집합이 **넓어질 뿐**이라 이 검사는 거짓 거부를 내지 않는다.
+
+    실측(WSL2/py3.12): 두 모듈 파싱 + 1회 순회에 24ms. `sdd status --line` 이 55ms →
+    80ms 가 된다. 캐시를 두지 않는 이유는 캐시가 갈라지는 순간 이 검사가 "허용된다" 고
+    거짓말하기 때문이다 — 이 검사가 존재하는 이유가 정확히 그 거짓말을 없애는 것이다.
+    """
+    reads, calls = {}, {}
+
+    def walk(node, owner):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                reads.setdefault(child.name, set())
+                calls.setdefault(child.name, set())
+                walk(child, child.name)
+                continue
+            if owner and isinstance(child, ast.Call):
+                _record_call(child, reads[owner], calls[owner])
+            walk(child, owner)
+
+    for name in FLAG_SOURCES:
+        path = os.path.join(HERE, "lib", name)
+        with open(path, encoding="utf-8") as handle:
+            walk(ast.parse(handle.read(), filename=path), None)
+    return reads, calls
+
+
+def allowed_flags(reads, calls, handler: str, name: str, detachable: bool):
+    """`cmd_<handler>` 에서 ctx 가 닿는 모든 함수를 따라가 허용 플래그를 모은다.
+
+    `Ctx.__init__` 을 함께 씨앗으로 넣는 이유는 `--run` 이 커맨드와 무관하게 거기서
+    읽히기 때문이다(run_id 해석). 도달할 수 없는 함수의 플래그는 들어오지 않는다.
+    """
+    found, seen, stack = set(), set(), ["cmd_%s" % handler, "__init__"]
+    while stack:
+        node = stack.pop()
+        if node in seen or node not in reads:
+            continue
+        seen.add(node)
+        found |= reads[node]
+        stack.extend(calls[node])
+    found |= DISPATCHER_FLAGS.get(name, frozenset())
+    if detachable:
+        found.add("detach")
+    if name in RESUME_COMMANDS:
+        found.add("resume")
+    return found
+
+
+def _tables_or_fail():
+    """`flag_tables()` 를 이 CLI 의 출력 계약 안에서 부른다.
+
+    `flag_tables` 는 `lib/*.py` 를 **파일로** 읽는다. 그래서 설치가 깨졌거나 `lib/` 가 없으면
+    `FileNotFoundError` 가 그대로 올라오는데, 이 파일은 docstring 첫 줄에서 **stdout 에는
+    JSON 객체 1개만** 낸다고 못박고 있다. 맨 트레이스백은 그 계약 위반이고, 훅·러너를
+    JSON 으로 파싱하는 호출부에서는 파싱 실패로 보인다.
+    `check_flags` 와 `--help` 가 **같은 방어를 공유해야** 한 쪽만 뚫리는 일이 없다.
+    """
+    try:
+        return flag_tables()
+    except Exception as exc:                     # 소스를 못 읽으면 곧 import 도 실패한다
+        fail("허용 플래그를 소스에서 읽을 수 없다: %s" % exc, 1)
+
+
+def check_flags(args, name: str, handler: str, detachable: bool) -> "None":
+    """알 수 없는 플래그면 exit 3 + JSON 1개로 끊는다. `--` 뒤 토큰은 보지 않는다."""
+    reads, calls = _tables_or_fail()
+    if "cmd_%s" % handler not in reads:
+        fail("내부 오류: cmd_%s 를 %s 에서 찾지 못했다" % (handler, "/".join(FLAG_SOURCES)), 1)
+    allowed = allowed_flags(reads, calls, handler, name, detachable)
+    unknown = sorted(key for key in args if key not in allowed)
+    if not unknown:
+        return
+    # 어느 커맨드가 그 플래그를 실제로 갖는지까지 알려준다 — `--retry` 를 build 에 붙이는
+    # 것이 이 버그의 원형이었고, 사용자가 알아야 할 답은 "task 로 가라" 하나였다.
+    elsewhere = {}
+    for other, (other_handler, other_detach) in sorted(COMMANDS.items()):
+        if other == name:
+            continue
+        owns = allowed_flags(reads, calls, other_handler, other, other_detach)
+        for key in unknown:
+            if key in owns:
+                elsewhere.setdefault(key, []).append(other)
+    hints = ["`--%s` 는 %s 에 있다" % (key, ", ".join("`sdd %s`" % c for c in where))
+             for key, where in sorted(elsewhere.items())]
+    fail("`sdd %s` 가 모르는 플래그다: %s. 허용: %s%s"
+         % (name, ", ".join("--%s" % k for k in unknown),
+            ", ".join("--%s" % f for f in sorted(allowed)) or "(없음)",
+            (". " + " / ".join(hints)) if hints else ""),
+         3, command=name, unknown=unknown, allowed=sorted(allowed), elsewhere=elsewhere)
+
+
+def emit(payload: dict, code: int = 0) -> "None":
+    sys.stdout.write(json.dumps(payload, ensure_ascii=False, default=str))
+    sys.stdout.write("\n")
+    sys.stdout.flush()
+    sys.exit(code)
+
+
+def fail(message: str, code: int = 1, **detail) -> "None":
+    emit({"ok": False, "error": message, "detail": detail, "degradations": []}, code)
+
+
+def parse(argv):
+    """`--key value` / `--key=value` / 불리언 플래그 / `--` 이후 원문 통과."""
+    args, rest, positional = {}, [], []
+    index, passthrough = 0, False
+    while index < len(argv):
+        token = argv[index]
+        if passthrough:
+            rest.append(token)
+        elif token == "--":
+            passthrough = True
+        elif token.startswith("--"):
+            key, sep, value = token[2:].partition("=")
+            if sep:
+                args[key] = value
+            elif key in BOOL_FLAGS:
+                args[key] = True
+            elif index + 1 < len(argv) and not argv[index + 1].startswith("--"):
+                index += 1
+                args[key] = argv[index]
+            else:
+                args[key] = True
+        else:
+            positional.append(token)
+        index += 1
+    return args, positional, rest
+
+
+def main(argv) -> "None":
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        fail("사용법: sdd <%s> [옵션]" % "|".join(sorted(COMMANDS)), 2,
+             commands=sorted(COMMANDS))
+    name = argv[0]
+    if name not in COMMANDS:
+        fail("알 수 없는 서브커맨드: %s" % name, 2, commands=sorted(COMMANDS))
+    args, positional, rest = parse(argv[1:])
+    handler, detachable = COMMANDS[name]
+    if args.get("resume") and name not in RESUME_COMMANDS:
+        fail("`--resume` 은 %s 전용이다 — `%s` 에는 재개할 대상이 없다"
+             % (", ".join("`sdd %s`" % c for c in sorted(RESUME_COMMANDS)), name), 2)
+    # `sdd init`        → 이 레포를 SDD 프로젝트로 준비한다 (PROJECT 마커를 **만든다**)
+    # `sdd init detect` → 스택을 탐지해 config 값을 제안만 한다 (아무것도 쓰지 않는다)
+    if name == "init" and positional[:1] == ["detect"]:
+        handler, positional = "detect", positional[1:]
+    elif name == "init" and positional:
+        fail("`sdd init` 또는 `sdd init detect` 만 지원한다", 2, given=positional)
+    if args.get("help"):
+        # 예전에는 `sdd build --help` 가 **빌드를 돌렸다**. 도움말은 도움말만 낸다.
+        reads, calls = _tables_or_fail()
+        allowed = sorted(allowed_flags(reads, calls, handler, name, detachable))
+        fail("사용법: sdd %s [%s]" % (name, " | ".join("--%s" % f for f in allowed) or "옵션 없음"),
+             2, command=name, allowed=allowed)
+    check_flags(args, name, handler, detachable)
+
+    try:
+        from lib import project, runner
+    except Exception as exc:                     # lib 파손은 조용히 성공으로 접지 않는다
+        fail("lib 를 import 할 수 없다: %s" % exc, 1)
+
+    root = os.environ.get("SDD_PROJECT_DIR") or ""
+    root = root if root and os.path.isdir(root) else (project.find_root(os.getcwd()) or "")
+    if not root and handler == "init":
+        # `init` 은 마커를 **만드는** 명령이라 마커를 요구할 수 없다(닭과 달걀).
+        # 대신 git 최상위로 해석하고, git 레포가 아니면 cmd_init 이 사유를 붙여 끊는다.
+        try:
+            import subprocess
+            top = subprocess.run(["git", "rev-parse", "--show-toplevel"],
+                                 cwd=os.getcwd(), capture_output=True, text=True, timeout=10)
+            root = top.stdout.strip() if top.returncode == 0 else os.getcwd()
+        except Exception:
+            root = os.getcwd()
+    if not root:
+        fail("PROJECT 루트를 해석하지 못했다 — $SDD_PROJECT_DIR 또는 `.sdd/.root` 가 필요하다. "
+             "이 레포를 준비하려면 `sdd init` 을, 하네스를 설치하려면 install.sh 를 실행한다.",
+             3, cwd=os.getcwd())
+
+    ctx = runner.Ctx(root, args, list(positional) + list(rest), argv)
+    os.environ.setdefault("SDD_PROJECT_DIR", ctx.root)
+    os.environ["SDD_RUN_ID"] = ctx.run_id
+
+    if name == "watch":
+        try:
+            payload, code = runner.cmd_watch(ctx)
+        except runner.RunnerError as exc:
+            fail(str(exc), exc.exit_code, **exc.detail)
+        emit(payload, code)
+
+    if detachable and ctx.flag("detach") and not os.environ.get("SDD_DETACHED"):
+        try:
+            emit(runner.start_detached(ctx, name, os.path.abspath(__file__)), 0)
+        except runner.RunnerError as exc:
+            fail(str(exc), exc.exit_code, **exc.detail)
+
+    detached = bool(os.environ.get("SDD_DETACHED"))
+    try:
+        result = getattr(runner, "cmd_%s" % handler)(ctx)
+    except runner.RunnerError as exc:
+        payload = {"ok": False, "error": str(exc), "detail": exc.detail,
+                   "degradations": ctx.degradations}
+        if detached:
+            runner.finish_detached(ctx, name, payload, failed=True)
+        emit(payload, exc.exit_code)
+    except Exception as exc:                     # 예외는 실패다. 통과로 접지 않는다 (fail-closed)
+        import traceback
+        traceback.print_exc()
+        payload = {"ok": False, "error": "%s: %s" % (type(exc).__name__, exc),
+                   "command": name, "degradations": ctx.degradations}
+        if detached:
+            runner.finish_detached(ctx, name, payload, failed=True)
+        emit(payload, 1)
+
+    if not isinstance(result, dict):
+        fail("내부 오류: %s 가 dict 를 돌려주지 않았다" % name, 1)
+    result.setdefault("degradations", ctx.degradations)
+    result.setdefault("run_id", ctx.run_id)
+    if name in RESUME_COMMANDS:
+        # 별칭이 아무 흔적도 남기지 않으면 "먹혔는지" 를 사용자가 확인할 방법이 없다.
+        result["resume"] = bool(ctx.flag("resume"))
+    failed = result.get("ok") is False
+    if detached:
+        runner.finish_detached(ctx, name, result, failed=failed)
+    if name == "status" and ctx.flag("line") and not ctx.flag("json"):
+        sys.stdout.write(str(result.get("line") or "") + "\n")   # 문서화된 유일한 비-JSON 출력
+        sys.exit(0)
+    emit(result, 1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

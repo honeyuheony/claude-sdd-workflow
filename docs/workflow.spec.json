@@ -1,0 +1,307 @@
+{
+  "schema_version": 1,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "SDD v2 — 실제 개발에 쓰는 흐름",
+    "subtitle": "자연어 요청부터 PR 까지. 훅이 강제하는 구간은 두 곳뿐이고 나머지는 규약이다",
+    "output": "docs/workflow.html",
+    "quality_profile": "showcase",
+    "views": [
+      {
+        "id": "intake",
+        "label": "요청에서 계획까지",
+        "focus": [
+          "ask",
+          "scale",
+          "plan_p1"
+        ],
+        "note": "명시적 커맨드 없이 규모부터 가른다. 국소 수정이면 계획을 켜지 않는다."
+      },
+      {
+        "id": "gate",
+        "label": "강제 ① 계획 승인",
+        "focus": [
+          "review_gate",
+          "plan_gate"
+        ],
+        "note": "훅이 승인 레코드와 plan.md 해시 일치를 요구한다. 부재·파싱 실패는 전부 DENY 다."
+      },
+      {
+        "id": "build",
+        "label": "강제 ② 빌드 구간",
+        "focus": [
+          "worker",
+          "lease_guard"
+        ],
+        "note": "자식은 워크트리 슬롯 안에서 돌고 write-lease 밖의 쓰기는 거부된다."
+      },
+      {
+        "id": "verify",
+        "label": "검증과 사람의 자리",
+        "focus": [
+          "code_review",
+          "verify",
+          "close"
+        ],
+        "note": "모델은 /code-review 를 띄울 수 없다. 사람이 직접 치는 유일한 검증 자리다."
+      }
+    ]
+  },
+  "lanes": [
+    {
+      "id": "human",
+      "label": "사람 — 시작과 끝"
+    },
+    {
+      "id": "approval",
+      "label": "사람 — 승인 · 리뷰"
+    },
+    {
+      "id": "model",
+      "label": "모델"
+    },
+    {
+      "id": "runner",
+      "label": "러너 sdd"
+    },
+    {
+      "id": "hooks",
+      "label": "훅 — 강제 구간",
+      "variant": "exception"
+    }
+  ],
+  "phases": [
+    {
+      "id": "p_intake",
+      "label": "진입 · 계획",
+      "fromCol": 0,
+      "toCol": 2
+    },
+    {
+      "id": "p_build",
+      "label": "구현",
+      "fromCol": 3,
+      "toCol": 4,
+      "variant": "emphasis"
+    },
+    {
+      "id": "p_verify",
+      "label": "검증 · 종료",
+      "fromCol": 5,
+      "toCol": 5,
+      "variant": "dashed"
+    }
+  ],
+  "groups": [
+    {
+      "id": "g_gate",
+      "label": "강제 ① 승인 게이트",
+      "lane": "hooks",
+      "fromCol": 2,
+      "toCol": 2,
+      "variant": "security"
+    },
+    {
+      "id": "g_lease",
+      "label": "강제 ② write-lease",
+      "lane": "hooks",
+      "fromCol": 4,
+      "toCol": 4,
+      "variant": "security"
+    }
+  ],
+  "mainPath": [
+    "ask",
+    "scale",
+    "plan_p1",
+    "review_gate",
+    "plan_gate",
+    "worker",
+    "verify",
+    "close"
+  ],
+  "nodes": [
+    {
+      "id": "ask",
+      "lane": "human",
+      "col": 0,
+      "type": "frontend",
+      "label": "자연어 요청",
+      "sublabel": "커맨드를 치지 않는다"
+    },
+    {
+      "id": "close",
+      "lane": "human",
+      "col": 5,
+      "type": "external",
+      "label": "/sdd:close",
+      "sublabel": "push + PR",
+      "tag": "PASS 일 때만"
+    },
+    {
+      "id": "scale",
+      "lane": "model",
+      "col": 0,
+      "type": "backend",
+      "label": "규모 판정",
+      "sublabel": "국소면 그냥 고친다",
+      "tag": "기본값 OFF"
+    },
+    {
+      "id": "plan_p1",
+      "lane": "model",
+      "col": 1,
+      "type": "backend",
+      "label": "sdd:plan",
+      "sublabel": "목표 합의 → 4-Part",
+      "tag": "모델이 스스로"
+    },
+    {
+      "id": "review_gate",
+      "lane": "approval",
+      "col": 2,
+      "type": "security",
+      "label": "계획 승인",
+      "sublabel": "/sdd:review A·B",
+      "tag": "사람만"
+    },
+    {
+      "id": "code_review",
+      "lane": "approval",
+      "col": 4,
+      "type": "security",
+      "label": "/code-review",
+      "sublabel": "모델이 못 띄운다",
+      "tag": "사람이 직접"
+    },
+    {
+      "id": "worker",
+      "lane": "runner",
+      "col": 3,
+      "type": "cloud",
+      "label": "병렬 워커",
+      "sublabel": "슬롯 + TDD → 통합",
+      "tag": "/sdd:build 로 켠다"
+    },
+    {
+      "id": "verify",
+      "lane": "runner",
+      "col": 5,
+      "type": "backend",
+      "label": "/sdd:verify",
+      "sublabel": "AC + 배치 → verdict"
+    },
+    {
+      "id": "plan_gate",
+      "lane": "hooks",
+      "col": 2,
+      "type": "security",
+      "label": "plan-gate",
+      "sublabel": "레코드 + 해시",
+      "tag": "fail-closed"
+    },
+    {
+      "id": "lease_guard",
+      "lane": "hooks",
+      "col": 4,
+      "type": "security",
+      "label": "write-lease",
+      "sublabel": "선언 밖은 거부"
+    }
+  ],
+  "edges": [
+    {
+      "from": "ask",
+      "to": "scale"
+    },
+    {
+      "from": "scale",
+      "to": "plan_p1",
+      "variant": "emphasis"
+    },
+    {
+      "from": "plan_p1",
+      "to": "review_gate",
+      "route": "drop",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "from": "review_gate",
+      "to": "plan_gate",
+      "label": "ExitPlanMode",
+      "variant": "security"
+    },
+    {
+      "from": "plan_gate",
+      "to": "worker",
+      "label": "allow",
+      "variant": "security"
+    },
+    {
+      "from": "worker",
+      "to": "lease_guard",
+      "variant": "security",
+      "role": "branch"
+    },
+    {
+      "from": "worker",
+      "to": "verify",
+      "variant": "emphasis",
+      "route": "straight",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "from": "code_review",
+      "to": "verify",
+      "variant": "dashed",
+      "role": "branch"
+    },
+    {
+      "from": "verify",
+      "to": "close",
+      "label": "PASS",
+      "variant": "emphasis"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "rose",
+      "title": "훅이 강제하는 곳은 두 곳뿐",
+      "items": [
+        "ExitPlanMode 시점 — 승인 레코드와 plan.md 해시가 일치해야 통과한다. 예외·파싱 실패·부재는 전부 DENY",
+        "/sdd:build 실행 중 — write-lease 밖 쓰기와 검사할 수 없는 셸 구문을 거부한다",
+        "그 밖은 전부 규약이고, 지키는 것은 모델의 책임이다",
+        "verdict 가 PASS 가 아니면 /sdd:close 가 거부한다 — 고치고 다시 build·verify 로 돈다"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "사람만 할 수 있는 것",
+      "items": [
+        "계획 승인 — 모델이 자기 계획을 승인할 수 없다 (D-12)",
+        "/code-review 호출 — 모델은 이 커맨드를 띄울 수 없다",
+        "/sdd:build 와 /sdd:close — 상태를 바꾸는 명령은 사람이 켠다"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "명시적 호출 없이 시작한다",
+      "items": [
+        "자연어 요청에 모델이 규모부터 가른다. 기본값은 하네스를 켜지 않는 것",
+        "파일 여러 개 · 새 테스트 레이어 · 무엇을 만들지 미정 중 하나면 계획을 연다",
+        "오타나 한 줄 수정에는 specs/ 를 만들지 않는다"
+      ]
+    },
+    {
+      "dot": "slate",
+      "title": "아직 채워지지 않은 칸",
+      "items": [
+        "/code-review 와 simplify 의 결과는 verdict 판정 경로에 들어가지 않는다 — 사람이 읽고 반영한다",
+        "핸드오프는 규약이지 절차의 산출물이 아니다",
+        "이 하네스로 완주한 feature 는 아직 0개다"
+      ]
+    }
+  ]
+}

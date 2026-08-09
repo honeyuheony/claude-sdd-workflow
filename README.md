@@ -11,6 +11,10 @@
 
 설계 결정의 전문은 [`docs/architecture.md`](docs/architecture.md), 그 근거가 되는 실측 사실은 [`docs/runtime-facts.md`](docs/runtime-facts.md) 에 있다.
 
+**실제로 어떻게 쓰는가**는 [`docs/workflow.html`](docs/workflow.html) 이 한 장으로 보여준다 —
+자연어 요청부터 PR 까지, 어디가 자동이고 어디가 사람 손이며 **훅이 강제하는 두 곳**이 어디인지.
+브라우저로 열면 된다(외부 요청 없는 단일 파일).
+
 **무엇을 위해 만드는가**는 [`specs/_memory/goals.md`](specs/_memory/goals.md) 가 정본이다.
 목표·판정 기준·현재 달성도가 거기 있고, 이 레포에서 작업한다면 **거기부터 읽어라.**
 한 줄로 줄이면: *브레인스토밍 → 계획·리뷰 → 구현 → 검증*이 **명시적 커맨드 호출 없이도
@@ -311,6 +315,7 @@ Claude Code 를 그 레포에서 열고:
 
 | 문서 | 언제 읽나 |
 |---|---|
+| [`docs/workflow.html`](docs/workflow.html) | **먼저 볼 것.** 실제 개발 흐름 한 장 — 자동/수동, 강제 구간, 사람만 할 수 있는 일 |
 | 이 README 의 **빠른 시작** | 설치부터 첫 PR 까지. 이것 + `/sdd:` 커맨드 파일이면 시작할 수 있다 |
 | [`docs/architecture.md`](docs/architecture.md) | 왜 이렇게 만들었는지. 결정 `D-nn` 번호로 참조 가능 |
 | [`docs/hooks.md`](docs/hooks.md) | 훅을 고치거나 매처를 바꾸기 전에 |

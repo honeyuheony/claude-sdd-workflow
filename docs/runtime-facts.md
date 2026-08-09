@@ -871,6 +871,51 @@ ultrathink_effort:()=>Eh([nn({content:'The user included the keyword "ultrathink
 외부 자료도 같은 방향을 말한다(ultrathink 는 2026-01 에 정리됐고 확장 사고가 기본이 됐다).
 이 사실이 바뀌면 위 명령으로 **다시 확인**하라: `31999` 가 다시 나타나면 예산 레버가 부활한 것이다.
 
+### F-37 ★ 스킬 디렉토리는 **1단**이다 — 2단에 두면 발견되지 않는다
+
+이 하네스가 오래도록 `skills/sdd/<name>/SKILL.md`(2단)로 설치해 온 것이 **사용자 목적
+"명시적 호출 없이 맥락으로 동작" 이 0 이었던 근본 원인**이다. 스킬 8개가 모델에게 한 번도
+보인 적이 없었고, 그래서 description 문구를 아무리 고쳐도 값이 0 이었다.
+
+공식 문서(`code.claude.com/docs/en/skills`)의 경로 표:
+
+```
+Personal   ~/.claude/skills/<skill-name>/SKILL.md
+Project     .claude/skills/<skill-name>/SKILL.md
+```
+
+문서가 말하는 "nested" 는 `apps/web/.claude/skills/deploy/` 처럼 **작업 디렉토리 하위의 별도
+`.claude/`** 를 뜻하지 `skills/<group>/<name>/` 그룹 중첩이 아니다. `plugin:skill` 콜론 표기는
+**플러그인 전용**이라, 비-플러그인 설치에서 `sdd:engineering-discipline` 같은 이름은
+애초에 존재할 수 없다.
+
+**커맨드와 스킬의 규칙이 다르다** — 이것이 혼동의 원인이었다:
+
+| 표면 | 설치 경로 | 노출 이름 | 하위 디렉토리 |
+|---|---|---|---|
+| 커맨드 | `.claude/commands/sdd/build.md` | `/sdd:build` | **네임스페이스로 동작** |
+| 스킬 | `.claude/skills/sdd-terminology/SKILL.md` | `sdd-terminology` | **발견되지 않음** |
+
+실측 (2026-08-10, 이 레포에 `install.sh` 로 설치 직후 같은 세션):
+
+```
+설치 전 : 세션 스킬 목록에 sdd 관련 항목 0개
+설치 후 : sdd-engineering-discipline · sdd-parallel-build · sdd-plan-authoring
+          sdd-python-conventions · sdd-review-cycle · sdd-task-execution
+          sdd-terminology · sdd-troubleshooting        (스킬 8, 1단 + `sdd-` 접두)
+          /sdd:build /sdd:close /sdd:doctor /sdd:init
+          /sdd:plan /sdd:review /sdd:status /sdd:verify (커맨드 8, 하위 디렉토리 네임스페이스)
+```
+
+**별도 프로세스를 띄워 잴 필요가 없다.** 올바르게 설치하고 세션 스킬 목록을 보면 된다.
+(조사 과정에서 한 에이전트가 이것을 재려고 `~/.claude/.credentials.json` 을 복사해 별도
+`claude` 를 띄우려다 권한 분류기에 차단됐다 — 그런 우회는 필요하지도 않고 해서도 안 된다.)
+
+`tests/test_template_tree.py::test_skills_are_one_level_deep` 이 깊이와 `sdd-` 접두를 고정한다.
+1단에는 네임스페이스 디렉토리가 없으므로 접두가 이름 충돌을 막는 유일한 수단이다.
+
+---
+
 ### F-36 ★ 슬래시 커맨드의 **확장된 본문**도 ultrathink 스캔 대상이다 (ultracode 는 아니다)
 
 F-35 가 미검증으로 남긴 것을 대조 실험으로 닫았다. 커맨드 마크다운 본문은 확장되어

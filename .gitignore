@@ -30,3 +30,10 @@ __pycache__/
 __pycache__/
 *.py[cod]
 # <<< sdd v2 <<<
+# ── 이 레포 고유 (sdd 블록 **밖**에 둔다 — 블록 안은 `sdd init` 이 덮어쓴다) ──────────
+# 이 레포는 하네스의 **소스 레포**다. 정본은 `template/.claude/**` 이고 `.claude/**` 는
+# `install.sh` 가 만든 설치 산출물이다. 둘 다 추적하면 같은 파일이 두 벌이 되어 반드시
+# 갈라진다. 훅 배선을 담은 `settings.json` 만 추적한다.
+/.claude/*
+!/.claude/settings.json
+

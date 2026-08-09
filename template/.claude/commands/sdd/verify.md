@@ -101,7 +101,7 @@ FAIL 한 갈래로 모인다**(전에는 뒤 둘이 INCONCLUSIVE 였다). 그 �
 
 - 저지 패널은 이 하네스에 없다. `/code-review` 는 사람이 읽는 지적이지 판정이 아니다 —
   `sdd verify` 의 `verdict` 와 용도가 다르다.
-- 리뷰 지적을 반영할 때는 `sdd:engineering-discipline` 의 **리뷰 피드백 재정렬** 절을 따른다.
+- 리뷰 지적을 반영할 때는 `sdd-engineering-discipline` 의 **리뷰 피드백 재정렬** 절을 따른다.
   코멘트별 patch 를 바로 붙이지 않는다 — Pre-Edit Checklist 5문항을 먼저 답한다.
 - 리뷰 결과를 판정으로 옮겨 적지 않는다. 판정은 `sdd verify` 의 `verdict` 뿐이다.
 

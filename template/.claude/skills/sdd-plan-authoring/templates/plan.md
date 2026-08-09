@@ -1,7 +1,7 @@
 # plan.md 4-Part 템플릿
 
 아래 블록을 `specs/NNN-<slug>/plan.md` 로 복사해 채운다.
-문법 규칙과 하드 룰은 `sdd:plan-authoring` SKILL.md 를 본다.
+문법 규칙과 하드 룰은 `sdd-plan-authoring` SKILL.md 를 본다.
 
 ```markdown
 ---
@@ -131,4 +131,4 @@ parts_reviewed: []
 - 제목에 파일 경로를 쓰지 않는다. 경로는 `writes:` 한 곳에만 쓴다.
 - `||` 를 붙였으면 `writes:` 가 반드시 있어야 한다.
 - Part 2·3·4 는 게이트 B 하나로 함께 승인받는다. 셋을 다 쓴 뒤에 제출한다
-  (`sdd:review-cycle` §2).
+  (`sdd-review-cycle` §2).

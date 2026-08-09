@@ -144,7 +144,7 @@ residue 의 `exit_kind` 가 `stagnation` 이면 **같은 접근 재시도가 금
 
 **코멘트별 patch만 붙이는 것 금지. 본질이 깨졌는지 매번 확인.**
 
-상세 프로세스: `sdd:review-cycle` 의 Pre-Edit Checklist (5문항)
+상세 프로세스: `sdd-review-cycle` 의 Pre-Edit Checklist (5문항)
 
 ### 적용 대상
 - 계획 리뷰 도구로 받은 사용자 피드백

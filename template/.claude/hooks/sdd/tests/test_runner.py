@@ -613,7 +613,7 @@ class TestDoctorNativeReview(SddTestCase):
 class TestDoctorCountsTheInstalledConfigDir(SddTestCase):
     """예산·이름충돌 검사는 **설치된 config 디렉토리**를 세야 한다.
 
-    실측 회귀: 세 검사가 `ctx.root` 기준이라 유저 레벨 설치에서는 `<repo>/.claude/skills/sdd`
+    실측 회귀: 세 검사가 `ctx.root` 기준이라 유저 레벨 설치에서는 `<repo>/.claude/skills`
     가 없어 스킬·커맨드·에이전트가 전부 0 이 됐다. 프로젝트 스코프에서 6,312 B 로 세던 것이
     유저 레벨에서는 4,664 B 였다 — 가벼워진 것이 아니라 **세지 못한 것**이고, 그 상태로
     상한을 넘어도 `ok` 가 나온다. 그래서 이 테스트는 절대값이 아니라 **두 스코프가 같은
@@ -621,7 +621,7 @@ class TestDoctorCountsTheInstalledConfigDir(SddTestCase):
     """
 
     #: description 바이트가 0 이면 "옮겼다" 와 "원래 비어 있었다" 를 구분할 수 없다.
-    FILES = (("skills/sdd/engineering-discipline", "SKILL.md", "규율"),
+    FILES = (("skills/sdd-engineering-discipline", "SKILL.md", "규율"),
              ("commands/sdd", "plan.md", "계획을 쓴다"),
              ("commands/sdd", "build.md", "빌드한다"),
              ("agents/sdd", "implementer.md", "구현자"))

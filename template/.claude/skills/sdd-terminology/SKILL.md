@@ -75,4 +75,4 @@ description: 산출물의 용어 규칙 — 없는 한국어를 지어내지 않
 
 계획(`plan.md`), 커밋 메시지, PR 본문, 코드 주석, deny 메시지, 세션 로그 — 사람이 읽는 전부.
 
-코드 식별자는 영어다(이건 별개 규칙이고 `sdd:python-conventions` 에 있다).
+코드 식별자는 영어다(이건 별개 규칙이고 `sdd-python-conventions` 에 있다).

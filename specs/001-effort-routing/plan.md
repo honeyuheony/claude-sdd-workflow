@@ -106,7 +106,7 @@ parts_reviewed: []
 | template/.claude/hooks/sdd/lib/plan.py | Modify | `ALLOWED_TASK_KEYS` + `_apply_task_key` 명시 분기 + 초기 dict |
 | template/.claude/hooks/sdd/lib/spawn.py | Modify | `Proc` 에 model/effort 필드와 `record()` 반영 |
 | template/.claude/hooks/sdd/tests/test_spawn_routing.py | Create | argv·컴파일·기록 회귀 |
-| template/.claude/skills/sdd/plan-authoring/SKILL.md | Modify | §5.2 서브키 표에 2행 추가, 룰 개수 정정 |
+| template/.claude/skills/sdd-plan-authoring/SKILL.md | Modify | §5.2 서브키 표에 2행 추가, 룰 개수 정정 |
 
 ### 아키텍처 결정
 
@@ -154,7 +154,7 @@ parts_reviewed: []
   - ac: AC-02, AC-05
 
 - [ ] [T005] plan-authoring 서브키 표와 하드 룰 개수를 사실에 맞춘다
-  - writes: template/.claude/skills/sdd/plan-authoring/SKILL.md
+  - writes: template/.claude/skills/sdd-plan-authoring/SKILL.md
   - needs: T002
   - verify: bash tests/run-all.sh
   - ac: AC-03

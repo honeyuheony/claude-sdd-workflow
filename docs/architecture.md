@@ -87,7 +87,7 @@ PR 에서 리뷰되어야 하는 것은 `specs/` 로 옮긴다: 계획 / 승인 
 ### 3.1 `/sdd:plan`
 
 P0 Boot → P1 리서치 팬아웃(5렌즈 → 1합성) → P2~P4 리뷰 사이클 → P5 컴파일 → P6 킥오프 결정 →
-P7 최종 ExitPlanMode(`phase: planned`). 사이클 프로토콜의 단일 소스는 `sdd:review-cycle` 스킬이다.
+P7 최종 ExitPlanMode(`phase: planned`). 사이클 프로토콜의 단일 소스는 `sdd-review-cycle` 스킬이다.
 
 **D-10.** 리뷰 사이클의 근거는 **ExitPlanMode 자체가 리뷰 게이트**라는 것이다. 삭제: master/temp 2파일 분리,
 `~/.claude/plans/` 스테이징, 우회 프로토콜 전체, `tier: Quick` 키워드 우회.
@@ -150,7 +150,7 @@ PR 본문에 스킵 목록 강제 게재. **진행은 되되 은폐는 불가.**
   보존만 하므로 조용히 강제를 잃는 것을 막아야 한다.
 - **코드 리뷰는 네이티브 `/code-review`** 다(Phase 완료 시). 자체 SAST 룰셋을 만들지 않는다.
   저지 패널은 이 하네스에 없다(아래 레이어 3). 리뷰는 사람이 읽는 지적이다.
-  리뷰 지적을 반영할 때는 Pre-Edit Checklist 5문항을 다시 적용한다(`sdd:engineering-discipline`).
+  리뷰 지적을 반영할 때는 Pre-Edit Checklist 5문항을 다시 적용한다(`sdd-engineering-discipline`).
 - **레이어 2 (AC 러너)** — `verify:` 실행 → `expect_exit` 비교. **assertion 0건 또는 매칭 파일 0건이면
   `INCONCLUSIVE`, 절대 PASS 아님.**
 - **레이어 3 (저지 패널)** — **없다.** `a52bfee` 가 걷어냈고 호출부만 남아 정상 경로에서
@@ -403,7 +403,7 @@ base64/eval/exec/`sh -c` 로 감싸인 세그먼트는 DENY(검사 불가 = 거�
 **한계를 정직하게 적는다.** backstop 은 **자기가 모른다는 것을 아는** 구문만 막는다. "모르는 줄도
 모르는" 구문은 여전히 통과한다 — 이 위험은 줄어들 뿐 사라지지 않는다. 무효화 신호는 정당한 명령이
 하루에 두 번 이상 막히는 것이고, 그때는 `$'…'` 를 해석하는 쪽으로 설계를 다시 본다.
-복구 경로는 `sdd:troubleshooting` §3.2 에 있다.
+복구 경로는 `sdd-troubleshooting` §3.2 에 있다.
 
 **D-25 (Bash 쓰기 우회 차단 — 도구 열거에서 경로 판정으로).** write-guard 는
 `Write|Edit|MultiEdit|NotebookEdit` 만 매칭하므로 `printf … > path`, `sed -i`, `tee`,

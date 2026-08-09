@@ -46,11 +46,11 @@
 
 | 필요할 때 | 스킬 |
 |---|---|
-| TDD · 디버깅 · Tidy First 원칙 | `sdd:engineering-discipline` |
-| plan.md 문법 | `sdd:plan-authoring` |
-| 리뷰 사이클 | `sdd:review-cycle` |
-| 태스크 실행과 증거 형식 | `sdd:task-execution` |
-| 왜 막혔는지 | `sdd:troubleshooting` |
+| TDD · 디버깅 · Tidy First 원칙 | `sdd-engineering-discipline` |
+| plan.md 문법 | `sdd-plan-authoring` |
+| 리뷰 사이클 | `sdd-review-cycle` |
+| 태스크 실행과 증거 형식 | `sdd-task-execution` |
+| 왜 막혔는지 | `sdd-troubleshooting` |
 
 ---
 
@@ -60,7 +60,7 @@
 |---|---|
 | 이 파일 vs 스킬 | 이 파일이 원칙, 스킬이 실행 방식 |
 | "요청된 작업만" vs 테스트 실행 | 품질 검증이므로 허용 |
-| 훅 deny vs 지시 | 훅이 우선. 우회하지 말고 `sdd:troubleshooting` 을 읽는다 |
+| 훅 deny vs 지시 | 훅이 우선. 우회하지 말고 `sdd-troubleshooting` 을 읽는다 |
 
 ---
 
@@ -73,4 +73,4 @@
 
 IT 업계에서 실제로 쓰는 말만 쓴다. **없는 한국어를 지어내지 않는다.**
 판단이 서지 않으면 `.sdd/glossary.md` 를 보고, 없으면 영어 원어를 쓴다.
-상세는 `sdd:terminology` 스킬.
+상세는 `sdd-terminology` 스킬.

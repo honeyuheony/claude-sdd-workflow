@@ -518,7 +518,7 @@ False False
 위 명령으로 **다시 확인**하라.
 
 **이 사실의 사본이 있는 곳** — `agents/sdd/{implementer,drafter,critic,researcher}.md` 와
-`skills/sdd/task-execution/SKILL.md` 는 한때 "`--json-schema` 로 **강제된다**" 고 적었다.
+`skills/sdd-task-execution/SKILL.md` 는 한때 "`--json-schema` 로 **강제된다**" 고 적었다.
 모델이 읽는 파일에서 그 표현은 "스키마가 막아주니까 내가 확인 안 해도 된다" 로 읽힌다.
 지금은 전부 **"러너가 파싱 후 검증한다"** 로 통일되어 있다. 되돌리지 마라.
 ---
@@ -897,7 +897,7 @@ F-35 가 미검증으로 남긴 것을 대조 실험으로 닫았다. 커맨드 
 | `ultracode` 계열 (`qaa`) | 사용자가 친 원문 (`startsWith("/")` 가드가 그 증거) | **안 한다** |
 
 **따라서 하네스가 쓸 수 있는 레버가 하나 늘었다.** 판단이 무거운 커맨드(`/sdd:plan`,
-`sdd:engineering-discipline` 의 3-Failure 경로)의 본문에 `ultrathink` 를 적어 두면
+`sdd-engineering-discipline` 의 3-Failure 경로)의 본문에 `ultrathink` 를 적어 두면
 그 커맨드가 돌 때마다 추론 깊이 요청이 붙는다. 지금 그렇게 배선되어 있고 **의도된 것이다** —
 그 단어를 지우면 조용히 레버가 빠지므로 산문이라고 생각해 정리하지 마라.
 

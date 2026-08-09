@@ -434,7 +434,9 @@ def cmd_doctor(ctx: "Ctx") -> Dict[str, Any]:
             n_claude = len(handle.read())
     except OSError:
         n_claude = 0
-    n_skill = _desc_bytes(os.path.join(cfg, "skills", "sdd"), "SKILL.md")
+    # 스킬은 **1단**이다 — `<CFG>/skills/<name>/SKILL.md`. 2단으로 두면 Claude Code 가
+    # 발견하지 못한다(공식 문서의 경로 표). 그래서 `sdd-<name>` 접두로 구분한다.
+    n_skill = _desc_bytes(os.path.join(cfg, "skills"), "SKILL.md")
     n_cmd = _desc_bytes(os.path.join(cfg, "commands", "sdd"), "*.md")
     n_agent = _desc_bytes(os.path.join(cfg, "agents", "sdd"), "*.md")
     total = n_claude + n_skill + n_cmd + n_agent + SESSION_START_BUDGET

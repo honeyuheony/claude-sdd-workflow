@@ -74,7 +74,7 @@ class TemplateTree(unittest.TestCase):
         self.assertEqual([], bad, f"template/ 안에 local/ 경로가 있다: {bad}")
 
     def test_frontmatter_parses(self) -> None:
-        files = (collect(".claude/skills/sdd", "SKILL.md")
+        files = (collect(".claude/skills", "SKILL.md")
                  + collect(".claude/commands/sdd", "*.md")
                  + collect(".claude/agents/sdd", "*.md"))
         if not files:
@@ -83,12 +83,39 @@ class TemplateTree(unittest.TestCase):
             with self.subTest(file=str(p.relative_to(TPL))):
                 self.assertTrue(parse_frontmatter(p).get("description"), "description 이 비어 있다")
 
+    def test_skills_are_one_level_deep(self) -> None:
+        """스킬은 **`skills/<name>/SKILL.md` 1단**이어야 한다 — 2단은 발견되지 않는다.
+
+        공식 문서의 경로 표가 못박는다:
+          Personal `~/.claude/skills/<skill-name>/SKILL.md`
+          Project  `.claude/skills/<skill-name>/SKILL.md`
+        문서가 말하는 "nested" 는 `apps/web/.claude/skills/deploy/` 처럼 **작업 디렉토리 하위의
+        별도 `.claude/`** 를 뜻하지 `skills/<group>/<name>/` 그룹 중첩이 아니고,
+        `plugin:skill` 콜론 표기는 **플러그인 전용**이다.
+
+        실측 회귀: 이 하네스는 오래도록 `skills/sdd/<name>/SKILL.md`(2단)로 설치했다.
+        그래서 스킬 8개가 **모델에게 한 번도 보이지 않았고**, 사용자 목적 1의 "명시적 호출
+        없이 맥락으로 동작" 이 0 이었던 근본 원인이 문구가 아니라 **경로**였다.
+        `install.sh` 는 `template/.claude/**` 를 그대로 복사하므로 이 트리 구조가 곧 설치 구조다.
+        """
+        root = TPL / ".claude/skills"
+        if not root.is_dir():
+            self.skipTest("스킬이 아직 없다")
+        bad = [str(p.relative_to(root)) for p in root.rglob("SKILL.md")
+               if len(p.relative_to(root).parts) != 2]
+        self.assertEqual([], bad,
+                         "SKILL.md 는 `skills/<name>/SKILL.md` 여야 한다 (발견 불가 경로): %s" % bad)
+        # 이름 충돌을 피하려고 `sdd-` 접두를 쓴다 — 1단에서는 네임스페이스 디렉토리가 없다.
+        names = sorted(p.parent.name for p in root.rglob("SKILL.md"))
+        self.assertTrue(all(n.startswith("sdd-") for n in names),
+                        "스킬 디렉토리 이름은 `sdd-` 접두를 가져야 한다: %s" % names)
+
     def test_always_loaded_budget(self) -> None:
         """D-46: CLAUDE.md + 3종 description 합 + SessionStart 주입 ≤ 10,500 B."""
         claude_md = TPL / "CLAUDE.md.tmpl"
         self.assertTrue(claude_md.is_file(), "template/CLAUDE.md.tmpl 이 없다")
         n_claude = len(claude_md.read_bytes())
-        n_skill = desc_bytes(collect(".claude/skills/sdd", "SKILL.md"))
+        n_skill = desc_bytes(collect(".claude/skills", "SKILL.md"))
         n_cmd = desc_bytes(collect(".claude/commands/sdd", "*.md"))
         n_agent = desc_bytes(collect(".claude/agents/sdd", "*.md"))
         for got, cap, what in ((n_claude, CLAUDE_MD_MAX, "CLAUDE.md"),

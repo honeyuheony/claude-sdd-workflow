@@ -70,16 +70,16 @@ claude doctor
 | v1 (`claude-config/`) | v2 | 비고 |
 |---|---|---|
 | `CLAUDE.md` | `template/CLAUDE.md.tmpl` → 타깃의 `CLAUDE.md` | 절대 규칙·언어 규칙·충돌 해결은 유지. Auto Memory 표·`rules/` 인덱스·플러그인 표는 삭제 |
-| `rules/01-principles.md` | `skills/sdd/engineering-discipline/SKILL.md` | Red 품질 기준·3-Failure Rule·Hypothesis First·Tidy First 는 verbatim 유지 |
-| `rules/02-architecture.md` | `skills/sdd/engineering-discipline/references/architecture.md` | 거의 그대로 |
-| `rules/03-coding.md` | `skills/sdd/python-conventions/SKILL.md` | uv/FastAPI/pytest/alembic 관례를 덧붙였다 |
+| `rules/01-principles.md` | `skills/sdd-engineering-discipline/SKILL.md` | Red 품질 기준·3-Failure Rule·Hypothesis First·Tidy First 는 verbatim 유지 |
+| `rules/02-architecture.md` | `skills/sdd-engineering-discipline/references/architecture.md` | 거의 그대로 |
+| `rules/03-coding.md` | `skills/sdd-python-conventions/SKILL.md` | uv/FastAPI/pytest/alembic 관례를 덧붙였다 |
 | `rules/04-integration.md` | **삭제** | 사이클 프로토콜의 세 번째 사본이며 이미 드리프트했다 |
 | `commands/start-session.md` | **커맨드 아님** — `SessionStart` 훅(`events/session.py`) + `/sdd:status` | 세션을 여는 데 사람의 커맨드가 필요 없어졌다. 상태 출처는 `sdd status` 이고 Ultraplan 공지·소문자 status 필터는 삭제 |
 | `commands/end-session.md` | **커맨드 아님** — `/sdd:verify` + `/sdd:close` | AC 기반 완료 평가는 verify 의 AC 러너가, 메모리 등재는 close 의 `specs/_memory/NNN-slug.md` 단계가 이어받았다(등재는 사용자 승인 후에만) |
 | `hooks/exit-plan-mode-guard.sh` | `events/plan_gate.py` + `events/plan_record.py` | 이유는 [`../CHANGELOG.md`](../CHANGELOG.md) |
-| `skills/plan-lifecycle/` | `skills/sdd/plan-authoring/` | 문서 형식과 메모리 규칙을 분리했다 |
-| `skills/standard-plan-mode/` | `skills/sdd/review-cycle/` | Pre-Edit Checklist 5문항 + 함정 노트는 verbatim. 사이클 정의는 게이트 2개로 다시 썼다 |
-| `skills/agent-handbook/` | `skills/sdd/task-execution/` | 반환 계약을 JSON Schema 로 승격했다 |
+| `skills/plan-lifecycle/` | `skills/sdd-plan-authoring/` | 문서 형식과 메모리 규칙을 분리했다 |
+| `skills/standard-plan-mode/` | `skills/sdd-review-cycle/` | Pre-Edit Checklist 5문항 + 함정 노트는 verbatim. 사이클 정의는 게이트 2개로 다시 썼다 |
+| `skills/agent-handbook/` | `skills/sdd-task-execution/` | 반환 계약을 JSON Schema 로 승격했다 |
 | `skills/dev-experiment/` | **이관하지 않았다** | v2 스킬 트리에 대응물이 없다. 실패 기록은 `specs/_memory/failure-patterns.md` 로 흡수됐다 |
 | `skills/oracle-consultation/`, `skills/steering-load/` | **삭제** | 이유는 CHANGELOG |
 | `scripts/context-bar.sh` | `scripts/sdd-statusline.sh` | 잔여 컨텍스트 추정치 폐지 |

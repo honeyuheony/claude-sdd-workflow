@@ -47,7 +47,7 @@ usage() {
   인자가 없으면 유저 레벨: $CLAUDE_CONFIG_DIR 또는 ~/.claude
 
 설치 위치 (<CFG> = 위에서 정해진 config 디렉토리):
-  <CFG>/commands/sdd/   <CFG>/skills/sdd/   <CFG>/agents/sdd/
+  <CFG>/commands/sdd/   <CFG>/skills/sdd-*/   <CFG>/agents/sdd/
   <CFG>/hooks/sdd/      <CFG>/scripts/
   <CFG>/settings.json   ← hooks/env/statusLine 만 병합한다 (덮어쓰지 않는다)
 

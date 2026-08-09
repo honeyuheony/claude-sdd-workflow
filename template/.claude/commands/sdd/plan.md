@@ -47,7 +47,7 @@ argument-hint: "<기능 설명> [--feature NNN-slug] [--adopt-branch <브랜치>
 ### 확정 질의 — `AskUserQuestion` 을 정확히 1회
 
 되묻기가 끝나면 합의한 것을 3문항으로 못박는다. 세 문항은 Part 1 필수 섹션과 1:1 대응이고
-(`sdd:plan-authoring` §3), 답이 곧 P0 골격의 시드로 들어간다.
+(`sdd-plan-authoring` §3), 답이 곧 P0 골격의 시드로 들어간다.
 
 | 문항 | 답이 들어가는 곳 |
 |---|---|
@@ -71,7 +71,7 @@ argument-hint: "<기능 설명> [--feature NNN-slug] [--adopt-branch <브랜치>
    **같은 번호나 같은 슬러그가 이미 있으면 사용자에게 묻고 중단한다.** 자동으로 다음 번호를 잡지 않는다.
 
 2. `specs/NNN-slug/` 를 만들고 `plan.md` 초안 골격을 쓴다.
-   문법은 `sdd:plan-authoring` 스킬과 그 `templates/plan.md` 를 로드해 따른다. 여기 복제하지 않는다.
+   문법은 `sdd-plan-authoring` 스킬과 그 `templates/plan.md` 를 로드해 따른다. 여기 복제하지 않는다.
 
    **이 작업은 플랜모드 밖에서 한다.** 플랜모드에서 편집할 수 있는 파일은 런타임이 지정한 플랜
    파일 하나뿐이라 `specs/**` 를 쓸 수 없다. 플랜모드는 P7 의 승인 신호 전송로일 뿐이다.
@@ -133,7 +133,7 @@ Agent 도구로 subagent_type "Explore" 를 렌즈마다 하나씩, 한 메시�
 
 이 커맨드가 하는 일은 게이트마다 `/sdd:review <A|B> --annotate` 를 한 번 부르는 것뿐이다.
 본문 추출·주석 리뷰·렌더·플랜모드 제출은 그 커맨드가, 게이트 정의(A = Part 1 / B = Part 2+3+4
-한 덩어리)와 Pre-Edit Checklist 5문항·안티패턴 목록은 `sdd:review-cycle` 스킬이 맡는다.
+한 덩어리)와 Pre-Edit Checklist 5문항·안티패턴 목록은 `sdd-review-cycle` 스킬이 맡는다.
 **둘 다 여기에 복제하지 않는다.** 라운드 제한은 없다. 사용자가 승인할 때까지 반복한다.
 
 ---
@@ -148,7 +148,7 @@ Agent 도구로 subagent_type "Explore" 를 렌즈마다 하나씩, 한 메시�
 읽는 키: `ok`, `report`(사람이 읽는 요약), `errors[]`, `warnings[]`, `ignored_lines[]`,
 `suggestions[]`, `summary`, `tasks[]`, `acs[]`, `exec_ac`, `written`, `state_path`.
 
-- `ok:false` → **phase 전이 없음.** `report` 를 그대로 보여주고 고친 뒤 다시 컴파일한다. 하드 룰 위반의 의미는 `sdd:plan-authoring` 에 있다.
+- `ok:false` → **phase 전이 없음.** `report` 를 그대로 보여주고 고친 뒤 다시 컴파일한다. 하드 룰 위반의 의미는 `sdd-plan-authoring` 에 있다.
 - `ignored_lines[]` 가 비어 있지 않으면 반드시 보여준다. "무시됐다" 는 조용히 지나갈 사건이 아니다.
 - `suggestions[]`(`{tid, field, value, line}`) 는 컴파일러가 유도한 `writes`/`verify` 후보다.
   **한 번에 모아 사용자에게 확인 질의**한 뒤 plan.md 에 반영한다. 자동 반영하지 않는다.

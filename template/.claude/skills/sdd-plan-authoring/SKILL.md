@@ -58,7 +58,7 @@ parts_reviewed: [1, 2, 3, 4]   # 인간 가독용 파생값 (D-14). 어떤 게�
 `target_save_path`, `current_phase`, `current_step`, `steering`.
 
 `parts_reviewed` 를 손으로 고쳐도 게이트는 열리지 않는다. 권위는 `review/gate-<id>.json` 파일이다.
-승인 입도는 파트가 아니라 **게이트 2개**다 — A = Part 1, B = Part 2+3+4 (`sdd:review-cycle` §2).
+승인 입도는 파트가 아니라 **게이트 2개**다 — A = Part 1, B = Part 2+3+4 (`sdd-review-cycle` §2).
 
 ---
 
@@ -268,4 +268,4 @@ Part 1 은 반드시 `### 한눈에` 절로 시작한다. 없으면 `sdd plan-co
 이 절의 목적은 하나다: **리뷰하는 사람이 여기까지만 읽고 승인/거부를 판단할 수 있게 하는 것.**
 근거·대안·위험은 Part 2~4 에 있고, 필요할 때만 내려가서 읽는다.
 
-용어는 `sdd:terminology` 를 따른다 — 없는 한국어를 지어내지 않는다.
+용어는 `sdd-terminology` 를 따른다 — 없는 한국어를 지어내지 않는다.

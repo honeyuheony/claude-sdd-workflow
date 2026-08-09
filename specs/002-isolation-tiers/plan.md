@@ -165,7 +165,7 @@ docker 픽스처도 건드리지 않았다. 다음 feature 가 `pyproject.toml` 
 | `template/.claude/hooks/sdd/lib/plan.py` | Modify | 순수 판정 함수 `isolation_for()` 추가. `compile()` 에 `evidence` 선택 인자를 받아 `:544` 의 `computed:pending` 을 실제 계산으로 교체 |
 | `template/.claude/hooks/sdd/lib/runner.py` | Modify | `_docker_fixture_scan` 을 `cmd_plan_compile` 에서도 호출해 증거를 모아 `compile()` 에 넘긴다. `init detect` 전용이던 것을 재사용한다 |
 | `template/.claude/hooks/sdd/tests/test_plan.py` | Modify | AC-01~04 의 단위 테스트. 현재 이 파일에 isolation 테스트는 **0건**이다 |
-| `template/.claude/skills/sdd/python-conventions/SKILL.md` | Modify | 규칙 1(L0)과 규칙 3의 증거 출처를 구현 사실에 맞춘다 |
+| `template/.claude/skills/sdd-python-conventions/SKILL.md` | Modify | 규칙 1(L0)과 규칙 3의 증거 출처를 구현 사실에 맞춘다 |
 | `docs/architecture.md` | Modify | 티어 계산 시점과 증거 흐름을 1개 절로 |
 
 ### 아키텍처 결정
@@ -237,7 +237,7 @@ cmd_plan_compile (runner.py)
   - tdd: true
 
 - [ ] [T004] || 문서를 구현 사실에 맞춘다
-  - writes: template/.claude/skills/sdd/python-conventions/SKILL.md, docs/architecture.md
+  - writes: template/.claude/skills/sdd-python-conventions/SKILL.md, docs/architecture.md
   - needs: T002
   - verify: bash tests/run-all.sh
   - ac: AC-05

@@ -4,7 +4,7 @@
 PR 에 남는 산출물은 `specs/<feature>/state-snapshot.json` 이며 그것만 추적된다.
 
 **손으로 편집하지 않는다.** 유일한 writer 는 러너(`<CFG>/hooks/sdd/sdd`)와 훅이다.
-막혔을 때 고치는 방법은 `sdd:troubleshooting` 스킬과 `/sdd:doctor` 에 있다.
+막혔을 때 고치는 방법은 `sdd-troubleshooting` 스킬과 `/sdd:doctor` 에 있다.
 
 하네스 자체(커맨드·스킬·에이전트·훅·러너)는 이 디렉토리가 아니라 **하나의 config
 디렉토리**(`<CFG>`)에 설치된다. 설치 모드는 둘이고 둘 다 정상이다.

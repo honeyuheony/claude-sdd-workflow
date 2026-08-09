@@ -51,7 +51,7 @@ L0 를 배선하면 그 읽기 전용 성질은 **프롬프트가 아니라 리�
 그래서 L0 로 선언한 태스크도 슬롯과 리스를 받아 그대로 쓴다 — **기록만 L0 이고 동작은 L1**
 인 거짓 티어다. 계획에 L0 가 적혀 있다고 "이 태스크는 아무것도 안 쓴다"고 읽지 않는다.
 
-티어를 무엇이 정하는지는 `sdd:python-conventions` 의 conftest 절을 본다.
+티어를 무엇이 정하는지는 `sdd-python-conventions` 의 conftest 절을 본다.
 
 ---
 
@@ -127,7 +127,7 @@ teardown 은 release 경로(`finally`)와 stale 회수 양쪽에서 실행된다
 docker compose -p sdd_<feature> down -v --remove-orphans
 ```
 
-고아 `sdd_*` 스택은 `/sdd:doctor` 가 검사한다. 복구는 `sdd:troubleshooting`.
+고아 `sdd_*` 스택은 `/sdd:doctor` 가 검사한다. 복구는 `sdd-troubleshooting`.
 
 `config.test_lease.enabled=false` 면 리스 없이 그대로 실행한다(오버헤드 0).
 

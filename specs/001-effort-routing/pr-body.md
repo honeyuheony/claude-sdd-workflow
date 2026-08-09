@@ -29,7 +29,7 @@ PASS — 저지 패널 없이 AC 5건과 배치로만 판정했다 (must-pass �
 - `template/.claude/commands/sdd/close.md:118` `snapshot` 경로 / PR URL 또는 수동 안내 / 스킵·adopted·미검증 AC 개수 / `@DEBT` 건수 /
 - `template/.claude/hooks/sdd/lib/runner.py:783` res = gitq.run(["grep", "-n", "-I", "--", "@DEBT"], ctx.root)
 - `template/.claude/hooks/sdd/lib/runner.py:853` "", "## @DEBT"]
-- `template/.claude/skills/sdd/engineering-discipline/SKILL.md:193` - 시큐리티 지적은 `@DEBT` 로 미루지 않는다. 미루려면 사용자 승인이 필요하고, PR 본문에 남는다.
+- `template/.claude/skills/sdd-engineering-discipline/SKILL.md:193` - 시큐리티 지적은 `@DEBT` 로 미루지 않는다. 미루려면 사용자 승인이 필요하고, PR 본문에 남는다.
 
 ---
 

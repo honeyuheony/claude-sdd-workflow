@@ -28,7 +28,7 @@ argument-hint: "[--feature NNN-slug]"
 
 - 대상은 이번 브랜치의 변경분이다. push 전에 돌린다 — PR 을 열고 나서가 아니다.
 - 지적이 나오면 **close 하지 않는다.** 고치고 `/sdd:verify` 부터 다시 한다.
-  코멘트별 patch 를 바로 붙이지 않는다: `sdd:engineering-discipline` 의 리뷰 피드백 재정렬 절
+  코멘트별 patch 를 바로 붙이지 않는다: `sdd-engineering-discipline` 의 리뷰 피드백 재정렬 절
   (Pre-Edit Checklist 5문항)을 먼저 거친다.
 - 지적이 없으면 그 사실을 §6 보고에 한 줄로 남긴다. **돌리지 않았으면 "없음" 이라고 쓰지 않는다** —
   돌리지 않은 것과 지적이 없는 것은 다른 사실이다.

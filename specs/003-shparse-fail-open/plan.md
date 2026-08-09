@@ -183,7 +183,7 @@ DENY 가 되고, 배선 변경이 0이다. 이 관찰이 아래 결정 대부분
 |---|---|---|
 | `template/.claude/hooks/sdd/lib/shparse.py` | Modify | 네 결함의 수정 + `UnmodelledSyntax` 예외. 변경의 90% |
 | `template/.claude/hooks/sdd/tests/test_guards.py` | Modify | AC-01~04 회귀. **가드 판정 수준**에서 쓴다 |
-| `template/.claude/skills/sdd/troubleshooting/SKILL.md` | Modify | 새 DENY 문구가 나왔을 때 사람이 무엇을 할지 |
+| `template/.claude/skills/sdd-troubleshooting/SKILL.md` | Modify | 새 DENY 문구가 나왔을 때 사람이 무엇을 할지 |
 | `docs/architecture.md` | Modify | §7 안전 바닥에 "모델링 불가 = 거부" 를 1개 절로 |
 
 ### 아키텍처 결정
@@ -253,7 +253,7 @@ DENY 가 되고, 배선 변경이 0이다. 이 관찰이 아래 결정 대부분
 ### Phase 3: 문서
 
 - [ ] [T004] || 새 거부 문구의 복구 경로와 안전 바닥 절을 적는다
-  - writes: template/.claude/skills/sdd/troubleshooting/SKILL.md, docs/architecture.md
+  - writes: template/.claude/skills/sdd-troubleshooting/SKILL.md, docs/architecture.md
   - needs: T003
   - verify: bash tests/run-all.sh
   - ac: AC-05

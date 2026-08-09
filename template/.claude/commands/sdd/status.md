@@ -57,7 +57,7 @@ argument-hint: "[<TID|AC-id>] [--why] [--feature NNN-slug]"
 
 ## 3. 막혔을 때
 
-`sdd:troubleshooting` 스킬이 deny 메시지 → 원인 → 복구 명령 대응표를 갖고 있다.
+`sdd-troubleshooting` 스킬이 deny 메시지 → 원인 → 복구 명령 대응표를 갖고 있다.
 자주 쓰는 것만:
 
 ```bash

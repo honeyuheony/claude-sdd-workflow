@@ -59,7 +59,7 @@ sed -n '<Part 2 시작줄>,$p' specs/NNN-slug/plan.md
 ```
 
 `plan.md` **파일 자체**를 주석 UI 로 연다. 여기서 받은 지적은 사람 지적이므로
-`sdd:review-cycle` 의 Pre-Edit Checklist 5문항을 거쳐 반영한 뒤 §2 로 간다.
+`sdd-review-cycle` 의 Pre-Edit Checklist 5문항을 거쳐 반영한 뒤 §2 로 간다.
 
 - 이 단계는 **승인이 아니다.** 결과가 대화로 돌아오므로 승인 신호로 쓸 수 없다.
   승인은 §4 의 ExitPlanMode 하나뿐이다.
@@ -145,7 +145,7 @@ Remote Control 에도 뜨고, 사람이 승인해야만 `PostToolUse` 가 발화
 | 상태 | 다음 조치 |
 |---|---|
 | `approved` | 다음 게이트로 (A 다음이 B, B 까지 끝나면 `sdd plan-compile`) |
-| `changes-requested` | `sdd:review-cycle` 의 Pre-Edit Checklist 5문항을 거쳐 수정 후 재제출 |
+| `changes-requested` | `sdd-review-cycle` 의 Pre-Edit Checklist 5문항을 거쳐 수정 후 재제출 |
 | `stale-approved` | 승인 이후 본문이 바뀌었다. 재승인 대상 |
 | `pending` / `missing` | 레코드가 생기지 않았다. §3 의 티켓·활성 feature 를 확인한다 |
 

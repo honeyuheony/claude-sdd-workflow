@@ -42,8 +42,14 @@ clamp 가 걸리면 `degradations.json` 과 화면 양쪽에 기록된다 — �
 | **L2** | 전용 pool 슬롯 | 리스 강제 | test-lease 뒤로 직렬화 | docker/DB 의존 스위트 |
 | **L3** | 메인 체크아웃, 단독 | 리스 강제 | 자유 | 락파일/의존성, 마이그레이션, 리포 전역 리네임 |
 
+L0 는 `isolation: L0` 로 **선언**할 때만 나온다 — 문법은 통과하지만(`plan.py` 의
+`ISOLATION_LEVELS`) 배선이 없어 아래대로 된다.
+
 L0 를 배선하면 그 읽기 전용 성질은 **프롬프트가 아니라 리스 부재로** 강제될 것이다 —
-리스가 없으면 훅이 쓰기를 전부 거부한다. 다만 지금 L0 자식을 띄우는 경로는 없다.
+리스가 없으면 훅이 쓰기를 전부 거부한다. 다만 지금 그 배선이 없다: `schedule._dispatch`
+는 `L3` 만 특별 취급하고 L0/L1/L2 는 전부 같은 경로(풀 슬롯 claim + `leases.write`)를 탄다.
+그래서 L0 로 선언한 태스크도 슬롯과 리스를 받아 그대로 쓴다 — **기록만 L0 이고 동작은 L1**
+인 거짓 티어다. 계획에 L0 가 적혀 있다고 "이 태스크는 아무것도 안 쓴다"고 읽지 않는다.
 
 티어를 무엇이 정하는지는 `sdd:python-conventions` 의 conftest 절을 본다.
 
@@ -132,9 +138,17 @@ docker compose -p sdd_<feature> down -v --remove-orphans
 머지 전에 러너가 관측 write-set 을 만든다:
 
 ```
-git diff --name-only --diff-filter=ACMRD <base_sha>..<task_branch>
-  ∪ git status --porcelain -uall
+git diff --name-only -z <base_sha> <task_branch>
+  ∪ git status --porcelain -uall -z --ignored=matching
 ```
+
+gitignore 된 경로는 관측은 하되 **게이트에는 넣지 않는다** — `.venv/` 같은 정상 잔재까지
+위반이 되면 아무 태스크도 통합되지 않는다. 별도 사유로만 보고된다.
+
+**`--diff-filter` 를 붙이지 않는 것은 의도다.** `ACMRD` 는 `T`(typechange)를 빠뜨린다 —
+자식이 추적 파일을 `/etc/passwd` 심링크로 바꾼 커밋이 **관측 집합에서 통째로 사라졌다**(실측).
+필터를 되살리면 `tests/test_pool.py` 의 `test_typechange_to_a_symlink_is_observed` 가
+즉시 깨진다. 이 문서에 맞춰 `lib/gitq.py` 를 고치려 들지 말고, 필터 없는 쪽이 정답이다.
 
 이 **관측 집합**이 리스의 `writes` 부분집합이 아니면 **머지하지 않는다.**
 `TASK_RESULT.files_written` 은 표시용이고 게이트 근거가 아니다.

@@ -132,9 +132,12 @@ class SddTestCase(unittest.TestCase):
 
     def setUp(self) -> None:
         self._tmp = tempfile.mkdtemp(prefix="sdd-test-")
-        self._env = isolated_env()
-        self._env.__enter__()
         self.tmpdir = os.path.realpath(self._tmp)
+        # `doctor.config_dir` 는 레포에 벤더링본이 없으면 유저 레벨 설치를 본다. 개발자 홈의
+        # 실제 설치를 테스트가 읽으면 결과가 머신마다 달라지므로 없는 경로로 못박는다.
+        self._env = isolated_env(
+            CLAUDE_CONFIG_DIR=os.path.join(self.tmpdir, "no-such-config"))
+        self._env.__enter__()
 
     def tearDown(self) -> None:
         self._env.__exit__(None, None, None)

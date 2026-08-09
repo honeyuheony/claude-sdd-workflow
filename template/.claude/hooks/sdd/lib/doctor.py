@@ -37,7 +37,21 @@ SESSION_START_BUDGET, ALWAYS_LOADED_MAX, ADOPTION_COST_MAX = 2_000, 10_500, 400
 EXPECTED_HOOKS = {"PreToolUse": 3, "PostToolUse": 1, "SessionStart": 1}
 EXPECTED_HOOK_TOTAL = sum(EXPECTED_HOOKS.values())
 HOOK_CMD_PREFIX = "$CLAUDE_PROJECT_DIR/.claude/hooks/sdd/sdd-hook.sh "
+#: 우리 훅 엔트리를 식별하는 유일한 표식 (`install.sh` 의 settings 병합과 같은 문자열).
+#: 이것이 없는 command 는 **사용자의 훅**이고, 그것을 세면 정상 설치가 FAIL 로 뒤집힌다.
+HOOK_CMD_MARK = "/hooks/sdd/sdd-hook.sh"
 GITIGNORE_BEGIN, GITIGNORE_END = "# >>> sdd v2 >>>", "# <<< sdd v2 <<<"
+
+#: `install.sh` 2절이 config 디렉토리 밖에서 끌어오며 이름이 바뀌는 파일들.
+#: 키는 매니페스트의 config 상대 경로, 값은 템플릿 트리 상대 경로다.
+REPO_TEMPLATE_SOURCES = {
+    "hooks/sdd/repo-template/CLAUDE.md": "CLAUDE.md.tmpl",
+    "hooks/sdd/repo-template/gitignore.fragment": ".gitignore.fragment",
+    "hooks/sdd/repo-template/config.json": ".sdd/config.json.tmpl",
+    "hooks/sdd/repo-template/glossary.md": ".sdd/glossary.md.tmpl",
+    "hooks/sdd/repo-template/sdd-README.md": ".sdd/README.md",
+    "hooks/sdd/repo-template/settings.json": ".claude/settings.json.tmpl",
+}
 
 # 합성 자기시험: §6.3 무조건 deny 대상이므로 무장 여부와 무관하게 반드시 deny 여야 한다.
 SELFTEST_REL = ".claude/settings.json"
@@ -96,6 +110,29 @@ def _desc_bytes(root: str, subdir: str, pattern: str) -> int:
     return total
 
 
+def config_dir(root: str) -> str:
+    """설치기가 실제로 쓴 config 디렉토리.
+
+    `install.sh` 는 **하나의 config 디렉토리**에만 쓰고 매니페스트도 그 안
+    (`<CFG>/hooks/sdd/manifest.json`)에 둔다. doctor 가 `<repo>/.sdd/manifest.json` 을
+    보던 동안에는 아무도 그 파일을 만들지 않아 깨끗한 설치에서도 manifest 검사가 늘 FAIL 했고
+    `--update`(D-43) 경로가 통째로 죽어 있었다. 그래서 검사의 기준점을 여기 하나로 모은다 —
+    `hooks`·`exec:*`·`manifest` 세 검사와 자기시험이 전부 이 값을 쓴다.
+
+    프로젝트 스코프가 우선이다. 레포 안에 벤더링된 하네스가 있으면 그것이 이 레포에서
+    실제로 로드되는 것이고, 유저 레벨 설치는 그 뒤에 온다. 어디에도 없으면 프로젝트 상대
+    경로를 돌려준다 — "설치되지 않았다" 를 유저 홈의 남의 설치로 가리지 않기 위해서다.
+    """
+    local = os.path.join(root, ".claude")
+    if os.path.isdir(os.path.join(local, "hooks", "sdd")):
+        return local
+    user = os.path.abspath(os.path.expanduser(
+        os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join("~", ".claude")))
+    if os.path.isdir(os.path.join(user, "hooks", "sdd")):
+        return user
+    return local
+
+
 def _sha256(path: str) -> Optional[str]:
     try:
         with open(path, "rb") as handle:
@@ -106,7 +143,9 @@ def _sha256(path: str) -> Optional[str]:
 
 def _self_test(ctx: "Ctx") -> Dict[str, Any]:
     """합성 자기시험 — 정해진 payload 를 stdin 으로 먹여 deny JSON 이 stdout 에 나오는지."""
-    dispatcher = os.path.join(ctx.root, ".claude", "hooks", "sdd", "sdd-hook.sh")
+    # 유저 레벨 설치에서 실제로 실행되는 디스패처는 `<CFG>/hooks/sdd/sdd-hook.sh` 다.
+    # 레포 안의 없는 경로를 때리면 "설치가 깨졌다" 가 아니라 "설치 위치를 잘못 봤다" 가 된다.
+    dispatcher = os.path.join(config_dir(ctx.root), "hooks", "sdd", "sdd-hook.sh")
     payload = {"hook_event_name": "PreToolUse", "tool_name": "Write",
                "session_id": "sdd-doctor-selftest", "cwd": ctx.root,
                "tool_input": {"file_path": os.path.join(ctx.root, SELFTEST_REL),
@@ -134,11 +173,15 @@ def _self_test(ctx: "Ctx") -> Dict[str, Any]:
 
 
 def _manifest_drift(ctx: "Ctx") -> Dict[str, Any]:
-    path = os.path.join(project.sdd_dir(ctx.root), "manifest.json")
+    # `files[].path` 는 **config 디렉토리 상대**다(`hooks/sdd/lib/io.py` 처럼).
+    # 기준선을 `ctx.root` 로 잡으면 전부 `missing` 으로 세고 doctor 가 통째로 거짓말한다.
+    base = config_dir(ctx.root)
+    path = os.path.join(base, "hooks", "sdd", "manifest.json")
     doc = io.read_json(path, default=None)
     if not isinstance(doc, dict) or not doc.get("files"):
         return {"ok": False, "reason": "manifest.json 이 없거나 비어 있다 (install.sh 를 실행했나?)",
-                "modified": [], "missing": [], "path": project.rel(ctx.root, path)}
+                "modified": [], "missing": [], "base": base,
+                "path": project.rel(ctx.root, path)}
     modified: List[str] = []
     user_modified: List[str] = []
     missing: List[str] = []
@@ -147,7 +190,7 @@ def _manifest_drift(ctx: "Ctx") -> Dict[str, Any]:
         rel = str(entry.get("path") or "")
         if not rel:
             continue
-        current = _sha256(os.path.join(ctx.root, rel))
+        current = _sha256(os.path.join(base, rel))
         if current is None:
             missing.append(rel)
         elif entry.get("deployed_sha") and current != entry.get("deployed_sha"):
@@ -158,7 +201,7 @@ def _manifest_drift(ctx: "Ctx") -> Dict[str, Any]:
             else:
                 modified.append(rel)
     return {"ok": not missing, "modified": modified, "user_modified": user_modified,
-            "missing": missing,
+            "missing": missing, "base": base,
             "harness_version": doc.get("harness_version"),
             "user_zones": doc.get("user_zones") or [], "count": len(doc.get("files") or []),
             "path": project.rel(ctx.root, path)}
@@ -295,33 +338,53 @@ def cmd_doctor(ctx: "Ctx") -> Dict[str, Any]:
                "%s %s" % (tool, "있음" if found
                           else absent.get(tool, "없음 — 관련 기능이 강등된다")), path=found)
 
-    settings = io.read_json(os.path.join(ctx.root, ".claude", "settings.json"), default=None)
+    # 검사 기준점은 **설치기가 쓴 config 디렉토리** 하나다 (`config_dir` 의 docstring).
+    cfg = config_dir(ctx.root)
+    cfg_is_project = os.path.normpath(cfg) == os.path.normpath(
+        os.path.join(ctx.root, ".claude"))
+    # 프로젝트 스코프에서는 `$CLAUDE_PROJECT_DIR/.claude` 가 곧 config 디렉토리라 템플릿
+    # 경로가 그대로 정답이고, 그 밖에서는 설치기가 절대 경로로 치환한다 — 같은 규칙을 쓴다.
+    hook_prefix = (HOOK_CMD_PREFIX if cfg_is_project
+                   else os.path.join(cfg, "hooks", "sdd", "sdd-hook.sh") + " ")
+    settings = io.read_json(os.path.join(cfg, "settings.json"), default=None)
     if not isinstance(settings, dict):
-        _check(checks, "hooks", "fail", ".claude/settings.json 을 읽을 수 없다")
+        _check(checks, "hooks", "fail", "%s 를 읽을 수 없다"
+               % project.rel(ctx.root, os.path.join(cfg, "settings.json")), config_dir=cfg)
     else:
-        got = {ev: sum(len(g.get("hooks") or []) for g in groups)
-               for ev, groups in (settings.get("hooks") or {}).items()}
-        bad = [h.get("command") for groups in (settings.get("hooks") or {}).values()
-               for g in groups for h in (g.get("hooks") or [])
-               if not str(h.get("command") or "").startswith(HOOK_CMD_PREFIX)]
-        _check(checks, "hooks", "ok" if got == EXPECTED_HOOKS and not bad else "fail",
-               "훅 배선 %s" % ("정상 %d개" % EXPECTED_HOOK_TOTAL
-                             if got == EXPECTED_HOOKS else "불일치"),
-               expected=EXPECTED_HOOKS, got=got, bad_commands=bad)
+        # **우리 엔트리만 센다.** settings.json 은 사용자와 공유하는 파일이고 병합도 남의 훅을
+        # 보존하도록 설계돼 있다. 전체를 세면 자기 훅을 가진 레포 — 프로젝트 스코프의 주
+        # 대상이 정확히 그런 레포다 — 가 정상 설치인데도 FAIL 로 뒤집힌다.
+        ours = {ev: [h for g in groups for h in (g.get("hooks") or [])
+                     if HOOK_CMD_MARK in str(h.get("command") or "")]
+                for ev, groups in (settings.get("hooks") or {}).items()}
+        got = {ev: len(hs) for ev, hs in ours.items() if hs}
+        bad = [h.get("command") for hs in ours.values() for h in hs
+               if not str(h.get("command") or "").startswith(hook_prefix)]
+        wired = got == EXPECTED_HOOKS and not bad
+        _check(checks, "hooks", "ok" if wired else "fail",
+               "훅 배선 %s" % ("정상 %d개" % EXPECTED_HOOK_TOTAL if wired else "불일치"),
+               expected=EXPECTED_HOOKS, got=got, bad_commands=bad,
+               config_dir=cfg, command_prefix=hook_prefix,
+               foreign=sum(len(g.get("hooks") or []) for groups in
+                           (settings.get("hooks") or {}).values() for g in groups)
+                       - sum(got.values()))
+    # id 는 커맨드 문서가 부르는 **정본 경로**로 고정한다(init.md·doctor.md 가 이 id 를 적는다).
+    # 실제로 검사하는 파일은 config 디렉토리 아래이며 `path` 에 그대로 싣는다.
     for rel, absent in ((".claude/hooks/sdd/sdd-hook.sh", "fail"),
                         (".claude/hooks/sdd/sdd", "fail"),
                         # statusline 은 게이팅 경로가 아니다 — 없어도 강제는 계속 동작한다.
                         (".claude/scripts/sdd-statusline.sh", "warn")):
-        path = os.path.join(ctx.root, rel)
+        path = os.path.join(cfg, rel[len(".claude/"):])
+        shown = project.rel(ctx.root, path)
         if not os.path.exists(path):
-            _check(checks, "exec:%s" % rel, absent, "%s 가 없다" % rel)
+            _check(checks, "exec:%s" % rel, absent, "%s 가 없다" % shown, path=path)
             continue
         mode = stat.S_IMODE(os.stat(path).st_mode)
         if mode & 0o111 != 0o111 and repair:
             os.chmod(path, 0o755)
             mode = 0o755
         _check(checks, "exec:%s" % rel, "ok" if mode & 0o111 else "fail",
-               "%s mode %s" % (rel, oct(mode)))
+               "%s mode %s" % (shown, oct(mode)), path=path)
 
     self_test = _self_test(ctx)
     _check(checks, "self-test", "ok" if self_test["ok"] else "fail",
@@ -402,7 +465,12 @@ def cmd_doctor(ctx: "Ctx") -> Dict[str, Any]:
            **ceil)
 
     autonomy = project.autonomy()
-    ask = ((settings or {}).get("permissions") or {}).get("ask") or []
+    # permissions 는 `sdd init` 이 **레포** settings 에 넣는다 — 설치 config 디렉토리가 아니다.
+    # (유저 레벨 설치에서는 두 파일이 서로 다르다.)
+    repo_settings = (settings if cfg_is_project else
+                     io.read_json(os.path.join(ctx.root, ".claude", "settings.json"),
+                                  default=None))
+    ask = ((repo_settings or {}).get("permissions") or {}).get("ask") or []
     _check(checks, "unattended", "warn" if (autonomy == "auto" and ask) else "ok",
            "SDD_AUTONOMY=%s, ask 규칙 %d건%s"
            % (autonomy, len(ask),
@@ -443,8 +511,9 @@ def cmd_doctor(ctx: "Ctx") -> Dict[str, Any]:
 def cmd_update(ctx: "Ctx", drift: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """`current_sha == deployed_sha` 인 파일만 덮어쓴다. 사용자 수정본은 `.sdd-new` 병기."""
     info = drift or _manifest_drift(ctx)
-    manifest_path = os.path.join(project.sdd_dir(ctx.root), "manifest.json")
-    doc = io.read_json(manifest_path, default=None)
+    base = config_dir(ctx.root)
+    mpath = os.path.join(base, "hooks", "sdd", "manifest.json")
+    doc = io.read_json(mpath, default=None)
     if not isinstance(doc, dict):
         return {"ok": False, "error": "manifest.json 이 없다 — install.sh 를 먼저 실행하라",
                 "classification": info}
@@ -455,23 +524,51 @@ def cmd_update(ctx: "Ctx", drift: Optional[Dict[str, Any]] = None) -> Dict[str, 
                 "classification": info,
                 "note": "수정본 판별은 이미 끝났다: modified=%d missing=%d"
                         % (len(info.get("modified") or []), len(info.get("missing") or []))}
-    tpl = src if os.path.isdir(os.path.join(src, ".claude")) else os.path.join(src, "template")
-    if not os.path.isdir(tpl):
-        return {"ok": False, "error": "템플릿 트리를 찾을 수 없다: %s" % tpl,
+    # 템플릿 트리는 `.claude/hooks/sdd/sdd-hook.sh` 를 가진 디렉토리다. ".claude 가 있으면
+    # src 자체" 라는 어림짐작은 **하네스 레포 자신**에서 틀린다 — 이 레포도 자기 개발용
+    # `.claude/settings.json` 을 갖고 있어서 src 를 트리로 오인하고, 그러면 아래 루프가
+    # 모든 파일을 "템플릿에서 사라졌다" 로 읽어 설치본을 통째로 지운다(실측: 62개 삭제).
+    tpl = ""
+    for cand in (os.path.join(src, "template"), src):
+        if os.path.isfile(os.path.join(cand, ".claude", "hooks", "sdd", "sdd-hook.sh")):
+            tpl = cand
+            break
+    if not tpl:
+        return {"ok": False,
+                "error": "템플릿 트리를 찾을 수 없다 (.claude/hooks/sdd/sdd-hook.sh 가 없다): %s"
+                         % src,
                 "classification": info}
     zones = [str(z) for z in (doc.get("user_zones") or [])]
     updated: List[str] = []
     sidecars: List[str] = []
     removed: List[str] = []
     kept: List[str] = []
+
+    # 원본 해석을 **먼저 전부** 끝낸다. 이 루프에는 파일을 지우는 가지가 있고, 그 가지의
+    # 전제는 "템플릿에서 은퇴한 파일" 이다. 그 전제가 깨지는 방식은 하나뿐인데(트리를
+    # 잘못 잡았다) 그때는 은퇴가 아니라 **전멸**이라서 한 파일씩 판단해서는 구별되지 않는다.
+    # 은퇴는 몇 개고 오해는 전부다 — 과반이 원본을 잃었으면 한 글자도 건드리지 않는다.
+    managed = [e for e in (doc.get("files") or [])
+               if str(e.get("path") or "") and e.get("zone") != "user"
+               and not leases.match(str(e.get("path")), zones)]
+    sources = {str(e["path"]): _find_template_file(tpl, str(e["path"])) for e in managed}
+    orphans = [rel for rel, s in sources.items() if s is None]
+    if managed and len(orphans) * 2 > len(managed):
+        return {"ok": False,
+                "error": "템플릿 트리에서 관리 파일 %d/%d 의 원본을 찾지 못했다 — "
+                         "트리를 잘못 잡았을 때의 증상이다. 아무것도 지우지 않았다."
+                         % (len(orphans), len(managed)),
+                "template": tpl, "base": base, "orphans": sorted(orphans)[:10],
+                "classification": info}
+
     for entry in doc.get("files") or []:
         rel = str(entry.get("path") or "")
         if not rel or entry.get("zone") == "user" or leases.match(rel, zones):
             kept.append(rel)
             continue
-        dest = os.path.join(ctx.root, rel)
+        dest = os.path.join(base, rel)      # `files[].path` 는 config 디렉토리 상대다
         current = _sha256(dest)
-        source = _find_template_file(tpl, rel)
+        source = sources.get(rel)
         mode = int(str(entry.get("mode") or "644"), 8)
         if source is None:
             if current is not None and current == entry.get("deployed_sha"):
@@ -500,14 +597,26 @@ def cmd_update(ctx: "Ctx", drift: Optional[Dict[str, Any]] = None) -> Dict[str, 
         entry["template_sha"] = entry["deployed_sha"] = tsha
         updated.append(rel)
     doc["updated_at"] = io.now_iso()
-    io.write_json(manifest_path, doc)
+    io.write_json(mpath, doc)
     return {"ok": True, "updated": updated, "sidecars": sidecars, "removed": removed,
-            "kept_user_zone": len(kept), "template": tpl, "classification": info,
+            "kept_user_zone": len(kept), "template": tpl, "base": base,
+            "classification": info,
             "note": "사용자 수정본은 덮어쓰지 않고 `<path>.sdd-new` 로 병기했다"}
 
 
 def _find_template_file(tpl: str, rel: str) -> Optional[str]:
-    for candidate in (os.path.join(tpl, rel), os.path.join(tpl, rel + ".tmpl")):
+    """config 디렉토리 상대 경로 → 템플릿 트리의 원본 파일.
+
+    `install.sh` 2절이 config 디렉토리 **밖에서** 끌어오는 6개는 이름이 바뀌므로 표로 건다.
+    표가 없으면 `--update` 가 원본을 못 찾아 "템플릿에서 사라진 파일" 로 오인하고 지운다.
+    """
+    candidates = []
+    mapped = REPO_TEMPLATE_SOURCES.get(rel)
+    if mapped:
+        candidates.append(os.path.join(tpl, mapped))
+    candidates += [os.path.join(tpl, ".claude", rel), os.path.join(tpl, ".claude", rel + ".tmpl"),
+                   os.path.join(tpl, rel), os.path.join(tpl, rel + ".tmpl")]
+    for candidate in candidates:
         if os.path.isfile(candidate):
             return candidate
     return None

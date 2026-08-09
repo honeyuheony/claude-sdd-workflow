@@ -26,6 +26,8 @@ from tests.conftest import (HOOKS_DIR, SddTestCase, dead_pid, isolated_env,  # n
 from lib import doctor, project, runner, schedule, spawn, state  # noqa: E402
 
 CLI_PATH = os.path.join(HOOKS_DIR, "sdd")
+#: `<repo>/template` — `install.sh` 가 읽는 템플릿 트리 루트 (`.claude/` 의 두 단계 위).
+TEMPLATE_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HOOKS_DIR)))
 
 
 def load_cli():
@@ -296,21 +298,44 @@ class TestPlanCompileMerge(unittest.TestCase):
 
 
 class TestUpdateRules(SddTestCase):
-    """D-43: `current_sha != deployed_sha` 는 사용자 수정본 — 절대 덮어쓰지 않는다."""
+    """D-43: `current_sha != deployed_sha` 는 사용자 수정본 — 절대 덮어쓰지 않는다.
+
+    매니페스트는 `install.sh` 가 쓰는 자리(`<CFG>/hooks/sdd/manifest.json`)에 두고
+    `files[].path` 도 설치기와 같은 **config 디렉토리 상대**로 적는다. 예전 픽스처는
+    `<repo>/.sdd/manifest.json` + 루트 상대 경로였는데 그 조합을 만드는 코드는 없었다 —
+    실측 회귀: 그래서 깨끗한 설치에서도 manifest 검사가 늘 FAIL 했고 `--update` 가 죽어 있었다.
+    """
+
+    REL = "hooks/sdd/lib/io.py"          # config 디렉토리 상대
+
+    def _template_tree(self, path: str) -> str:
+        """템플릿 트리의 표식은 `.claude/hooks/sdd/sdd-hook.sh` 다 (`cmd_update` 의 판정)."""
+        hook = os.path.join(path, ".claude", "hooks", "sdd", "sdd-hook.sh")
+        os.makedirs(os.path.dirname(os.path.join(path, ".claude", self.REL)), exist_ok=True)
+        os.makedirs(os.path.dirname(hook), exist_ok=True)
+        with open(hook, "w", encoding="utf-8") as handle:
+            handle.write("#!/usr/bin/env bash\n")
+        return path
 
     def _install(self) -> str:
         root = self.project()
-        rel = ".claude/hooks/sdd/lib/io.py"
-        dest = os.path.join(root, rel)
+        dest = os.path.join(root, ".claude", self.REL)
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         shutil.copyfile(os.path.join(HOOKS_DIR, "lib", "io.py"), dest)
         sha = doctor._sha256(dest)
-        with open(os.path.join(root, ".sdd", "manifest.json"), "w", encoding="utf-8") as handle:
-            json.dump({"schema": 2, "files": [{"path": rel, "template_sha": sha,
+        mpath = os.path.join(root, ".claude", "hooks", "sdd", "manifest.json")
+        with open(mpath, "w", encoding="utf-8") as handle:
+            json.dump({"schema": 3, "files": [{"path": self.REL, "template_sha": sha,
                                                "deployed_sha": sha, "mode": "644",
                                                "zone": "managed"}],
                        "user_zones": ["CLAUDE.md"]}, handle)
         return root
+
+    def test_manifest_is_read_where_the_installer_writes_it(self) -> None:
+        root = self._install()
+        info = doctor._manifest_drift(runner.Ctx(root, {}, [], []))
+        self.assertEqual(os.path.join(root, ".claude"), info["base"])
+        self.assertEqual([], info["missing"], "경로 기준선이 어긋나면 전부 missing 으로 센다")
 
     def test_clean_file_is_not_reported_as_modified(self) -> None:
         root = self._install()
@@ -320,11 +345,10 @@ class TestUpdateRules(SddTestCase):
 
     def test_user_edit_is_detected(self) -> None:
         root = self._install()
-        with open(os.path.join(root, ".claude/hooks/sdd/lib/io.py"), "a",
-                  encoding="utf-8") as handle:
+        with open(os.path.join(root, ".claude", self.REL), "a", encoding="utf-8") as handle:
             handle.write("\n# 사용자 수정\n")
         info = doctor._manifest_drift(runner.Ctx(root, {}, [], []))
-        self.assertEqual([".claude/hooks/sdd/lib/io.py"], info["modified"])
+        self.assertEqual([self.REL], info["modified"])
 
     def test_update_without_source_refuses_instead_of_no_op(self) -> None:
         root = self._install()
@@ -335,19 +359,77 @@ class TestUpdateRules(SddTestCase):
 
     def test_modified_file_gets_sidecar_and_survives(self) -> None:
         root = self._install()
-        rel = ".claude/hooks/sdd/lib/io.py"
-        dest = os.path.join(root, rel)
+        dest = os.path.join(root, ".claude", self.REL)
         with open(dest, "a", encoding="utf-8") as handle:
             handle.write("\n# 사용자 수정\n")
+        # 템플릿 트리에서 config 상대 `hooks/…` 의 원본은 `.claude/hooks/…` 다.
         src = os.path.join(self.tmpdir, "src", "template")
-        os.makedirs(os.path.dirname(os.path.join(src, rel)), exist_ok=True)
-        shutil.copyfile(os.path.join(HOOKS_DIR, "lib", "io.py"), os.path.join(src, rel))
+        self._template_tree(src)
+        shutil.copyfile(os.path.join(HOOKS_DIR, "lib", "io.py"),
+                        os.path.join(src, ".claude", self.REL))
         out = doctor.cmd_update(runner.Ctx(root, {"from": os.path.dirname(src)}, [], []))
-        self.assertTrue(out["ok"])
-        self.assertEqual([rel], out["sidecars"])
+        self.assertTrue(out["ok"], out)
+        self.assertEqual([self.REL], out["sidecars"])
         self.assertTrue(os.path.isfile(dest + ".sdd-new"))
         with open(dest, encoding="utf-8") as handle:
             self.assertIn("# 사용자 수정", handle.read())
+
+    def test_harness_repo_with_its_own_dotclaude_resolves_to_template_tree(self) -> None:
+        """`--from <하네스 레포>` — 그 레포도 자기 개발용 `.claude/` 를 갖고 있다.
+
+        실측 회귀: ".claude 가 있으면 그것이 템플릿 트리" 라는 어림짐작이 이 레포에서
+        틀려서 `doctor --update --from <하네스 레포>` 가 설치본 62개를 지웠다.
+        """
+        src = os.path.join(self.tmpdir, "harness")
+        os.makedirs(os.path.join(src, ".claude"), exist_ok=True)      # 레포 자신의 설정
+        with open(os.path.join(src, ".claude", "settings.json"), "w", encoding="utf-8") as fh:
+            fh.write("{}")
+        self._template_tree(os.path.join(src, "template"))
+        shutil.copyfile(os.path.join(HOOKS_DIR, "lib", "io.py"),
+                        os.path.join(src, "template", ".claude", self.REL))
+        root = self._install()
+        out = doctor.cmd_update(runner.Ctx(root, {"from": src}, [], []))
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(os.path.join(src, "template"), out["template"])
+        self.assertEqual([], out["removed"])
+        self.assertTrue(os.path.isfile(os.path.join(root, ".claude", self.REL)))
+
+    def test_mass_orphan_refuses_instead_of_wiping_the_install(self) -> None:
+        """원본을 과반 잃었으면 '은퇴' 가 아니라 '트리를 잘못 잡았다' 다 — 지우지 않는다."""
+        root = self._install()
+        extras = ("hooks/sdd/lib/plan.py", "hooks/sdd/lib/state.py")
+        mpath = os.path.join(root, ".claude", "hooks", "sdd", "manifest.json")
+        with open(mpath, encoding="utf-8") as handle:
+            doc = json.load(handle)
+        for extra in extras:
+            path = os.path.join(root, ".claude", extra)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("x")
+            doc["files"].append({"path": extra, "deployed_sha": doctor._sha256(path),
+                                 "mode": "644", "zone": "managed"})
+        with open(mpath, "w", encoding="utf-8") as handle:
+            json.dump(doc, handle)
+        # 원본이 하나뿐인 트리 → 관리 파일 3개 중 2개가 고아다
+        src = self._template_tree(os.path.join(self.tmpdir, "thin"))
+        shutil.copyfile(os.path.join(HOOKS_DIR, "lib", "io.py"),
+                        os.path.join(src, ".claude", self.REL))
+        out = doctor.cmd_update(runner.Ctx(root, {"from": src}, [], []))
+        self.assertFalse(out["ok"], out)
+        self.assertIn("아무것도 지우지 않았다", out["error"])
+        for extra in extras:
+            self.assertTrue(os.path.isfile(os.path.join(root, ".claude", extra)), extra)
+
+    def test_repo_template_files_are_not_mistaken_for_deletions(self) -> None:
+        """`hooks/sdd/repo-template/*` 는 템플릿에서 이름이 바뀐다.
+
+        원본을 못 찾으면 `--update` 가 "템플릿에서 사라졌다" 로 읽고 지운다.
+        """
+        for rel, mapped in doctor.REPO_TEMPLATE_SOURCES.items():
+            self.assertTrue(os.path.isfile(os.path.join(TEMPLATE_ROOT, mapped)),
+                            "템플릿 원본이 없다: %s" % mapped)
+            self.assertEqual(os.path.join(TEMPLATE_ROOT, mapped),
+                             doctor._find_template_file(TEMPLATE_ROOT, rel))
 
 
 class TestDoctorSelfTest(SddTestCase):
@@ -794,23 +876,24 @@ class TestManifestDriftExcludesUserZones(SddTestCase):
 
     def _manifest(self, root, entries, zones):
         from lib import io as _io
-        _io.write_json(os.path.join(root, ".sdd", "manifest.json"),
-                       {"schema": 2, "harness_version": "t", "files": entries,
+        # 설치기와 같은 자리·같은 경로 기준선(config 디렉토리)을 쓴다.
+        _io.write_json(os.path.join(root, ".claude", "hooks", "sdd", "manifest.json"),
+                       {"schema": 3, "harness_version": "t", "files": entries,
                         "user_zones": zones})
 
     def test_user_zone_edits_are_reported_separately(self):
         from lib import doctor as _doctor
         root = self.project()
-        for rel, body in ((".sdd/config.json", "{}"), (".claude/x.md", "managed")):
-            path = os.path.join(root, rel)
+        for rel, body in (("settings.json", "{}"), ("commands/sdd/x.md", "managed")):
+            path = os.path.join(root, ".claude", rel)
             os.makedirs(os.path.dirname(path), exist_ok=True)
             open(path, "w", encoding="utf-8").write(body)
-        entries = [{"path": ".sdd/config.json", "deployed_sha": "stale", "zone": "user"},
-                   {"path": ".claude/x.md", "deployed_sha": "stale", "zone": "managed"}]
-        self._manifest(root, entries, [".sdd/config.json"])
+        entries = [{"path": "settings.json", "deployed_sha": "stale", "zone": "user"},
+                   {"path": "commands/sdd/x.md", "deployed_sha": "stale", "zone": "managed"}]
+        self._manifest(root, entries, ["settings.json"])
         drift = _doctor._manifest_drift(_Ctx(root))
-        self.assertEqual([".claude/x.md"], drift["modified"])
-        self.assertEqual([".sdd/config.json"], drift["user_modified"])
+        self.assertEqual(["commands/sdd/x.md"], drift["modified"])
+        self.assertEqual(["settings.json"], drift["user_modified"])
 
 
 class _Ctx:

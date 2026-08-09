@@ -774,7 +774,13 @@ def cmd_verify(ctx: Ctx) -> Dict[str, Any]:
     ac_records = (list(acs["results"]) + verify.batch_ac_records(batch)
                   + ([coverage] if coverage.get("enabled") else []))
     verdict = aggregate.compute_verdict(ac_records)
-    results = list(batch["results"]) + [r for r in acs["results"] if r.get("cmd")]
+    # 증거는 **실제로 실행한 것**이다. `--only-ac` 로 걸러진 AC 는 `verify:` 문자열을 그대로
+    # 갖고 있어서(`run_acs` 가 SKIPPED 엔트리에도 `cmd` 를 남긴다) `cmd` 만 보면 통과하는데
+    # `exit` 이 None 이다. 그것을 증거로 실으면 `assert_evidence` 가 렌더를 거부하고, 이
+    # 하네스에서 **렌더 실패는 곧 판정 실패**다 — 즉 `sdd verify --only-ac <ID>` 가 언제나
+    # `render_error` 로 끝났다. `batch["results"]` 는 실행된 항목만 담으므로 이 조건이 없다.
+    results = list(batch["results"]) + [r for r in acs["results"]
+                                        if r.get("cmd") and r.get("exit") is not None]
     report: Dict[str, Any] = {
         "schema": SCHEMA, "ok": verdict["verdict"] == aggregate.PASS, "run_id": ctx.run_id,
         "feature": feat, "at": io.now_iso(), "fresh": fresh, "only_ac": only_ac,

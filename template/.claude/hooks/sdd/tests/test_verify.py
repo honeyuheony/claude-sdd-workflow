@@ -218,6 +218,22 @@ class TestVerifyLayers(SddTestCase):
         self.assertEqual(out["results"][0]["status"], "SKIPPED")
         self.assertEqual(out["results"][1]["status"], aggregate.AC_PASS)
 
+    def test_skipped_ac_never_becomes_evidence(self):
+        """실측 회귀: `sdd verify --only-ac <ID>` 가 **언제나** 렌더 실패로 끝났다.
+
+        `run_acs` 는 SKIPPED 엔트리에도 `cmd`(= AC 의 `verify:` 문자열)를 남기고 `exit` 은
+        None 이다. `cmd_verify` 의 증거 필터가 `if r.get("cmd")` 였던 동안 그 엔트리가
+        Evidence 로 들어갔고 `assert_evidence` 가 `exit` 부재로 거부했다 — 그리고 이 하네스에서
+        **렌더 실패는 곧 판정 실패**(`report["ok"] = False`)다. 증거는 실행한 것만이다.
+        """
+        acs = [{"id": "AC-01", "verify": "printf ok", "class": "functional"},
+               {"id": "AC-02", "verify": "printf ok2", "class": "functional"}]
+        out = verify.run_acs(acs, root=self.root, only=["AC-01"])
+        picked = [r for r in out["results"] if r.get("cmd") and r.get("exit") is not None]
+        self.assertEqual(["AC-01"], [r["id"] for r in picked],
+                         "실행되지 않은 AC 가 증거 후보에 남았다")
+        verify.assert_evidence(runner._evidence(picked))   # 예외가 나면 그 자체가 회귀다
+
     def test_runner_for_matches_the_scheduler_injection_contract(self):
         """G5 의 `schedule.VERIFY_RUNNER` 는 (cmd, cwd=, test_lease=, feature=, fresh=,
         timeout_s=) 로 부르고 exit/tail 을 기대한다."""

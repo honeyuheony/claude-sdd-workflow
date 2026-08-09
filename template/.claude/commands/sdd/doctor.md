@@ -61,7 +61,7 @@ argument-hint: "[--repair] [--update --from <하네스 레포>]"
 
 | id | 뜻 | 복구 |
 |---|---|---|
-| `manifest` | `.sdd/manifest.json` 대비 현재 파일 sha 비교. `missing` 은 FAIL, `modified` 는 WARN | `modified` 는 사용자 수정본이다. `--update` 는 그것을 덮지 않고 `.sdd-new` 로 병기한다 |
+| `manifest` | `<설치 config 디렉토리>/hooks/sdd/manifest.json` 대비 현재 파일 sha 비교(경로 기준선도 그 config 디렉토리다). `missing` 은 FAIL, `modified` 는 WARN | `modified` 는 사용자 수정본이다. `--update` 는 그것을 덮지 않고 `.sdd-new` 로 병기한다 |
 | `gitignore` | `.gitignore` 에 `# >>> sdd v2 >>>` … `# <<< sdd v2 <<<` 블록 존재 | `--repair` 가 삽입한다. `.sdd/` 가 추적되면 워크트리·리스가 통째로 커밋된다 |
 | `name-conflict` | PATH 의 다른 `sdd` 실행파일, `.claude/{commands,agents,skills}/sdd.md` | 이름을 바꾸거나 파일을 옮긴다 |
 

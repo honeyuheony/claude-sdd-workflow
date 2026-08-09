@@ -103,7 +103,10 @@ native 백엔드일 때는 verdict 에 `backend:"native"` 를 박고 `/sdd:docto
 하네스가 기계적으로 보증하지 않음"** 을 명시한다 — 못 지킬 보증을 주장하지 않는다.
 
 **D-13 (drift 무료 감지).** `content_sha256` ≠ 현재 plan.md 의 게이트 본문 해시 → 그 게이트는
-`stale-approved`, 게이트 재개방, phase 를 `plan` 으로 강제 롤백.
+`stale-approved` 가 되고 **그 게이트만 다시 닫힌다. phase 는 그대로다** — 롤백하는 코드는 없다
+(`state.py` 의 `review` 분기는 `gates` 만 갱신하고, 목표 phase 가 `"plan"` 인 `transition()` 호출은 0건이다).
+막는 것은 phase 가 아니라 ExitPlanMode 훅이다 — 게이트가 닫혀 있으면 `plan_gate` 가 DENY 한다.
+`phase` 만 보는 소비자(예: `/sdd:build` 의 선행 조건)는 이 드리프트를 보지 못하므로 게이트 상태를 함께 봐야 한다.
 승인 입도는 게이트 2개다 — **A = Part 1, B = Part 2+3+4**. 게이트 B 는 구성 파트 중 하나만
 고쳐도 게이트 전체가 재승인 대상이 된다(본문이 한 덩어리이므로 해시도 하나다).
 **D-14.** `parts_reviewed` 프론트매터는 인간 가독용 파생값이다. 어떤 게이트도 읽지 않는다.
@@ -200,7 +203,7 @@ native 승인 고지(D-12), `@DEBT` 스캔 결과. **머지하지 않는다. mai
 훅은 읽기만 하고 `plan_gate` 는 읽지도 않는다.
 
 주요 필드: `schema, feature, slug, title, phase, phase_history[], plan_path, plan_sha256,
-review{backend,parts{1..4}}, integration_branch, base_sha, integration_sha,
+review{backend,gates{}}, integration_branch, base_sha, integration_sha,
 tasks[], acs[], exec_ac, verify{last_run}, counters{}`.
 정본은 `lib/state.py:new_state()` 다 — 이 목록이 코드와 어긋나면 코드가 진실이다.
 
@@ -228,8 +231,8 @@ AC 레코드: `id, title, class, verify, expect_exit, must_pass, status, evidenc
 | `plan → planned` | ✔ | `events/plan_record.py` (훅 이벤트) | 게이트 A·B approved & 해시 일치 |
 | `plan → abandoned` | ✔ | (명시 요청) | |
 | `planned → implementing` | ✔ | **아무도 하지 않는다** | `/sdd:build` 는 phase 를 옮기지 않는다. 실측: 성공 완주한 런 뒤에도 phase 가 `planned` 로 남아 있었다 |
-| `planned → plan` | ✔ | plan-gate 의 stale-approved 감지 (자동 롤백) | |
-| `implementing → plan` | ✔ | 동상 | |
+| `planned → plan` | ✔ | **아무도 하지 않는다** | stale-approved 는 게이트만 닫고 phase 는 두 채로 남긴다(D-13). 자동 롤백은 합법이지만 발화하는 코드가 없다 |
+| `implementing → plan` | ✔ | **아무도 하지 않는다** | 동상 |
 | `implementing → verifying` | ✔ | `runner.cmd_verify` — **단 `phase == "implementing"` 일 때만** | 위 칸 때문에 실제로는 거의 발화하지 않는다 |
 | `implementing → implementing` | ✔ | `schedule.final_verify()` | `--resume` 이 아니다. **최종 검증 실패를 특정 태스크에 귀속하지 못했을 때**의 되돌림이다(D-32) |
 | `verifying → implementing` | ✔ | (verdict FAIL + actionable residue) | |
@@ -239,6 +242,12 @@ AC 레코드: `id, title, class, verify, expect_exit, must_pass, status, evidenc
 > ⚠ `planned → implementing` 을 아무도 발화하지 않는다는 것은 **알려진 gap** 이다(§14). 그 결과
 > `implementing → verifying` 도 사실상 죽어 있고, verify 는 phase 를 옮기지 않은 채 verdict 만 기록한다.
 > 이것을 "설계대로 돈다" 고 적지 않는다.
+>
+> ⚠ `planned → plan` 을 아무도 발화하지 않는 것도 같은 등급의 **알려진 gap** 이다. 승인 뒤 plan.md 를
+> 고쳐 게이트가 `stale-approved` 가 되어도 phase 는 `planned` 로 남는다. `/sdd:build` 는 그래서
+> 선행 조건 표에 `gates_table` 검사를 따로 갖고 있다(`commands/sdd/build.md` §1) — **커맨드 문서의
+> 지시일 뿐 훅도 러너도 아니다.** 기계가 막는 것은 **다음 ExitPlanMode** 뿐이고, 셸에서 러너를 직접
+> 부르면 stale 인 채로 build 가 돈다. phase 만 보는 다른 소비자도 게이트 상태를 함께 봐야 한다.
 
 ---
 
@@ -547,6 +556,13 @@ current_sha != deployed_sha  → 사용자 수정본 → 절대 안 건드림. <
 템플릿에서 사라진 managed 파일 → deployed_sha 일치할 때만 삭제. 불일치면 남기고 보고
 user_zones 하위 → 어떤 경우에도 삭제/수정 금지
 ```
+
+**이 규칙의 마지막 줄은 오늘 발동하지 않는다.** `install.sh` 는 매니페스트에 `repo_user_zones`
+(레포 상대: `.sdd/config.json`·`CLAUDE.md`·`specs/**` 등)를 쓰는데 `doctor._manifest_drift`/`cmd_update`
+는 `user_zones` 를 읽는다 — **키 이름이 다르다.** 게다가 `files[]` 는 전부 config 디렉토리 상대의
+관리 파일이라 어느 zone 목록과도 겹치지 않는다(실측 `user_modified` 0건). 즉 사용자 소유 경로는
+zone 규칙이 아니라 "매니페스트에 애초에 들어가지 않는다" 로 보호되고 있다. 두 이름을 하나로
+합치는 것은 매니페스트 스키마 변경이므로 schema 를 올릴 때 함께 정한다.
 
 **D-44.** 소유권은 접두사가 아니라 **디렉토리**로 표현한다(`sdd/` vs `local/`). 배포 템플릿 트리는 `local/`
 경로를 **포함해서도 안 된다** — `tests/test_template_tree.py` 가 단언한다.

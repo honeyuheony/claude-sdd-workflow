@@ -297,7 +297,7 @@ echo '{"schema":2,"counter":1}' > .sdd/features/f1/state.json
 git add -A; git commit -qm "init with tracked .sdd"
 ```
 
-### F-15 추적 중인 `.sdd/` 를 편집하면 `git diff HEAD` 가 매번 변한다 → tree_key 가 깨진다
+### F-15 추적 중인 `.sdd/` 를 편집하면 `git diff HEAD` 가 매번 변한다 → 작업 트리 해시가 매번 달라진다
 
 ```console
 $ for i in 1 2 3; do
@@ -316,7 +316,10 @@ edit#3 porcelain=2252e967 diffHEAD=0449bab0 excl=d41d8cd9
 ```
 `porcelain=v2` 는 첫 편집 후 **불변**, `git diff HEAD` 는 **매 편집마다 변한다**.
 `':(exclude).sdd'` 를 붙이면 원상 복구(`d41d8cd9` = 빈 입력의 md5).
-→ **D-05**(`.sdd/` 전부 git 비추적), **D-38**(`git diff HEAD` 레그 필수 + 제외 pathspec)
+→ **D-05**(`.sdd/` 전부 git 비추적).
+D-38 의 `tree_key` 캐시는 **코드에 들어온 적이 없다**([`architecture.md`](architecture.md) §10) —
+이 사실은 그 캐시가 깨진다는 보고가 아니라, 되살린다면 `git diff HEAD` 레그와 제외 pathspec 이
+왜 필수인지의 근거다.
 
 ### F-16 `git reset --hard HEAD` 는 추적 파일 수정분을 폐기한다 (미추적 파일은 보존)
 

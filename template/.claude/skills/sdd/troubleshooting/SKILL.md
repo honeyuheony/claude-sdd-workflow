@@ -127,13 +127,13 @@ bash 를 충실히 흉내 낼 수 없는 구문이라 틀릴 바에는 막는 �
 | `missing` | plan.md 에 이 게이트의 Part **본문이 없다** | 그 Part 를 먼저 작성한다. 레코드가 없다는 뜻이 아니다 |
 | `pending` | 본문은 있으나 승인 레코드가 아직 없다 | `/sdd:review <A\|B>` 로 그 게이트를 제출한다 |
 | `changes-requested` | 레코드의 `verdict` 가 `approved` 가 아니다 | 지적사항을 반영한 뒤 다시 제출한다 (`/sdd:review <A\|B>`) |
-| `stale-approved` | 승인 후 **본문이 바뀌었다** (해시 불일치, D-13) | 그 게이트를 다시 승인받는다. 게이트 B 는 Part 2·3·4 중 하나만 고쳐도 전체가 대상이다. phase 는 `plan` 으로 롤백돼 있다 |
+| `stale-approved` | 승인 후 **본문이 바뀌었다** (해시 불일치, D-13) | 그 게이트를 다시 승인받는다. 게이트 B 는 Part 2·3·4 중 하나만 고쳐도 전체가 대상이다. **phase 는 그대로다** — 롤백하는 코드는 없다(D-13) |
 | `malformed` | 승인 레코드가 손상돼 읽을 수 없다 | 그 `review/gate-<id>.json` 을 지우고 다시 리뷰한다 |
 | `approved` | 정상 | — |
 
-그 밖의 plan-gate 하위 사유: `malformed hook payload: …` · `승인 레코드를 판정할 수 없다` ·
-`plan.md 를 읽을 수 없다` · `이 모드에서는 승인 프롬프트가 뜨지 않아 plannotator 리뷰가 발생할 수 없다` ·
-`sdd plan-gate internal error: …`.
+그 밖의 plan-gate 하위 사유: `malformed hook payload: …` · `활성 feature 를 읽을 수 없다: …` ·
+`plan.md 를 읽을 수 없다: …` · `승인 레코드를 판정할 수 없다: …` · `sdd plan-gate internal error: …`.
+정본은 `events/plan_gate.py` 의 `io.deny` 호출부다 — 여기 목록이 어긋나면 코드를 믿는다.
 
 - 티켓(`expect-gate-<A|B>`)이 만료되면 제출도 막힌다 → `/sdd:review <A|B>` 를 다시 실행한다.
 - **`parts_reviewed` 프론트매터를 고쳐도 열리지 않는다.** 파생값이고 게이트가 읽지 않는다.
@@ -200,7 +200,7 @@ sdd build --abort           # ★ 무장 해제 + 리스 해제 + 풀 정리
 
 | 증상 | 원인 | 복구 |
 |---|---|---|
-| 훅이 아무것도 안 막는다 | 훅 미등록 또는 실행 권한 없음 | `sdd doctor` — 훅 9개 등록과 각 command 의 `-x` 를 단언한다. `sdd doctor --update` |
+| 훅이 아무것도 안 막는다 | 훅 미등록 또는 실행 권한 없음 | `sdd doctor` — 훅 배선과 각 command 의 `-x` 를 단언한다. 기대 개수는 `hooks` 항목의 `detail.expected` 가 정본이다(이벤트별 개수를 여기 옮겨 적지 않는다). `sdd doctor --update` |
 | 모든 편집이 deny 된다 | 인터프리터 부재 → 디스패처가 하드코딩 deny 로 fail-closed | `python3` 설치 확인. `sdd doctor` 첫 항목 |
 | `sdd` 를 못 찾는다 | `SDD_PROJECT_DIR` 미해석 또는 `.sdd/.root` 부재 | 프로젝트 루트에서 실행한다. 없으면 재설치 |
 | `gh` / `docker` 가 없다 | 선택 도구 부재 | crash 하지 않는다. `sdd doctor` 의 `bin:gh`·`bin:docker` 가 WARN 으로 보고한다 |

@@ -46,12 +46,16 @@ PATH 에 다른 `sdd` 실행파일이 있거나 위 파일이 있으면 **먼저
 bash <하네스 경로>/install.sh "$PWD"        # --dry-run 이면 뒤에 붙인다
 ```
 
-위치 인자는 **레포 경로**다. 하네스가 `$PWD/.claude/` 아래에만 들어간다 —
+위치 인자는 **레포 경로**다 — `--config-dir "$PWD/.claude"` 로 적어도 결과가 같다(설치기는
+표기가 아니라 목적지로 판정한다). 하네스가 `$PWD/.claude/` 아래에만 들어간다:
 `.claude/{hooks,agents,skills,commands}/sdd/` · `.claude/scripts/` ·
 `.claude/hooks/sdd/manifest.json` · `.claude/settings.json` 의 hooks/env/statusLine 절.
-이 단계는 `.sdd/` 도 `CLAUDE.md` 도 `.gitignore` 도 만들지 않는다.
+이 단계는 `.sdd/` 도 `CLAUDE.md` 도 `.gitignore` 도 만들지 않는다. 인자 없이 설치하면 유저
+레벨이라 이 레포에 그 경로가 안 생기므로 3.5 부터는 `<CFG>/hooks/sdd/sdd` 를 쓴다.
 
-종료 코드: `0` 정상 / `1` 인자 오류 / `2` 템플릿 트리 없음 / `3` python3 없음 / `4` claude 없음.
+종료 코드: `0` 정상 / `1` 인자 / `2` 템플릿 / `3` python3 / `4` claude / `5` settings 병합 중단.
+**`1`~`4` 는 쓰기 전에 멈췄고 `5` 는 파일·manifest 배치 후다** — 지우고 재설치하지 말고 그
+`settings.json` 을 고쳐 같은 명령을 다시 실행하면 병합만 이어서 끝난다.
 
 출력에서 `[보류] <경로> — 수정본이 있어 <경로>.sdd-new 로 병기했다` 줄을 **전부** 모아
 사용자에게 목록으로 보여준다. 병기 파일은 자동 병합하지 않는다.
@@ -122,11 +126,9 @@ stdout 은 JSON 1개다. 읽는 키:
 - `self-test` — 합성 payload 로 write-guard 가 deny JSON 을 내는지
 - `exec:.claude/hooks/sdd/sdd-hook.sh` · `exec:.claude/hooks/sdd/sdd` — 러너·디스패처가 있고 실행 가능한지
 
-**알려진 FAIL 1건(v2.0.0)** — 깨끗한 설치에서도 `summary.fail` 은 0 이 아니라 **1** 이다.
-`manifest`(설치기는 `.claude/hooks/sdd/manifest.json` 에 쓰는데 doctor 는 `.sdd/manifest.json` 에서 찾는다).
-검사 쪽 결함이다. **이것 말고 다른 FAIL 이 있으면 그것은 진짜 실패다.**
-
-`gitignore` FAIL 은 `.claude/hooks/sdd/sdd doctor --repair` 로 고친다.
+**깨끗한 설치는 `summary.fail` 이 0 이다 — 알려진 FAIL 은 없다.** 있으면 진짜 실패다(검사한
+실제 파일 경로는 `detail.path`). `gitignore` FAIL 은 `doctor --repair`, `manifest` WARN 은
+`doctor --update --from <하네스 레포>` — 사용자 수정본은 `.sdd-new` 로 병기된다(D-43).
 
 ## 8. 보고
 

@@ -63,7 +63,7 @@ bash ~/tools/claude-sdd-workflow/install.sh .             # ① 위치 인자 = 
 | 단계 | 배치되는 것 |
 |---|---|
 | ① `install.sh <레포>` | 전부 `.claude/` 아래다 — `.claude/{hooks,agents,skills,commands}/sdd/` · `.claude/scripts/sdd-statusline.sh` · `.claude/hooks/sdd/{repo-template/,manifest.json}` · `.claude/settings.json` 의 **hooks/env/statusLine 절만 병합**. 레포의 다른 곳은 한 글자도 건드리지 않는다 |
-| ② `sdd init` | 레포 쪽 전부 — `.sdd/.root`(D-18 프로젝트 마커) · `.sdd/{config.json,glossary.md,README.md}` · `.sdd/{run,logs,leases,features,evidence,verify,worktrees}/` · `specs/_memory/` · 루트 `CLAUDE.md` · `.claude/settings.json` 의 **permissions 절** · 타깃 `.gitignore` 에 병합되는 마커 블록(`# >>> sdd v2 >>>` … `# <<< sdd v2 <<<`, 실질 내용은 `.sdd/` 와 `*.sdd-new` 두 줄) |
+| ② `sdd init` | 레포 쪽 전부 — `.sdd/.root`(D-18 프로젝트 마커) · `.sdd/{config.json,glossary.md,README.md}` · `.sdd/{run,logs,leases,features,evidence,worktrees}/` · `specs/_memory/` · 루트 `CLAUDE.md` · `.claude/settings.json` 의 **permissions 절** · 타깃 `.gitignore` 에 병합되는 마커 블록(`# >>> sdd v2 >>>` … `# <<< sdd v2 <<<`, 실질 내용은 `.sdd/` 와 `*.sdd-new` 두 줄) |
 
 **사용자가 수정한 파일은 절대 덮어쓰지 않는다.** 충돌하면 `<path>.sdd-new` 로 병기하고 리포트한다(D-43).
 `CLAUDE.md` 와 `.sdd/config.json` 은 사용자 소유 구역이라 `--force` 로도 건드리지 않는다.
@@ -73,8 +73,9 @@ bash ~/tools/claude-sdd-workflow/install.sh .             # ① 위치 인자 = 
 
 위치 인자 없이 `bash install.sh` 를 돌리면 `$CLAUDE_CONFIG_DIR`(없으면 `~/.claude`)에 배치한다.
 `/sdd:` 커맨드가 어느 레포에서나 보이는 대신, **이 문서와 커맨드 파일이 부르는 프로젝트 상대 경로
-`.claude/hooks/sdd/sdd` 가 생기지 않는다.** 그 자리에 `~/.claude/hooks/sdd/sdd` 절대 경로를 써야 하고,
-`/sdd:doctor` 의 `exec:.claude/hooks/sdd/*` 검사는 FAIL 로 남는다. 권장 경로는 위의 프로젝트 스코프다.
+`.claude/hooks/sdd/sdd` 가 생기지 않는다.** 그 자리에 `~/.claude/hooks/sdd/sdd` 절대 경로를 써야 한다.
+`/sdd:doctor` 는 설치 config 디렉토리를 찾아 검사하므로 이 모드에서도 `fail` 0 이다(id 는 정본 경로 표기를
+유지하고 실물은 `detail.path` 에 싣는다). 권장 경로는 그래도 위의 프로젝트 스코프다.
 </details>
 
 ### 2. 확인
@@ -90,11 +91,8 @@ Claude Code 를 그 레포에서 열고:
 **합성 자기시험**은 실제 payload 를 `sdd-hook.sh write-guard` 의 stdin 에 먹여 deny JSON 이 나오는지 본다 —
 "훅이 등록되어 있다"가 아니라 "훅이 실제로 거부한다"를 확인하는 항목이다.
 
-> **알려진 FAIL 1건(v2.0.0).** 깨끗한 프로젝트 스코프 설치에서도 `manifest` 검사가 FAIL 한다.
-> `install.sh` 가 매니페스트를 `.claude/hooks/sdd/manifest.json` 에 쓰는데
-> doctor 는 `.sdd/manifest.json` 에서 찾아서다. **검사 쪽 결함이고 강제 평면은 정상 동작한다.**
-> (`hooks` FAIL 은 `doctor.EXPECTED_HOOKS` 에 `SessionStart` 를 더해 해소했다.)
-> 고쳐지기 전까지는 `/sdd:doctor` 의 이 한 줄을 설치 실패로 읽지 마라.
+> **깨끗한 설치는 `summary.fail` 이 0 이다 — 알려진 FAIL 은 없다.** 하나라도 있으면 진짜 실패다.
+> 무엇이 FAIL 인지는 `/sdd:doctor` 출력이 정본이고, 이 절은 판정 개수를 복사하지 않는다.
 
 ### 3. 첫 기능
 
@@ -102,7 +100,7 @@ Claude Code 를 그 레포에서 열고:
 /sdd:plan "만료된 액세스 토큰을 refresh 로 1회 재발급한다"
 ```
 
-리서치 팬아웃 → Part 1~4 를 사람이 승인하는 리뷰 사이클 → 컴파일 순으로 진행한다.
+리서치 팬아웃 → 사람이 게이트 2개(**A = Part 1**, **B = Part 2+3+4**)를 승인하는 리뷰 사이클 → 컴파일 순으로 진행한다.
 **사이클 프로토콜의 단일 소스는 `sdd:review-cycle` 스킬이다** — 이 README 는 그것을 설명하지 않는다(사본이 생기면 드리프트한다).
 
 승인이 끝나면 `phase` 가 `planned` 로 올라가고, 그 다음은 셋뿐이다:
@@ -140,12 +138,12 @@ Claude Code 를 그 레포에서 열고:
 |---|---|---|
 | `/sdd:init` | 설치 + 프로젝트 탐지(기본 브랜치·부트스트랩·테스트 명령·docker 픽스처 스캔·`.env`·nproc) | git 레포/`claude` 부재면 중단 |
 | `/sdd:plan` | 리서치 팬아웃 → 리뷰 사이클 → 컴파일. `--adopt-branch` 로 진행 중 브랜치 인수 | ExitPlanMode 훅(fail-closed) |
-| `/sdd:review` | Part N 을 사람에게 제출한다(native 백엔드). **승인 레코드는 훅이 쓴다** | — |
+| `/sdd:review` | 게이트 `<A\|B>` 본문을 사람에게 제출한다(native 백엔드). **승인 레코드는 훅이 쓴다** | — |
 | `/sdd:build` | DAG 스케줄러. `--only` `--ceiling` `--skip` `--adopt` `--abort` `--resume`(명시적 재개 별칭) | pre-flight 4건(워킹트리 clean · fetch · behind 아님 · 외래 리스 0). `--force` 는 중단을 강등으로 낮출 뿐 끄지 않는다 |
 | `/sdd:verify` | 결정적 배치 + AC 러너 → 5섹션 verdict | — |
 | `/sdd:close` | 문서 정리 → 상태 스냅샷 → push → PR. **머지·main push 없음** | 마지막 verdict == PASS |
 | `/sdd:status` | 지금 어디에 있는가. `<TID\|AC-id> --why` | — |
-| `/sdd:doctor` | 설치 진단 23건 + `--repair` + `--update`(D-43) | — |
+| `/sdd:doctor` | 설치 진단(항목 수는 출력이 정본) + `--repair` + `--update`(D-43) | — |
 
 **재개는 같은 명령을 다시 실행하면 된다.** 완료된 태스크는 건너뛰고 pending 부터 이어간다 —
 재개의 근거는 플래그가 아니라 `.sdd/features/<f>/state.json` 과 `.sdd/residue/*.json` 파일이다(D-37).
@@ -255,12 +253,14 @@ Claude Code 를 그 레포에서 열고:
 - 모델이 `red_evidence` 를 유효한 RED 로 채워 반환하는 것, write-guard 가 자식의 범위 밖 쓰기를 실제로 거부하는 것
   (`counters.denied_writes: 4`, `denied_bash: 3`).
 - plan-gate 왕복: 승인 → 본문 수정 → `stale-approved` 로 재거부.
-- 자동 테스트 **533 passed**(+ subtest 153건). `sdd doctor` 실측: fail 0 / warn 2(`gh`·`uv` 부재 — 환경 사실) / info 0.
-  pytest 경로와 unittest 폴백 경로 양쪽으로 돌렸고 결과가 같다.
+- 자동 테스트가 pytest 경로와 unittest 폴백 경로 양쪽에서 같은 결과로 통과한다.
+  **개수와 통과 여부는 `bash tests/run-all.sh` 의 출력이 정본이다** — 여기에 수치를 복사하면 다음 커밋에 낡는다.
 - 커버리지 게이트의 판정 경로: 합성 pytest-cov `TOTAL … 85%` 출력을 **실제 서브프로세스로** 돌려
   임계 미달 → must-pass FAIL, 파싱 불가·타임아웃 → INCONCLUSIVE 로 집계까지 이어지는 것을 확인했다.
-- 빈 git 레포에 `install.sh` → `sdd doctor` 클린 설치 E2E(신규 75 / fail 0), 재실행 멱등성(신규 0 / 갱신 0 / 변경없음 75),
-  사용자 수정본 충돌 시 `.sdd-new` 병기 + manifest WARN, `install.sh` 의 exit 2/4 실측.
+- 빈 git 레포에 `install.sh` → `sdd doctor` 클린 설치 E2E, 재실행 멱등성(신규 0 / 갱신 0 / 전부 변경없음),
+  사용자 수정본 충돌 시 `.sdd-new` 병기, `install.sh` 의 exit 2/4 실측.
+  **설치 파일 수와 검사 판정은 `install.sh` 의 요약 줄과 `/sdd:doctor` 출력이 정본이다** —
+  현재 남아 있는 FAIL 은 위 §2 의 "알려진 FAIL" 절이 정본이고, 이 부록은 수치를 복사하지 않는다.
 - **안전 바닥 4건을 새 임시 레포에서 실제로 관측했다** (단위 테스트가 아니라 러너 종료코드로):
   - `SDD_AUTONOMY=auto` + `budget.run_usd`/`child_usd` 미설정 → `sdd build` 가 exit 1 로 **시작 거부**,
     goal 상태 파일이 생기지 않는다. 상한을 넣으면 이 검사를 통과해 다음 단계(feature 해석)로 넘어간다.
@@ -320,13 +320,13 @@ docs 를 필독으로 승격하려면 그 파일 앞 20줄 안에 마커를 넣�
 
 | 재는 곳 | 값 | 왜 |
 |---|---|---|
-| 하네스 레포 — `tests/test_template_tree.py` | **105줄** (Quickstart 97 + 필독 docs 0 + 커맨드 8) | 여기에는 `README.md`·`docs/` 가 있다. **이것이 예산의 권위 있는 수치**다 |
+| 하네스 레포 — `tests/test_template_tree.py` | **103줄** (Quickstart 95 + 필독 docs 0 + 커맨드 8) | 여기에는 `README.md`·`docs/` 가 있다. **이것이 예산의 권위 있는 수치**다 |
 | 설치된 타깃 레포 — `/sdd:doctor` | **8줄** (Quickstart 0 + docs 0 + 커맨드 8) | `install.sh` 는 `README.md`·`docs/` 를 벤더링하지 않는다. 못 잰 항목은 doctor 가 `unmeasured` 로 명시한다 |
 
 즉 타깃 레포의 값은 "읽을 것이 그만큼"이 아니라 **"여기서 잴 수 있는 것이 그것뿐"**이다. 오해를 막으려고
 doctor 메시지에 `— 부분 측정: …` 이 붙는다. `커맨드` 항은 **파일 개수**이지 줄 수가 아니다 —
-커맨드 본문(합계 1,034줄)은 사람이 아니라 모델이 읽으므로 사람의 읽기 비용에 넣지 않는다.
-사람이 실제로 읽는 것은 Quickstart 97줄 + 커맨드 표 1개다.
+커맨드 본문(합계 1,095줄)은 사람이 아니라 모델이 읽으므로 사람의 읽기 비용에 넣지 않는다.
+사람이 실제로 읽는 것은 Quickstart 95줄 + 커맨드 표 1개다.
 
 **항상 로딩 예산(D-46)**: `CLAUDE.md` 바이트 + 스킬·커맨드·에이전트의 `description` 바이트 +
 SessionStart 주입 예약 2,000 B 의 합이고 **상한은 10,500 B** 다. 상한은 `doctor.ALWAYS_LOADED_MAX` 와

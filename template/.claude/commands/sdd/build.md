@@ -35,6 +35,7 @@ git status --porcelain
 | 조건 | 확인 | 미충족 시 안내 |
 |---|---|---|
 | phase == `planned` | `status` 의 `phase` | `plan` 이면 게이트 승인이 남았다 → `gates_table` 을 그대로 보여주고 `/sdd:review <A\|B>` 로 유도 |
+| 게이트 A·B 가 `approved` | `status` 의 `gates_table` | `stale-approved` 는 승인 뒤 본문이 바뀐 것이다(D-13). **phase 는 `planned` 로 남으므로 위 조건만으로는 잡히지 않는다** → 그 게이트를 `/sdd:review <A\|B>` 로 다시 받는다 |
 | 태스크 존재 | `tasks.total > 0` | 0 이면 `/sdd:plan` 의 P5 컴파일이 안 끝났다 → `sdd plan-compile` |
 | 무장 잔재 없음 | `status` 의 `armed` | `armed` 가 남아 있고 pid 가 죽었으면 stale 이다 → `--abort` |
 | 비용 상한 | `status` 의 `budget` | `SDD_AUTONOMY=auto` 인데 `configured:false` 면 빌드가 시작을 거부한다 → `.sdd/config.json` 의 `budget.run_usd`/`budget.child_usd` |

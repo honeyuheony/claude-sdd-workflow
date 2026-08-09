@@ -74,13 +74,13 @@ claude doctor
 | `rules/02-architecture.md` | `skills/sdd/engineering-discipline/references/architecture.md` | 거의 그대로 |
 | `rules/03-coding.md` | `skills/sdd/python-conventions/SKILL.md` | uv/FastAPI/pytest/alembic 관례를 덧붙였다 |
 | `rules/04-integration.md` | **삭제** | 사이클 프로토콜의 세 번째 사본이며 이미 드리프트했다 |
-| `commands/start-session.md` | `commands/sdd/session-start.md` | 상태 출처를 `sdd status` 로 교체. Ultraplan 공지·소문자 status 필터 삭제 |
-| `commands/end-session.md` | `commands/sdd/session-end.md` | AC 기반 완료 평가·Reflect 3슬롯·"빈 슬롯 허용"은 유지 |
+| `commands/start-session.md` | **커맨드 아님** — `SessionStart` 훅(`events/session.py`) + `/sdd:status` | 세션을 여는 데 사람의 커맨드가 필요 없어졌다. 상태 출처는 `sdd status` 이고 Ultraplan 공지·소문자 status 필터는 삭제 |
+| `commands/end-session.md` | **커맨드 아님** — `/sdd:verify` + `/sdd:close` | AC 기반 완료 평가는 verify 의 AC 러너가, 메모리 등재는 close 의 `specs/_memory/NNN-slug.md` 단계가 이어받았다(등재는 사용자 승인 후에만) |
 | `hooks/exit-plan-mode-guard.sh` | `events/plan_gate.py` + `events/plan_record.py` | 이유는 [`../CHANGELOG.md`](../CHANGELOG.md) |
 | `skills/plan-lifecycle/` | `skills/sdd/plan-authoring/` | 문서 형식과 메모리 규칙을 분리했다 |
 | `skills/standard-plan-mode/` | `skills/sdd/review-cycle/` | Pre-Edit Checklist 5문항 + 함정 노트는 verbatim. 사이클 정의는 게이트 2개로 다시 썼다 |
 | `skills/agent-handbook/` | `skills/sdd/task-execution/` | 반환 계약을 JSON Schema 로 승격했다 |
-| `skills/dev-experiment/` | `skills/sdd/dev-experiment/` | 거의 verbatim. 실패 기록 경로만 `specs/_memory/` |
+| `skills/dev-experiment/` | **이관하지 않았다** | v2 스킬 트리에 대응물이 없다. 실패 기록은 `specs/_memory/failure-patterns.md` 로 흡수됐다 |
 | `skills/oracle-consultation/`, `skills/steering-load/` | **삭제** | 이유는 CHANGELOG |
 | `scripts/context-bar.sh` | `scripts/sdd-statusline.sh` | 잔여 컨텍스트 추정치 폐지 |
 
@@ -236,7 +236,7 @@ python3 -c "import json;json.load(open('.claude/settings.json'));print('JSON OK'
 
 1. `feature/SPEC-042-token` 이 `state.integration_branch` 가 되고, `base_sha` 는 **merge-base** 로 잡힌다.
    기존 커밋을 다시 쓰거나 리베이스하지 않는다.
-2. 그 위에서 평소대로 Part 1~4 를 작성하고 사람이 승인한다. **기존 코드가 있다고 리뷰를 건너뛰지 않는다** —
+2. 그 위에서 평소대로 Part 1~4 를 작성하고 게이트 A·B 를 사람이 승인한다. **기존 코드가 있다고 리뷰를 건너뛰지 않는다** —
    AC 가 없으면 완료를 정의할 수 없기 때문이다.
 3. 이미 구현이 끝난 태스크는 실행하지 말고 **증거와 함께 인수**한다:
 

@@ -5,6 +5,9 @@
 
 배선은 `.claude/settings.json` 의 `hooks` 절이고, 모든 훅은 디스패처
 `$CLAUDE_PROJECT_DIR/.claude/hooks/sdd/sdd-hook.sh <이벤트>` 를 거친다.
+이 표기는 **프로젝트 스코프 설치**의 것이다 — 유저 레벨(`~/.claude/`)로 설치하면 `install.sh` 가
+`$CLAUDE_PROJECT_DIR/.claude` 를 그 config 디렉토리의 절대 경로로 치환하므로 command 문자열이 달라진다.
+아래 표의 나머지 열(matcher · 디스패처 인자 · timeout · 성격)은 두 모드가 같다.
 
 ---
 

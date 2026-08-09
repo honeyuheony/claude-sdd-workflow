@@ -2,20 +2,22 @@
 
 ## 2.0.0 — SDD v2 (파괴적 변경)
 
-v1 은 `~/.claude/` 에 파일을 손으로 복사해 넣는 산문 워크플로우였다. v2 는 **`~/.claude/` 에 한 번 설치되고
-레포마다 `sdd init` 으로 준비되는 python3 하네스**다. 하네스(커맨드·스킬·에이전트·훅·러너)는 유저 레벨,
-런타임 상태(`.sdd/`)와 산출물(`specs/`)은 레포 로컬이다. 마이그레이션 절차는 [`docs/migration-from-v1.md`](docs/migration-from-v1.md) 에 있다.
+v1 은 `~/.claude/` 에 파일을 손으로 복사해 넣는 산문 워크플로우였다. v2 는 **`install.sh` 로 설치하고
+레포마다 `sdd init` 으로 준비하는 python3 하네스**다. 하네스(커맨드·스킬·에이전트·훅·러너)의 설치 위치는
+두 갈래다 — **권장은 프로젝트 스코프 `<레포>/.claude/`**(`install.sh <레포>`)이고, 유저 레벨
+`~/.claude/`(인자 없이 `install.sh`)도 지원한다. 런타임 상태(`.sdd/`)와 산출물(`specs/`)은 어느 쪽이든 레포 로컬이다.
+설치 모드의 차이는 [`README.md`](README.md) §빠른 시작, 마이그레이션 절차는 [`docs/migration-from-v1.md`](docs/migration-from-v1.md) 에 있다.
 
 ### 파괴적 변경
 
 | # | v1 | v2 | 이유 |
 |---|---|---|---|
-| 1 | `~/.claude/` 에 `cp` 설치 | `install.sh` (유저 레벨 1회) + `sdd init` (레포마다) | `/sdd:` 가 어느 레포에서나 보이고 버전이 한 곳이다. 게이팅 훅은 `.sdd/.root` 가 없으면 조용히 통과하므로 SDD 를 안 쓰는 레포에 영향이 없다 |
+| 1 | `~/.claude/` 에 `cp` 설치 | `install.sh <레포>` (레포의 `.claude/` — 권장) 또는 `install.sh` (유저 레벨 `~/.claude/` 1회) + `sdd init` (레포마다) | 설치가 스크립트 한 번으로 끝나고 버전이 한 곳이다. 게이팅 훅은 `.sdd/.root` 가 없으면 조용히 통과하므로 SDD 를 안 쓰는 레포에 영향이 없다 |
 | 2 | 항상 로딩 `rules/` 4개 (23 KB, 12.5 KB 가 3중 중복) | `CLAUDE.md` ≤4 KB + 필요할 때 읽는 스킬 | 항상 로딩 상한 10,500 B 를 `/sdd:doctor` 가 기계 검사한다(D-46). 현재 합계는 `sdd doctor` 가 인쇄한다 |
 | 3 | `/start-session`, `/end-session` 2개 | `/sdd:*` 커맨드 | 계획·실행·검증·종료가 각자 커맨드를 갖는다 |
 | 4 | Quick / Standard 2-tier + `tier: Quick` 키워드 우회 | 티어 없음. 자율성만 `assist`/`auto` 2등급 | 자기 신고로 게이트를 넘는 경로를 제거했다(반-목표 24) |
 | 5 | 사이클 프로토콜이 README·`rules/04-integration.md`·`standard-plan-mode` 3곳에 중복 | 단일 소스 `sdd:review-cycle` 스킬 | 3중 사본은 이미 서로 드리프트해 있었다 |
-| 6 | 승인 여부를 `parts_reviewed` 프론트매터로 자기 신고 | `specs/*/review/part-N.json` 을 **PostToolUse 훅만** 쓴다 | 모델이 자기 승인을 발급할 수 없다. 사람이 거부하면 레코드가 생기지 않는다(D-12) |
+| 6 | 승인 여부를 `parts_reviewed` 프론트매터로 자기 신고 | `specs/*/review/gate-<A\|B>.json` 을 **PostToolUse 훅만** 쓴다 | 모델이 자기 승인을 발급할 수 없다. 사람이 거부하면 레코드가 생기지 않는다(D-12) |
 | 7 | 상태를 `find specs -name plan.md` + 프론트매터 grep 으로 추정 | `.sdd/features/<f>/state.json`(러너가 유일한 writer) | v1 은 `status = in-progress` 소문자 필터라 `In-Progress` 를 놓쳤다 |
 | 8 | 병렬 실행 개념 없음 | write-lease + 워크트리 풀 + DAG 스케줄러 | 선언된 write-set 밖의 쓰기는 훅이 거부한다 |
 | 9 | 검증 = 모델의 자기 신고 | 결정적 배치 + AC 러너 + 순수 python 집계 | `INCONCLUSIVE` 는 PASS 와 등가가 아니다 |

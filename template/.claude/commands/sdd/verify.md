@@ -31,14 +31,13 @@ watch exit: `0` 진행 중(다시 호출) / `10` 완료 / `20` 실패. 완료 �
 | ~~3. 저지 패널~~ | **없다.** 판정은 AC 와 배치로만 이뤄지고 그 사실이 `verdict.judge_layer: "absent"` 와 `judge-layer-absent` 강등에 남는다 |
 
 집계는 순수 python 이다(전순서):
-`null judge → INCONCLUSIVE` → `zero score → FAIL` → `must-pass AC 실패 → FAIL` →
-`critical finding → FAIL` → 나머지 **조화평균 vs 임계**. LLM 산술은 없다.
+`must-pass AC 실패 → FAIL` → `must-pass AC 무결론/미검증 → INCONCLUSIVE` → 나머지 **PASS**.
+AC 가 0 건이면 PASS 가 아니라 INCONCLUSIVE 다 — `0 == 0` 은 공허한 비교다. LLM 산술은 없다.
 
 ## 3. 출력 — 5섹션 verdict 를 그대로 보여준다
 
-읽는 키: `ok`, `verdict{verdict,reason,step,score,threshold,dimensions,blocking_findings,
-optional_findings,critical_findings,must_pass_failures,must_pass_unresolved,conflicts}`,
-`rendered`, `report_path`, `batch`, `acs`, `coverage`, `degradations[]`.
+읽는 키: `ok`, `verdict{verdict,reason,step,judge_layer,acs,must_pass_failures,
+must_pass_unresolved}`, `rendered`, `report_path`, `batch`, `acs`, `coverage`, `degradations[]`.
 
 `rendered` 는 **Claim / Evidence / Baseline-attribution / Gaps / Residual-risk** 5섹션이다.
 Evidence 는 명령 원문 + exit + 로그 경로 + tail verbatim 이다. **요약으로 바꿔 옮기지 않는다.**
@@ -54,8 +53,8 @@ Evidence 는 명령 원문 + exit + 로그 경로 + tail verbatim 이다. **요�
 
 ```
 PASS          → /sdd:close 가능
-FAIL          → 지적을 고치고 다시 verify. blocking_findings 부터
-INCONCLUSIVE  → 통과가 아니다. 판정하지 못한 차원·AC 를 해소한 뒤 다시
+FAIL          → must_pass_failures 의 AC 부터 고치고 다시 verify
+INCONCLUSIVE  → 통과가 아니다. must_pass_unresolved 의 AC 를 해소한 뒤 다시
 BYPASSED      → close 가 거부한다
 ```
 
@@ -85,7 +84,7 @@ BYPASSED      → close 가 거부한다
 | 언제 | 무엇 |
 |---|---|
 | Phase(빌드 웨이브) 완료 직후, `/sdd:verify` 를 돌리기 **전** | `/code-review` — 작업 diff 전체 |
-| verify 가 FAIL 이고 `blocking_findings` 의 원인이 불명확할 때 | `/code-review` 로 2차 의견 |
+| verify 가 FAIL 이고 `must_pass_failures` 의 AC 가 왜 깨졌는지 불명확할 때 | `/code-review` 로 2차 의견 |
 | PR 을 올린 다음 | `/review <PR>` (열린 PR 대상) |
 
 ```

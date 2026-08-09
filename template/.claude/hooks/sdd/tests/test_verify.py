@@ -24,239 +24,105 @@ HAS_GIT = shutil.which("git") is not None
 FEATURE_ID = "007-demo"
 
 
-def judge_result(dim, score, findings=()):
-    return {"dimension": dim, "score": score, "findings": list(findings)}
-
-
 def ac(ident, status="PASS", must_pass=True, klass="functional"):
     return {"id": ident, "status": status, "must_pass": must_pass, "class": klass}
 
 
-def finding(summary="문제", severity="critical", klass="blocking"):
-    return {"summary": summary, "severity": severity, "confidence": 0.9, "class": klass,
-            "file": None, "line": None}
-
-
 # ════════════════════════════════════════════════════════════════════════════
-# lib/aggregate.py — 순수 집계 (A7/A8/A9/A11/A19)
+# lib/aggregate.py — 순수 집계 (A10-M5/A11/A19)
+#
+# **저지 패널은 이 하네스에 없다.** 조화평균·임계·차원 점수·null/zero 단계와 findings
+# 정책은 `cmd_verify` 가 언제나 `judges=[]` 를 넘기는 동안 한 번도 평가되지 않았고
+# 그래서 걷어냈다. 그 테스트들도 함께 지웠다 — **도달하지 못하는 코드를 검사하는 테스트는
+# 커버리지를 부풀릴 뿐 아무것도 막지 못한다.** 남은 것이 실제로 판정하는 전부다.
 # ════════════════════════════════════════════════════════════════════════════
 class TestAggregatePrecedence(unittest.TestCase):
-    """전순서 6케이스. 각 단계는 그 아래 단계를 **가린다**."""
+    """전순서 3단계. 각 단계는 그 아래 단계를 **가린다**."""
 
-    def test_null_judge_is_inconclusive_not_a_weak_pass(self):
-        # 3/4 는 약한 판정이 아니라 판정 없음이다. 평균 내면 안 된다.
-        judges = [judge_result("d1", 1.0), judge_result("d2", 1.0), judge_result("d3", None)]
-        out = aggregate.compute_verdict(judges, [ac("AC-01")], {})
-        self.assertEqual(out["verdict"], aggregate.INCONCLUSIVE)
-        self.assertEqual(out["step"], "null-judge")
-        self.assertIsNone(out["score"])
-
-    def test_no_judges_at_all_is_inconclusive(self):
-        """레이어가 **있는데** 0건이면 판정 없음이다. 저지가 죽었다는 뜻이므로 PASS 가 아니다."""
-        out = aggregate.compute_verdict([], [ac("AC-01")], {})
-        self.assertEqual(out["verdict"], aggregate.INCONCLUSIVE)
-        self.assertEqual(out["step"], "null-judge")
-        self.assertEqual(out["judge_layer"], "present")
-
-
-class TestAbsentJudgeLayer(unittest.TestCase):
-    """저지 레이어의 **구조적 부재**는 '판정 없음' 과 다르다.
-
-    실측 회귀: `a52bfee` 가 저지 팬아웃을 걷어냈는데 `runner.cmd_verify` 의 호출부가 남아
-    없는 `verify.judge_panel` 을 불렀다(정상 경로에서 AttributeError). 호출부만 지우면
-    이번에는 전순서 1번이 저지 0건을 INCONCLUSIVE 로 접고, INCONCLUSIVE 는 PASS 가 아니라
-    `/sdd:close` 가 언제나 거부한다 — **하네스가 어떤 feature 도 끝낼 수 없게 된다.**
-    그래서 부재를 명시하고(`judges_expected: False`) AC 와 배치로만 판정한다.
-    """
-
-    def test_absent_layer_passes_on_clean_acs(self):
-        out = aggregate.compute_verdict([], [ac("AC-01")], {"judges_expected": False})
+    def test_clean_acs_pass_and_say_what_judged(self):
+        out = aggregate.compute_verdict([ac("AC-01")])
         self.assertEqual(out["verdict"], aggregate.PASS)
         self.assertEqual(out["step"], "ac-only")
         self.assertEqual(out["judge_layer"], "absent")
         self.assertIn("저지 패널 없이", out["reason"])
 
-    def test_absent_layer_keeps_the_must_pass_firewall(self):
-        """저지가 없다고 AC 방화벽까지 사라지면 안 된다."""
-        out = aggregate.compute_verdict(
-            [], [ac("AC-01", status=aggregate.AC_FAIL)], {"judges_expected": False})
-        self.assertEqual(out["verdict"], aggregate.FAIL)
-        self.assertEqual(out["step"], "must-pass-fail")
-
-    def test_absent_layer_keeps_the_vacuity_guard(self):
-        """AC 0건은 여전히 공허하다 — 저지 부재가 그것을 통과로 만들지 않는다."""
-        out = aggregate.compute_verdict([], [], {"judges_expected": False})
-        self.assertEqual(out["verdict"], aggregate.INCONCLUSIVE)
-        self.assertEqual(out["step"], "must-pass-inconclusive")
-
-    def test_absent_layer_keeps_unresolved_inconclusive(self):
-        out = aggregate.compute_verdict(
-            [], [ac("AC-01", status=aggregate.AC_UNVERIFIED)], {"judges_expected": False})
-        self.assertEqual(out["verdict"], aggregate.INCONCLUSIVE)
-
-    def test_close_gate_still_refuses_inconclusive(self):
-        allowed, _ = aggregate.gate_allows_close(
-            aggregate.compute_verdict([], [], {"judges_expected": False}))
-        self.assertFalse(allowed)
-
-    def test_missing_required_dimension_is_inconclusive(self):
-        out = aggregate.compute_verdict([judge_result("d1", 1.0)], [ac("AC-01")],
-                                        {"required_dimensions": ["d1", "d2"]})
-        self.assertEqual(out["verdict"], aggregate.INCONCLUSIVE)
-        self.assertIn("d2", out["reason"])
-
-    def test_zero_score_is_fail_and_outranks_must_pass(self):
-        judges = [judge_result("d1", 0.0), judge_result("d2", 1.0)]
-        out = aggregate.compute_verdict(judges, [ac("AC-01", "FAIL")], {})
-        self.assertEqual(out["verdict"], aggregate.FAIL)
-        self.assertEqual(out["step"], "zero-score")
-
-    def test_must_pass_failure_is_fail_regardless_of_score(self):
-        judges = [judge_result("d1", 1.0), judge_result("d2", 1.0)]
-        out = aggregate.compute_verdict(judges, [ac("AC-01", "FAIL"), ac("AC-02", "PASS")], {})
+    def test_must_pass_failure_is_fail(self):
+        """must-pass AC 방화벽 (A10-M5). 다른 AC 가 전부 통과해도 뒤집지 못한다."""
+        out = aggregate.compute_verdict([ac("AC-01", "FAIL"), ac("AC-02", "PASS")])
         self.assertEqual(out["verdict"], aggregate.FAIL)
         self.assertEqual(out["step"], "must-pass-fail")
         self.assertEqual(out["must_pass_failures"], ["AC-01"])
 
-    def test_optional_ac_failure_does_not_fail(self):
-        judges = [judge_result("d1", 1.0), judge_result("d2", 1.0)]
-        out = aggregate.compute_verdict(judges, [ac("AC-01", "FAIL", must_pass=False),
-                                                 ac("AC-02", "PASS")], {})
-        self.assertEqual(out["verdict"], aggregate.PASS)
-
-    def test_critical_blocking_finding_is_fail(self):
-        judges = [judge_result("d1", 1.0, [finding()]), judge_result("d2", 1.0)]
-        out = aggregate.compute_verdict(judges, [ac("AC-01")], {})
+    def test_must_pass_failure_outranks_inconclusive(self):
+        """1번이 2번을 가린다 — 실패가 있으면 무결론으로 흐려지지 않는다."""
+        out = aggregate.compute_verdict([ac("AC-01", "FAIL"), ac("AC-02", "INCONCLUSIVE")])
         self.assertEqual(out["verdict"], aggregate.FAIL)
-        self.assertEqual(out["step"], "critical-finding")
+        self.assertEqual(out["step"], "must-pass-fail")
+
+    def test_optional_ac_failure_does_not_fail(self):
+        out = aggregate.compute_verdict([ac("AC-01", "FAIL", must_pass=False),
+                                         ac("AC-02", "PASS")])
+        self.assertEqual(out["verdict"], aggregate.PASS)
+        self.assertEqual(out["must_pass_failures"], [])
 
     def test_must_pass_inconclusive_is_inconclusive_never_pass(self):
-        judges = [judge_result("d1", 1.0), judge_result("d2", 1.0)]
-        out = aggregate.compute_verdict(judges, [ac("AC-01", "INCONCLUSIVE")], {})
+        out = aggregate.compute_verdict([ac("AC-01", "INCONCLUSIVE")])
         self.assertEqual(out["verdict"], aggregate.INCONCLUSIVE)
         self.assertEqual(out["step"], "must-pass-inconclusive")
 
     def test_unverified_must_pass_ac_is_inconclusive(self):
-        judges = [judge_result("d1", 1.0)]
-        out = aggregate.compute_verdict(judges, [ac("AC-01", "UNVERIFIED")], {})
+        """UNVERIFIED 는 '검사하지 않았다' 다 — 통과가 아니다 (A19)."""
+        out = aggregate.compute_verdict([ac("AC-01", "UNVERIFIED")])
         self.assertEqual(out["verdict"], aggregate.INCONCLUSIVE)
+        self.assertEqual(out["must_pass_unresolved"], ["AC-01"])
 
     def test_zero_acs_is_a_vacuous_comparison(self):
         # A11: 0 == 0 은 공허하다. AC 가 0건이면 통과가 아니다.
-        out = aggregate.compute_verdict([judge_result("d1", 1.0)], [], {})
+        out = aggregate.compute_verdict([])
         self.assertEqual(out["verdict"], aggregate.INCONCLUSIVE)
         self.assertIn("공허", out["reason"])
 
     def test_precedence_constant_matches_documented_order(self):
+        """`docs/architecture.md` 가 이 상수를 전순서의 **정본**으로 지목한다."""
         self.assertEqual(aggregate.PRECEDENCE,
-                         ("null-judge", "zero-score", "must-pass-fail", "critical-finding",
-                          "must-pass-inconclusive", "harmonic-mean"))
+                         ("must-pass-fail", "must-pass-inconclusive", "ac-only"))
 
 
-class TestHarmonicMean(unittest.TestCase):
-    def test_exact_threshold_boundary_passes(self):
-        # 1.0, 1.0, 0.5 → 3/(1+1+2) = 0.75 == 임계. `>=` 이므로 PASS.
-        judges = [judge_result("d1", 1.0), judge_result("d2", 1.0), judge_result("d3", 0.5)]
-        out = aggregate.compute_verdict(judges, [ac("AC-01")], {"threshold": 0.75})
-        self.assertEqual(out["verdict"], aggregate.PASS)
-        self.assertAlmostEqual(out["score"], 0.75, places=6)
+class TestNormalizeAcIsFailClosed(unittest.TestCase):
+    """모르는 상태를 PASS 로 읽으면 판정이 조용히 느슨해진다."""
 
-    def test_just_below_threshold_fails_where_arithmetic_would_pass(self):
-        scores = [1.0, 1.0, 0.49]
-        judges = [judge_result("d%d" % i, s) for i, s in enumerate(scores)]
-        out = aggregate.compute_verdict(judges, [ac("AC-01")], {"threshold": 0.75})
+    def test_non_object_record_is_inconclusive_and_must_pass(self):
+        out = aggregate.compute_verdict(["AC-01 통과함"])
+        self.assertEqual(out["verdict"], aggregate.INCONCLUSIVE)
+        self.assertEqual(out["acs"][0]["status"], aggregate.AC_INCONCLUSIVE)
+        self.assertTrue(out["acs"][0]["must_pass"])
+
+    def test_unknown_status_is_inconclusive_not_pass(self):
+        out = aggregate.compute_verdict([{"id": "AC-01", "status": "아마도"}])
+        self.assertEqual(out["acs"][0]["status"], aggregate.AC_INCONCLUSIVE)
+        self.assertEqual(out["verdict"], aggregate.INCONCLUSIVE)
+
+    def test_missing_status_defaults_to_unverified(self):
+        out = aggregate.compute_verdict([{"id": "AC-01"}])
+        self.assertEqual(out["acs"][0]["status"], aggregate.AC_UNVERIFIED)
+        self.assertEqual(out["verdict"], aggregate.INCONCLUSIVE)
+
+    def test_must_pass_defaults_to_true(self):
+        """`must_pass` 를 안 적었다고 방화벽에서 빠지면 안 된다."""
+        out = aggregate.compute_verdict([{"id": "AC-01", "status": "FAIL"}])
         self.assertEqual(out["verdict"], aggregate.FAIL)
-        self.assertLess(out["score"], 0.75)
-        self.assertGreater(sum(scores) / len(scores), 0.75)  # 산술평균이면 통과했을 것
 
-    def test_custom_threshold_is_honored(self):
-        judges = [judge_result("d1", 0.6), judge_result("d2", 0.6)]
-        self.assertEqual(aggregate.compute_verdict(judges, [ac("AC-01")],
-                                                   {"threshold": 0.5})["verdict"],
-                         aggregate.PASS)
-
-    def test_harmonic_mean_helper_rejects_nonpositive(self):
-        self.assertIsNone(aggregate.harmonic_mean([1.0, 0.0]))
-        self.assertIsNone(aggregate.harmonic_mean([]))
-
-
-class TestFindingsPolicy(unittest.TestCase):
-    """A9: find-wide / filter-narrow."""
-
-    def test_all_optional_findings_never_flip_pass_to_fail(self):
-        judges = [judge_result("d1", 1.0, [finding("취향", "critical", "optional"),
-                                           finding("추측", "major", "optional")]),
-                  judge_result("d2", 1.0, [finding("스타일", "minor", "optional")])]
-        out = aggregate.compute_verdict(judges, [ac("AC-01")], {})
+    def test_lowercase_status_is_accepted(self):
+        out = aggregate.compute_verdict([{"id": "AC-01", "status": "pass"}])
         self.assertEqual(out["verdict"], aggregate.PASS)
-        self.assertEqual(out["critical_findings"], [])
-        self.assertEqual(len(out["optional_findings"]), 3)
-
-    def test_unknown_class_is_treated_as_blocking(self):
-        buckets = aggregate.filter_findings([{"summary": "x", "severity": "minor"}])
-        self.assertEqual(buckets["blocking"][0]["class"], aggregate.BLOCKING)
-
-    def test_unknown_severity_is_treated_as_critical(self):
-        buckets = aggregate.filter_findings([{"summary": "x", "class": "blocking"}])
-        self.assertEqual(buckets["blocking"][0]["severity"], aggregate.CRITICAL)
-        self.assertTrue(buckets["blocking"][0]["malformed"])
-
-    def test_non_object_finding_is_not_silently_dropped(self):
-        buckets = aggregate.filter_findings(["문자열 지적"])
-        self.assertEqual(len(buckets["critical"]), 1)
-
-    def test_normalization_is_idempotent(self):
-        once = aggregate.normalize_findings([{"summary": "x"}])
-        twice = aggregate.normalize_findings(once)
-        self.assertEqual(once, twice)
-
-
-class TestIsBinding(unittest.TestCase):
-    """A8: 조건을 방어적으로 재검사한다 — 망가진 payload 가 우회하지 못한다."""
-
-    def test_clean_pass_is_binding(self):
-        out = aggregate.compute_verdict([judge_result("d1", 0.9), judge_result("d2", 0.9)],
-                                        [ac("AC-01")], {})
-        self.assertEqual(out["verdict"], aggregate.PASS)
-        self.assertTrue(aggregate.is_binding(out))
-
-    def test_forged_pass_with_zero_score_is_not_binding(self):
-        forged = {"verdict": "PASS", "judges": [{"dimension": "d1", "score": 0.0,
-                                                 "findings": []}], "acs": []}
-        self.assertFalse(aggregate.is_binding(forged))
-
-    def test_forged_pass_with_failing_must_pass_ac_is_not_binding(self):
-        forged = {"verdict": "PASS", "judges": [{"dimension": "d1", "score": 1.0,
-                                                 "findings": []}],
-                  "acs": [{"id": "AC-01", "status": "FAIL", "must_pass": True}]}
-        self.assertFalse(aggregate.is_binding(forged))
-
-    def test_forged_pass_with_critical_finding_is_not_binding(self):
-        forged = {"verdict": "PASS",
-                  "judges": [{"dimension": "d1", "score": 1.0, "findings": [finding()]}],
-                  "acs": []}
-        self.assertFalse(aggregate.is_binding(forged))
-
-    def test_conflicting_severity_on_same_dimension_is_not_binding(self):
-        judges = [judge_result("d1", 0.9, [finding("a", "major", "optional")]),
-                  judge_result("d1", 0.9, [])]
-        out = aggregate.compute_verdict(judges, [ac("AC-01")], {})
-        self.assertEqual(out["verdict"], aggregate.PASS)
-        self.assertEqual(out["conflicts"], ["d1"])
-        self.assertFalse(aggregate.is_binding(out))
-
-    def test_non_pass_is_never_binding(self):
-        self.assertFalse(aggregate.is_binding({"verdict": "INCONCLUSIVE"}))
-        self.assertFalse(aggregate.is_binding(None))
 
 
 class TestAggregatePurity(unittest.TestCase):
     def test_inputs_are_not_mutated(self):
-        judges = [judge_result("d1", 1.0, [finding()])]
         acs = [ac("AC-01")]
-        before = copy.deepcopy((judges, acs))
-        aggregate.compute_verdict(judges, acs, {"threshold": 0.8})
-        self.assertEqual(before, (judges, acs))
+        before = copy.deepcopy(acs)
+        aggregate.compute_verdict(acs)
+        self.assertEqual(before, acs)
 
     def test_module_imports_nothing_from_lib(self):
         source = inspect.getsource(aggregate)
@@ -268,6 +134,10 @@ class TestAggregatePurity(unittest.TestCase):
         self.assertEqual(aggregate.gate_allows_close({"verdict": "INCONCLUSIVE"})[0], False)
         self.assertEqual(aggregate.gate_allows_close({"verdict": "BYPASSED"})[0], False)
         self.assertEqual(aggregate.gate_allows_close(None)[0], False)
+
+    def test_close_gate_refuses_the_vacuous_verdict(self):
+        allowed, _ = aggregate.gate_allows_close(aggregate.compute_verdict([]))
+        self.assertFalse(allowed)
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -363,7 +233,7 @@ class TestVerifyLayers(SddTestCase):
         acs = [{"id": "AC-01", "verify": "printf 'no tests ran'", "class": "functional",
                 "must_pass": True}]
         layer2 = verify.run_acs(acs, root=self.root)
-        out = aggregate.compute_verdict([judge_result("d1", 1.0)], layer2["results"], {})
+        out = aggregate.compute_verdict(layer2["results"])
         self.assertEqual(out["verdict"], aggregate.INCONCLUSIVE)
         self.assertEqual(out["step"], "must-pass-inconclusive")
 
@@ -504,7 +374,7 @@ class TestCoverageGate(SddTestCase):
         self.assertIn("85.00%", cov["reason"])
         self.assertFalse(out["ok"])
         self.assertIn(verify.COVERAGE_NAME, out["failed"])
-        verdict = aggregate.compute_verdict([judge_result("d1", 1.0)], [cov], {})
+        verdict = aggregate.compute_verdict([cov])
         self.assertEqual(aggregate.FAIL, verdict["verdict"])
         self.assertEqual("must-pass-fail", verdict["step"])
         self.assertEqual([verify.COVERAGE_AC_ID], verdict["must_pass_failures"])
@@ -517,7 +387,7 @@ class TestCoverageGate(SddTestCase):
         self.assertEqual(0, cov["exit"])
         self.assertFalse(out["ok"])
         self.assertTrue(any("커버리지 게이트" in d for d in out["degradations"]))
-        verdict = aggregate.compute_verdict([judge_result("d1", 1.0)], [cov], {})
+        verdict = aggregate.compute_verdict([cov])
         self.assertEqual(aggregate.INCONCLUSIVE, verdict["verdict"])
         self.assertEqual("must-pass-inconclusive", verdict["step"])
 
@@ -554,7 +424,7 @@ class TestCoverageGate(SddTestCase):
 class TestVerdictRender(unittest.TestCase):
 
     def verdict(self):
-        return aggregate.compute_verdict([judge_result("d1", 0.9)], [ac("AC-01")], {})
+        return aggregate.compute_verdict([ac("AC-01")])
 
     def evidence(self):
         return [{"cmd": "uv run pytest -q", "exit": 0, "path": "/p/pytest.log",

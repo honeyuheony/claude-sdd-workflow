@@ -769,14 +769,10 @@ def cmd_verify(ctx: Ctx) -> Dict[str, Any]:
     # `verify.judge_panel` 을 불렀고, 그 함수는 존재하지 않는다 → 정상 경로에서 AttributeError.
     # (`claude` 있음 + 예산 남음 + diff 있음 = 기본 상황이었다.)
     #
-    # 호출부를 지우는 것만으로는 부족하다: `compute_verdict` 의 전순서 1번이 저지 0건을
-    # INCONCLUSIVE 로 접고, INCONCLUSIVE 는 PASS 가 아니라 `/sdd:close` 가 언제나 거부한다 —
-    # 즉 하네스가 어떤 feature 도 끝낼 수 없게 된다. 그래서 **레이어의 구조적 부재**를
-    # 집계에 명시적으로 알린다(`judges_expected: False`). 그러면 판정은 AC 와 배치로만
-    # 이뤄지고, 그 사실이 verdict 의 `judge_layer`·`step: "ac-only"` 와 아래 강등에 남아
+    # 그 뒤로 이 자리는 `judges=[]` 를 집계에 넘겼고, 집계는 저지 산술을 통째로 갖고 있으면서
+    # 한 번도 평가하지 않았다. 지금은 `aggregate` 가 AC 와 배치만 본다. 판정이 무엇으로
+    # 이뤄졌는지는 verdict 의 `judge_layer: "absent"`·`step: "ac-only"` 와 아래 강등에 남아
     # PR 본문의 승인 고지로 간다. **조용히 PASS 로 만들지 않는다.**
-    dims: List[str] = []
-    judges: List[Dict[str, Any]] = []
     ledger = budget.Ledger.load(ctx.root, ctx.run_id, ctx.cfg)
     ctx.degrade("judge-layer-absent",
                 "저지 패널이 이 하네스에 없다 — 판정은 AC 와 배치로만 이뤄졌다. "
@@ -790,15 +786,12 @@ def cmd_verify(ctx: Ctx) -> Dict[str, Any]:
     coverage = batch.get("coverage") or {}
     ac_records = (list(acs["results"]) + verify.batch_ac_records(batch)
                   + ([coverage] if coverage.get("enabled") else []))
-    verdict = aggregate.compute_verdict(judges, ac_records,
-                                        {"required_dimensions": dims,
-                                         "judges_expected": False})
+    verdict = aggregate.compute_verdict(ac_records)
     results = list(batch["results"]) + [r for r in acs["results"] if r.get("cmd")]
     report: Dict[str, Any] = {
         "schema": SCHEMA, "ok": verdict["verdict"] == aggregate.PASS, "run_id": ctx.run_id,
         "feature": feat, "at": io.now_iso(), "fresh": fresh, "only_ac": only_ac,
-        "verdict": verdict, "batch": batch, "acs": acs, "dimensions": dims,
-        "coverage": coverage,
+        "verdict": verdict, "batch": batch, "acs": acs, "coverage": coverage,
         "budget": ledger.snapshot(),
         "degradations": ctx.degradations + [{"kind": "verify", "message": str(d),
                                              "at": io.now_iso(), "detail": {}}
@@ -809,8 +802,7 @@ def cmd_verify(ctx: Ctx) -> Dict[str, Any]:
         report["rendered"] = verify.render_verdict(
             verdict, claim=claim, evidence=_evidence(results),
             baseline={"base_sha": st.get("base_sha")},
-            gaps=list(acs.get("gaps") or []),
-            residual=[f.get("summary") for f in verdict.get("optional_findings") or []])
+            gaps=list(acs.get("gaps") or []))
     except verify.EvidenceSchemaViolation as exc:
         # 증거 스키마 위반은 삼키지 않는다 — 렌더 실패가 곧 판정 실패다.
         report["ok"] = False

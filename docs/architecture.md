@@ -151,13 +151,15 @@ PR 본문에 스킵 목록 강제 게재. **진행은 되되 은폐는 불가.**
 - **레이어 2 (AC 러너)** — `verify:` 실행 → `expect_exit` 비교. **assertion 0건 또는 매칭 파일 0건이면
   `INCONCLUSIVE`, 절대 PASS 아님.**
 - **레이어 3 (저지 패널)** — **없다.** `a52bfee` 가 걷어냈고 호출부만 남아 정상 경로에서
-  `AttributeError` 였다. 지금은 집계에 레이어의 **구조적 부재**를 알리고(`judges_expected: False`)
-  AC 와 배치로만 판정한다. 그 사실은 `verdict.judge_layer: "absent"`, `step: "ac-only"`,
-  그리고 항상 붙는 `judge-layer-absent` 강등으로 PR 본문까지 간다. **조용히 PASS 로 만들지 않는다.**
-- **집계 전순서** — `null judge → INCONCLUSIVE` → `zero score → FAIL` → `must-pass AC 실패 → FAIL` →
-  `critical finding → FAIL` → `must-pass INCONCLUSIVE` → 나머지 **조화평균** vs 임계. 5번째 메타 저지 없음, LLM 산술 없음.
-  저지 레이어가 부재하면(현재 배선) 1·2·4·6 은 건너뛰고 **3·5 만 남는다** — must-pass AC 방화벽과
-  공허성 가드는 그대로다. 저지가 없다고 AC 검사까지 느슨해지지 않는다.
+  `AttributeError` 였다. 그 뒤로 호출부는 `judges=[]` 를 넘겼고 집계는 저지 산술(조화평균·임계·
+  차원 점수·null/zero 단계·findings 정책·`is_binding`)을 통째로 갖고 있으면서 **한 번도 평가하지
+  않았다.** 지금은 그 산술도, 그것이 채우던 항상 비어 있는 출력 키들도 없다. 판정은 AC 와 배치가
+  하고, 그 사실은 `verdict.judge_layer: "absent"`, `step: "ac-only"`, 그리고 항상 붙는
+  `judge-layer-absent` 강등으로 PR 본문까지 간다. **조용히 PASS 로 만들지 않는다.**
+- **집계 전순서** — `must-pass AC 실패 → FAIL` → `must-pass INCONCLUSIVE/UNVERIFIED → INCONCLUSIVE`
+  → 나머지 **PASS**. AC 가 0 건이면 PASS 가 아니라 INCONCLUSIVE 다(`0 == 0` 은 공허한 비교다).
+  LLM 산술 없음, 메타 저지 없음. must-pass AC 방화벽과 공허성 가드가 판정의 전부이며
+  **저지가 없다고 AC 검사가 느슨해지지 않는다** — 그 둘은 처음부터 저지와 무관했다.
 - **최종 패스는 매번 실제로 실행한다(`--fresh`).** 자기가 만든 증거로 자기를 통과시킬 수 없다.
   캐시가 없으므로 "재사용해서 건너뛴다" 는 경로 자체가 없다(§10).
 - 출력은 5섹션 verdict(Claim / Evidence / Baseline-attribution / Gaps / Residual-risk). Evidence 는 verbatim(bounded).
@@ -609,7 +611,7 @@ Part N 리뷰 대기 중 Part N+1 선행 작성 · 모델의 완료 문장을 �
 | `/sdd:build` 의 phase 게이트 | 러너 선행 조건 | **러너에 없다.** phase 검사는 `commands/sdd/build.md` 산문뿐이고, 러너가 강제하는 것은 pre-flight 4건이다 |
 | 태스크 `started_at` / `finished_at` | 있음 | `_merge_tasks` 의 보존 키 목록에는 있지만 **세터가 없다** |
 | CEILING 계산 시점 | `pool.ensure` 이전 1회 | 첫 런은 `pool.size == 0` 이라 CEILING 이 0(교착)이다. **2단계**로 계산한다: pool 항 없이 1차 → `ensure` → 실제 슬롯 수로 2차 |
-| 집계 전순서 | 5단계 | **6단계**. `critical` 다음, 조화평균 앞에 `must-pass-inconclusive` 를 넣었다(공허한 통과와 INCONCLUSIVE 를 접을 자리가 필요했다). 정본은 `aggregate.PRECEDENCE` |
+| 집계 전순서 | 5단계 | **3단계**. 저지 유래 단계(null-judge·zero-score·critical-finding·harmonic-mean)는 저지 패널과 함께 걷어냈다 — `judges=[]` 아래서 도달하지 못하는 코드였다. 남은 것은 `must-pass-fail` · `must-pass-inconclusive` · `ac-only`. 정본은 `aggregate.PRECEDENCE` |
 | `config.verify.final` | 스키마에만 존재 | `DEFAULT_CONFIG` 와 `config.json.tmpl` 양쪽에 실재한다. 기본값 `"uv run pytest -q"`. 러너 경로에서는 `verify.final` → 배치 첫 항목 순으로 결정된다 |
 | 러너 파일 구성 | `sdd` 단일 파일 | `sdd`(인자 파싱·루트 해석·detach/watch·디스패치) + `lib/runner.py`(`cmd_*` 조립) + `lib/doctor.py`(설치 검사 + D-43) 셋으로 나뉜다. 분할 이유는 의존 방향이 다르기 때문이다 — `cmd_*` 는 프로젝트 **상태**를, doctor 는 **설치 자체**를 본다 |
 | `_ambient.json` 리스 | 초안에 존재 | 삭제됐다. 환경변수 키를 쓰므로 "메인 세션의 리스" 개념이 필요 없다 |

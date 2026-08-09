@@ -431,7 +431,7 @@ def render_verdict(verdict: Dict[str, Any], *, claim: str, evidence: Sequence[Di
     lines += ["- " + str(g) for g in gap_list] if gap_list \
         else ["- (없음) — 빈 Gaps 는 그 자체로 강한 주장이다."]
     lines += ["", "## Residual-risk"]
-    risks = list(residual) or [f["summary"] for f in verdict.get("optional_findings") or []]
+    risks = list(residual)
     lines += ["- " + str(r) for r in risks] if risks else ["- (없음)"]
     return "\n".join(lines) + "\n"
 

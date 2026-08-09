@@ -553,9 +553,12 @@ def cmd_detect(ctx: Ctx) -> Dict[str, Any]:
 def _merge_tasks(old: Sequence[Dict[str, Any]],
                  new: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """재컴파일이 진행 상태를 지우지 않게 한다. plan 이 진실, 실행 이력은 보존."""
+    # `result_ref` 는 자식 회신 원본(`.sdd/run/<run_id>/results/<TID>.json`)으로 가는 유일한
+    # 포인터다. 빠져 있어서 재컴파일이 그것을 지웠고, 그러면 완료된 태스크의 증거·baseline
+    # 회신을 **다시 만들 방법이 없다** — 자식은 이미 끝났고 파일은 남아 있는데 길만 사라진다.
     keep = ("status", "attempts", "lease", "slot", "task_branch", "merged_sha", "base_sha",
             "last_error", "started_at", "finished_at", "adopted", "tdd_exempt",
-            "adopted_evidence", "skipped_reason")
+            "adopted_evidence", "skipped_reason", "result_ref")
     by_tid = {str(t.get("tid")): t for t in old or []}
     out: List[Dict[str, Any]] = []
     for task in new:
@@ -794,7 +797,11 @@ def cmd_verify(ctx: Ctx) -> Dict[str, Any]:
     try:
         report["rendered"] = verify.render_verdict(
             verdict, claim=claim, evidence=_evidence(results),
-            baseline={"base_sha": st.get("base_sha")},
+            # 자식 회신(`result_ref`)에서 baseline 3집합을 모은다. 여기서 `{"base_sha": …}`
+            # 를 넘기던 동안 렌더는 없는 키를 찾다 **항상 `Regression (0)` 을 사실로
+            # 주장했다.** 회신이 없으면 `source: none` 이 돌아와 렌더가 "측정하지 않았다"
+            # 를 명시한다 — 어느 쪽이든 세지 않은 것을 0 으로 말하지 않는다.
+            baseline=verify.baseline_from_tasks(ctx.root, st.get("tasks") or []),
             gaps=list(acs.get("gaps") or []),
             # 강등·미해결 AC·미측정 커버리지를 Residual-risk 로 올린다. 넘기지 않으면
             # 섹션이 "(없음)" 으로 렌더되는데, 그것은 아무것도 보지 않고 "잔여 위험이

@@ -400,6 +400,19 @@ class TestPlanCompileMerge(unittest.TestCase):
         self.assertEqual("새 제목", merged[0]["title"])       # plan 이 진실
         self.assertEqual("pending", merged[1]["status"])
 
+    def test_recompile_preserves_the_pointer_to_child_results(self) -> None:
+        """`result_ref` 는 자식 회신 원본으로 가는 **유일한** 포인터다.
+
+        `_ledger` 가 `.sdd/run/<run_id>/results/<TID>.json` 에 자식 회신을 통째로 쓰고
+        state 에는 이 상대 경로만 남는다. 보존 키에서 빠져 있는 동안은 재컴파일 한 번으로
+        길이 사라졌다 — 파일은 디스크에 그대로 있는데 어느 태스크의 것인지 알 수 없게 된다.
+        """
+        ref = ".sdd/run/r20260808-221019-217055/results/T001.json"
+        merged = runner._merge_tasks(
+            [{"tid": "T001", "status": "done", "result_ref": ref}],
+            [{"tid": "T001", "title": "새 제목"}])
+        self.assertEqual(ref, merged[0].get("result_ref"))
+
     def test_acs_default_to_unverified(self) -> None:
         merged = runner._merge_acs([], [{"id": "AC-01"}])
         self.assertEqual("UNVERIFIED", merged[0]["status"])

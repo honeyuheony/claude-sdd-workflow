@@ -795,7 +795,12 @@ def cmd_verify(ctx: Ctx) -> Dict[str, Any]:
         report["rendered"] = verify.render_verdict(
             verdict, claim=claim, evidence=_evidence(results),
             baseline={"base_sha": st.get("base_sha")},
-            gaps=list(acs.get("gaps") or []))
+            gaps=list(acs.get("gaps") or []),
+            # 강등·미해결 AC·미측정 커버리지를 Residual-risk 로 올린다. 넘기지 않으면
+            # 섹션이 "(없음)" 으로 렌더되는데, 그것은 아무것도 보지 않고 "잔여 위험이
+            # 없다" 고 말하는 침묵 강등이다. 데이터는 전부 이 함수 안에 이미 있었다.
+            residual=verify.residual_risks(degradations=report["degradations"],
+                                           ac_records=ac_records, coverage=coverage))
     except verify.EvidenceSchemaViolation as exc:
         # 증거 스키마 위반은 삼키지 않는다 — 렌더 실패가 곧 판정 실패다.
         report["ok"] = False

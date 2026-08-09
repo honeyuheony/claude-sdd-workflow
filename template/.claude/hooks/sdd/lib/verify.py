@@ -405,6 +405,61 @@ def assert_evidence(entries: Sequence[Dict[str, Any]]) -> None:
                     "Evidence[%d] 에 %s 가 없다 — 요약은 증거가 아니다" % (index, field))
 
 
+def residual_risks(*, degradations: Sequence[Any] = (),
+                   ac_records: Sequence[Any] = (),
+                   coverage: Optional[Dict[str, Any]] = None) -> List[str]:
+    """Residual-risk 섹션에 넣을 항목을 모은다. 원칙 하나: **측정하지 못한 것과 강등된 것.**
+
+    `render_verdict` 의 Residual-risk 는 호출부(`runner.cmd_verify`)가 `residual=` 을 아예
+    넘기지 않아 **언제나 "(없음)"** 을 냈다. 빈 Residual-risk 는 "잔여 위험이 없다" 는 강한
+    주장인데, 아무것도 보지 않고 그렇게 렌더한 것이다 — 이 하네스가 금지하는 침묵 강등이다.
+
+    셋을 본다. 전부 판정 시점에 이미 손에 있는 데이터다:
+      - 강등 (`ctx.degradations` + 배치·AC 러너의 강등). 저지 패널 부재도 여기로 들어온다.
+      - 집계에 넘어간 AC 레코드 중 결론이 안 난 것 — INCONCLUSIVE·UNVERIFIED 는 물론
+        `--only-ac` 로 **선택되지 않아 돌지 않은** SKIPPED 도 포함한다. 안 돌린 AC 는
+        통과한 AC 가 아니다.
+      - 커버리지 게이트가 SKIPPED(꺼져 있음) 이거나 INCONCLUSIVE(파싱·실행 실패) 인 경우.
+
+    FAIL 은 넣지 않는다 — 그것은 잔여 위험이 아니라 판정 그 자체이고 Claim 줄이 이미 말한다.
+    """
+    risks: List[str] = []
+
+    def add(line: str) -> None:
+        # 개행이 섞이면 `- ` 불릿 하나가 markdown 에서 여러 줄로 깨진다. 강등 메시지에는
+        # 예외 문자열이 그대로 실려 오므로 공백으로 접는다.
+        text = " ".join(str(line).split())
+        if text and text not in risks:      # 배치와 AC 러너가 같은 강등을 각각 실어 올 수 있다
+            risks.append(text)
+
+    for item in degradations or ():
+        if isinstance(item, dict):
+            add("강등(%s): %s" % (item.get("kind") or "?", item.get("message") or ""))
+        else:
+            add("강등: %s" % item)
+
+    unresolved = (aggregate.AC_INCONCLUSIVE, aggregate.AC_UNVERIFIED, COVERAGE_SKIPPED)
+    for entry in ac_records or ():
+        if not isinstance(entry, dict):
+            continue
+        if str(entry.get("id") or "") == COVERAGE_AC_ID:
+            continue                        # 커버리지는 아래에서 한 줄로 낸다 — 두 번 세지 않는다
+        status = str(entry.get("status") or "")
+        if status in unresolved:
+            add("%s 미해결(%s): %s" % (entry.get("id") or "AC-?", status,
+                                       entry.get("reason") or "사유 없음"))
+
+    if isinstance(coverage, dict) \
+            and str(coverage.get("status") or "") in (COVERAGE_SKIPPED, aggregate.AC_INCONCLUSIVE):
+        reason = " ".join(str(coverage.get("reason") or "사유 없음").split())
+        # 커버리지 INCONCLUSIVE 는 `coverage_verdict` 가 같은 사유로 강등도 함께 올린다.
+        # 두 줄로 내면 같은 말이 두 번 보인다. 꺼져 있을 때(SKIPPED)는 강등이 없으므로
+        # 이 줄이 유일한 통로다.
+        if not any(reason in line for line in risks):
+            add("커버리지 미측정: %s" % reason)
+    return risks
+
+
 def render_verdict(verdict: Dict[str, Any], *, claim: str, evidence: Sequence[Dict[str, Any]],
                    baseline: Optional[Dict[str, Any]] = None, gaps: Sequence[str] = (),
                    residual: Sequence[str] = ()) -> str:

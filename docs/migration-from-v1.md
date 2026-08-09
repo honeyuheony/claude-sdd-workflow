@@ -80,7 +80,7 @@ claude doctor
 | `skills/plan-lifecycle/` | `skills/sdd-plan-authoring/` | 문서 형식과 메모리 규칙을 분리했다 |
 | `skills/standard-plan-mode/` | `skills/sdd-review-cycle/` | Pre-Edit Checklist 5문항 + 함정 노트는 verbatim. 사이클 정의는 게이트 2개로 다시 썼다 |
 | `skills/agent-handbook/` | `skills/sdd-task-execution/` | 반환 계약을 JSON Schema 로 승격했다 |
-| `skills/dev-experiment/` | **이관하지 않았다** | v2 스킬 트리에 대응물이 없다. 실패 기록은 `specs/_memory/failure-patterns.md` 로 흡수됐다 |
+| `skills/dev-experiment/` | **이관하지 않았다** | v2 스킬 트리에 대응물이 없다. 실패 기록은 `specs/_memory/` 의 핸드오프로 흡수됐다 |
 | `skills/oracle-consultation/`, `skills/steering-load/` | **삭제** | 이유는 CHANGELOG |
 | `scripts/context-bar.sh` | `scripts/sdd-statusline.sh` | 잔여 컨텍스트 추정치 폐지 |
 

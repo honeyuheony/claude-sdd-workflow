@@ -1,4 +1,4 @@
-# 런타임 실측 사실 (F-01 ~ F-36)
+# 런타임 실측 사실 (F-01 ~ F-38)
 
 SDD v2 설계의 **기반 사실**을 재현 명령과 함께 보존한다. `docs/architecture.md` 의 D-nn 결정 중 절반 이상이
 여기 적힌 관측값 위에 서 있다. **근거 없이 되돌리지 말 것** — 되돌리려면 아래 명령을 다시 실행해
@@ -870,6 +870,38 @@ ultrathink_effort:()=>Eh([nn({content:'The user included the keyword "ultrathink
 
 외부 자료도 같은 방향을 말한다(ultrathink 는 2026-01 에 정리됐고 확장 사고가 기본이 됐다).
 이 사실이 바뀌면 위 명령으로 **다시 확인**하라: `31999` 가 다시 나타나면 예산 레버가 부활한 것이다.
+
+### F-38 ★ 모델은 `/sdd:` 커맨드를 `Skill` 도구로 **스스로 부를 수 있다**
+
+F-37 과 짝인 사실이고, "명시적 호출 없이 맥락으로 동작한다"(사용자 목적 1-b)의 **토대**다.
+이것을 모르면 다음 세션이 "모델은 커맨드를 못 부른다" 로 잘못 추론해 **불필요한 진입점
+스킬을 다시 만든다.**
+
+실측 (2026-08-10, 하네스를 이 레포에 설치한 뒤 같은 세션):
+
+```
+Skill(sdd:status)  →  commands/sdd/status.md 의 본문 전체가 주입됐다
+세션 스킬 목록      →  /sdd:build /sdd:close /sdd:doctor /sdd:init
+                       /sdd:plan /sdd:review /sdd:status /sdd:verify   (커맨드 8)
+                       sdd-engineering-discipline … sdd-troubleshooting (스킬 8)
+```
+
+**두 표면의 규칙이 다르다** — 이것이 오래 혼동을 만들었다:
+
+| 표면 | 설치 경로 | 노출 이름 | 하위 디렉토리 |
+|---|---|---|---|
+| 커맨드 | `.claude/commands/sdd/build.md` | `/sdd:build` | **네임스페이스로 동작** |
+| 스킬 | `.claude/skills/sdd-terminology/SKILL.md` | `sdd-terminology` | **발견되지 않음**(F-37) |
+
+즉 진입점을 위해 새 스킬을 만들 필요가 없다. 막고 있던 것은 경로도 기능도 아니고
+**커맨드 `description` 이 "무엇을 하는가" 만 말하고 "언제 쓰는가" 를 말하지 않는다**는 것뿐이다.
+그래서 `plan.md` 의 description 을 "언제 + 부정 트리거" 로 바꾼 것이 1-b 의 실제 배선이다.
+
+**미실증**: `Skill(sdd:plan, args="…")` 의 `args` 가 커맨드 본문의 `$ARGUMENTS` 로 치환되는지는
+이 문서를 쓰는 시점에 확인하지 못했다. 안 실리면 CLAUDE.md 진입 규칙에 "Skill 호출 직후
+사용자 문장을 다시 적는다" 한 줄을 더해야 한다.
+
+---
 
 ### F-37 ★ 스킬 디렉토리는 **1단**이다 — 2단에 두면 발견되지 않는다
 

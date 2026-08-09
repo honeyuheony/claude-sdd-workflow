@@ -198,7 +198,7 @@ Claude Code 를 그 레포에서 열고:
 | 무엇 | 어디 | git |
 |---|---|---|
 | 계획 · 승인 레코드 · verdict · 세션 로그 · 상태 스냅샷 | `specs/NNN-<slug>/` | 추적 |
-| 메모리(실패/성공 패턴, active-context) | `specs/_memory/` | 추적 |
+| 목표 정본과 세션 인수인계 (`goals.md`, `handoff-<날짜>.md`) | `specs/_memory/` | 추적 |
 | 실행 상태 전부(state, 리스, 워크트리 풀, 증거, 런 로그) | `.sdd/**` | **전부 비추적** |
 | 하네스 자산 | `.claude/{hooks,agents,skills,commands,scripts}/sdd/` | 추적 |
 | 사용자 자산 | `.claude/{agents,skills,commands}/local/**` | 추적. 하네스가 절대 안 건드리고 **모델도 쓸 수 없다**(`.claude/**` 무조건 deny). 사람이 직접 편집한다 |

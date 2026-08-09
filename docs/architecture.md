@@ -200,8 +200,13 @@ native 승인 고지(D-12), `@DEBT` 스캔 결과. **머지하지 않는다. mai
 추가 불변식: 해석된 PROJECT 가 `config.worktree.root` 하위이면 **즉시 DENY**.
 `$CLAUDE_PROJECT_DIR` 는 자식 세션에서 슬롯을 가리키므로(F-09) **훅이 절대 신뢰하지 않는다.**
 
-**D-19.** 메모리는 `specs/_memory/`(레포 안, git 추적)가 정본이다. `active-context.md` 는 단일 스냅샷이 아니라
-**feature 별 섹션 배열**이며, 훅이 갱신하는 줄과 사용자 서술 슬롯이 분리되어 있다(§14 참조).
+**D-19.** 메모리는 `specs/_memory/`(레포 안, git 추적)가 정본이다. 실제 파일은 둘이다 —
+`goals.md`(목표·판정 기준·달성도의 정본)와 `handoff-<날짜>.md`(세션 인수인계).
+**파일명을 새로 약속하지 마라.** 예전 설계는 `active-context.md`·`failure-patterns.md`·
+`success-patterns.md` 를 이름으로 못박았고 문서 8곳이 그것을 참조했는데 **셋 다 한 번도
+존재한 적이 없다** — `/sdd:plan` 의 `history` 렌즈는 없는 파일을 읽고 있었다. 이름을 고정하면
+그 이름을 만들 절차가 없을 때 유령 참조가 남는다. 이어받을 것을 가리킬 때는 `handoff-*.md`
+중 **마지막**을 쓴다(`events/session.py` 의 `_latest_handoff` 가 그렇게 한다).
 
 ---
 

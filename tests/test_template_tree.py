@@ -83,6 +83,22 @@ class TemplateTree(unittest.TestCase):
             with self.subTest(file=str(p.relative_to(TPL))):
                 self.assertTrue(parse_frontmatter(p).get("description"), "description 이 비어 있다")
 
+    def test_repo_claude_md_matches_the_template(self) -> None:
+        """`CLAUDE.md` 와 `template/CLAUDE.md.tmpl` 은 **바이트 동일**해야 한다.
+
+        `sdd init` 의 `_place_repo_file` 은 사용자 소유 파일을 **절대 덮지 않는다** — 이미
+        있으면 `kept` 로 남기고 지나간다. 그래서 템플릿만 고치면 이 레포(와 기존 설치)는
+        영원히 그 변경을 받지 못하고, 한쪽만 고치면 **조용히 갈라진다.**
+        지금까지 어떤 테스트도 둘을 비교하지 않았다.
+        """
+        repo = REPO / "CLAUDE.md"
+        tmpl = TPL / "CLAUDE.md.tmpl"
+        if not (repo.is_file() and tmpl.is_file()):
+            self.skipTest("CLAUDE.md 가 아직 없다")
+        self.assertEqual(tmpl.read_bytes(), repo.read_bytes(),
+                         "CLAUDE.md 와 template/CLAUDE.md.tmpl 이 갈라졌다 — "
+                         "한쪽만 고치면 배포본과 이 레포가 다른 규칙으로 돈다")
+
     def test_skills_are_one_level_deep(self) -> None:
         """스킬은 **`skills/<name>/SKILL.md` 1단**이어야 한다 — 2단은 발견되지 않는다.
 

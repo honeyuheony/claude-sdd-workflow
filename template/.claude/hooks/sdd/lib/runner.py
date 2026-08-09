@@ -727,19 +727,6 @@ def cmd_build(ctx: Ctx) -> Dict[str, Any]:
 
 
 # ── verify ──────────────────────────────────────────────────────────────────
-def _diff_path(ctx: Ctx, st: Dict[str, Any]) -> Optional[str]:
-    base = st.get("base_sha") or ""
-    args = ["diff", "--no-color"] + ([base, "HEAD"] if base else ["HEAD~1", "HEAD"])
-    res = gitq.run(args, ctx.root)
-    if not res.ok:
-        ctx.degrade("diff-failed", "저지에게 줄 diff 를 만들지 못했다: %s"
-                    % res.stderr.strip()[:200])
-        return None
-    path = os.path.join(ctx.rundir(), "diff.patch")
-    io.atomic_write(path, res.stdout_bytes)
-    return path
-
-
 def _evidence(results: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     for res in results:

@@ -1,5 +1,5 @@
 ---
-name: python-conventions
+name: sdd-python-conventions
 description: Python 코딩 컨벤션과 uv·FastAPI·pytest·alembic 관례. conftest 픽스처가 격리 티어를 정하는 규칙 포함.
 ---
 

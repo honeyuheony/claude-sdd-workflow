@@ -1,5 +1,5 @@
 ---
-name: task-execution
+name: sdd-task-execution
 description: 워커가 돌려준 TASK_RESULT 를 판정하는 형식 — 증거 사다리, baseline 3집합, 필드 계약, blockers.
 ---
 

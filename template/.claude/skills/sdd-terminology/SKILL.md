@@ -1,5 +1,5 @@
 ---
-name: terminology
+name: sdd-terminology
 description: 산출물의 용어 규칙 — 없는 한국어를 지어내지 않는다. 계획·문서·커밋 메시지를 쓰기 전에 로드.
 ---
 

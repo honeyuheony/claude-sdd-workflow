@@ -1,5 +1,5 @@
 ---
-name: review-cycle
+name: sdd-review-cycle
 description: 계획 승인 게이트 2개의 리뷰 절차와 Pre-Edit Checklist 5문항. 리뷰 피드백을 받아 plan.md 를 고칠 때 읽는다.
 ---
 

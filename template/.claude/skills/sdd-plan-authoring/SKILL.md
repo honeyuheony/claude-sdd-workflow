@@ -1,5 +1,5 @@
 ---
-name: plan-authoring
+name: sdd-plan-authoring
 description: plan.md 4-Part 문법 — AC 바인딩, 태스크 라인, 컴파일 하드 룰 12개. 계획을 쓰거나 컴파일 에러를 고칠 때 읽는다.
 ---
 

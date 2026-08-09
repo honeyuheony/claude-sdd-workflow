@@ -537,11 +537,21 @@ class TestReadOnlyCommandsAreNotBlocked(GuardCase):
                 self.assertEqual(verdict(self.b(command)), DENY, command)
 
     def test_write_capable_tools_are_not_exempt(self):
-        """`READERS` 를 그대로 면제 기준으로 쓰면 뚫리는 자리 — `cp`·`mv`·`tee` 는 쓴다."""
+        """`READERS` 를 그대로 면제 기준으로 쓰면 뚫리는 자리.
+
+        `xxd -r <덤프> <출력>` 과 `less -o <로그>` 는 코드 리뷰가 **실측으로 뚫은** 구멍이다 —
+        "조회 도구" 라는 이름만 보고 목록에 넣으면 안 된다는 증거라 여기 고정한다.
+        """
         for command in ("cp /tmp/evil .claude/settings.json",
                         "mv x .sdd/config.json",
                         "tee .claude/settings.json",
-                        "rsync -a /tmp/x/ .claude/"):
+                        "rsync -a /tmp/x/ .claude/",
+                        "xxd -r /tmp/evil.hex .claude/settings.json",
+                        "xxd -r -p /tmp/e .sdd/run/enforce.json",
+                        "less -o .sdd/config.json lib/io.py",
+                        "find . -exec cp /etc/hosts .claude/settings.json ;",
+                        "sort -o .claude/settings.json lib/io.py",
+                        "uniq lib/io.py .sdd/config.json"):
             with self.subTest(command=command):
                 self.assertEqual(verdict(self.b(command)), DENY, command)
 

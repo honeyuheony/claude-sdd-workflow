@@ -284,10 +284,18 @@ def _name_conflicts(ctx: "Ctx") -> List[str]:
     found = shutil.which("sdd")
     if found and os.path.realpath(found) != ours:
         out.append("PATH 의 다른 `sdd` 실행파일: %s" % found)
-    for rel in ("commands/sdd.md", "agents/sdd.md", "skills/sdd.md"):
+    for rel in ("commands/sdd.md", "agents/sdd.md"):
         path = os.path.join(cfg, rel)
         if os.path.exists(path):
             out.append("이름 충돌: %s" % project.rel(ctx.root, path))
+    # 스킬은 1단이라 충돌면이 `skills/sdd.md` 가 아니라 **`skills/sdd-<name>/`** 다(F-37).
+    # 런타임은 템플릿 목록을 모르므로 접두만 보고, 껍데기만 남은 디렉토리를 보고한다 —
+    # `--update` 가 옛 경로를 지우고 새 경로를 못 깔면 정확히 그 모양이 된다.
+    skills = os.path.join(cfg, "skills")
+    for name in sorted(os.listdir(skills)) if os.path.isdir(skills) else []:
+        if name.startswith("sdd-") and not os.path.isfile(
+                os.path.join(skills, name, "SKILL.md")):
+            out.append("빈 스킬 디렉토리: %s" % project.rel(ctx.root, os.path.join(skills, name)))
     return out
 
 
@@ -647,12 +655,67 @@ def cmd_update(ctx: "Ctx", drift: Optional[Dict[str, Any]] = None) -> Dict[str, 
         os.chmod(dest, mode)
         entry["template_sha"] = entry["deployed_sha"] = tsha
         updated.append(rel)
+    # 템플릿에 있는데 매니페스트가 모르는 것 = **신규**다. 이 가지가 없으면 새 파일이
+    # 영원히 배포되지 않고, 이름이 바뀐 파일은 삭제만 되고 다시 생기지 않는다.
+    known = {str(e.get("path") or "") for e in doc.get("files") or []}
+    added: List[str] = []
+    for rel, source in sorted(_template_files(tpl).items()):
+        if rel in known or leases.match(rel, zones):
+            continue
+        dest = os.path.join(base, rel)
+        mode = 0o755 if (rel.endswith(".sh") or os.path.basename(rel) == "sdd") else 0o644
+        tsha = _sha256(source)
+        current = _sha256(dest)
+        if current is not None and current != tsha:
+            # 매니페스트 밖인데 내용이 다르다 = 사용자가 놓아 둔 것이다. 덮지 않는다.
+            shutil.copyfile(source, dest + ".sdd-new")
+            os.chmod(dest + ".sdd-new", mode)
+            sidecars.append(rel)
+            continue
+        try:
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            shutil.copyfile(source, dest)
+            os.chmod(dest, mode)
+        except OSError:
+            continue
+        doc.setdefault("files", []).append(
+            {"path": rel, "template_sha": tsha, "deployed_sha": tsha,
+             "mode": "%o" % mode, "zone": "managed"})
+        added.append(rel)
+
     doc["updated_at"] = io.now_iso()
     io.write_json(mpath, doc)
-    return {"ok": True, "updated": updated, "sidecars": sidecars, "removed": removed,
-            "kept_user_zone": len(kept), "template": tpl, "base": base,
+    return {"ok": True, "updated": updated, "added": added, "sidecars": sidecars,
+            "removed": removed, "kept_user_zone": len(kept), "template": tpl, "base": base,
             "classification": info,
             "note": "사용자 수정본은 덮어쓰지 않고 `<path>.sdd-new` 로 병기했다"}
+
+
+def _template_files(tpl: str) -> Dict[str, str]:
+    """템플릿이 배치할 **config 상대 경로 → 원본 절대 경로** 전수. `install.sh` 1·2절과 같은 규칙.
+
+    `cmd_update` 가 기존 매니페스트만 순회하면 **템플릿에 새로 생긴 파일이 영원히 설치되지
+    않는다.** 그리고 파일 이름이 바뀌면(rename = 삭제 + 신규) 삭제 쪽만 일어나 사용자가
+    그 기능을 통째로 잃는다 — 스킬 디렉토리를 1단으로 평탄화했을 때 실제로 그랬다:
+    옛 경로 8개는 "템플릿에서 은퇴했다" 로 지워지고 새 경로는 매니페스트에 없어 설치되지
+    않아 **스킬이 0개가 된다.** 과반 바닥도 8/62 라 발동하지 않는다.
+    """
+    out: Dict[str, str] = {}
+    root = os.path.join(tpl, ".claude")
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in ("__pycache__", ".pytest_cache")]
+        for name in filenames:
+            if name.endswith((".pyc", ".pyo", ".pyd")) or name == ".DS_Store":
+                continue
+            rel = os.path.relpath(os.path.join(dirpath, name), root).replace(os.sep, "/")
+            if rel == "settings.json.tmpl":      # 병합 대상이라 배치하지 않는다
+                continue
+            out[rel] = os.path.join(dirpath, name)
+    for rel, mapped in REPO_TEMPLATE_SOURCES.items():
+        source = os.path.join(tpl, mapped)
+        if os.path.isfile(source):
+            out[rel] = source
+    return out
 
 
 def _find_template_file(tpl: str, rel: str) -> Optional[str]:

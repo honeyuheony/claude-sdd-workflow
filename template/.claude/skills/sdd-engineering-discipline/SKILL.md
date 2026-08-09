@@ -1,5 +1,5 @@
 ---
-name: engineering-discipline
+name: sdd-engineering-discipline
 description: TDD Red 품질 기준, 3-Failure Rule, Hypothesis First, Tidy First, 5섹션 증거 보고 형식. 구현·디버깅·커밋 전에 읽는다.
 ---
 

@@ -1,5 +1,5 @@
 ---
-name: parallel-build
+name: sdd-parallel-build
 description: 워크트리 풀 슬롯 운용, 슬롯 고정, test-lease 직렬화, 태스크 프롬프트 경로 규율.
 ---
 

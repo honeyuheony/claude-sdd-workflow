@@ -39,8 +39,10 @@ WRITE_TOOLS = ("tee", "dd", "truncate", "install", "cp", "mv")
 #:   `sort`  `-o <파일>` 로 쓴다
 #:   `uniq`  `uniq <입력> <출력>` 의 두 번째 인자가 출력이다
 #:   `cp` `mv` `rsync` `tar` `curl` `sed` `awk`  전부 쓰기 경로가 있다
-READ_ONLY_TOOLS = ("cat", "less", "more", "head", "tail", "rg", "grep", "egrep", "fgrep",
-                   "strings", "xxd", "od", "nl", "bat", "wc", "file",
+#:   `xxd`  `xxd -r <덤프> <출력>` 두 번째 위치 인자가 **출력 파일**이다 (실측으로 뚫렸다)
+#:   `less` `-o <로그파일>` 로 쓴다
+READ_ONLY_TOOLS = ("cat", "more", "head", "tail", "rg", "grep", "egrep", "fgrep",
+                   "strings", "od", "nl", "bat", "wc", "file",
                    "stat", "diff", "ls", "basename", "dirname", "realpath", "du")
 
 #: `git` 의 **조회 전용** 서브커맨드. `git` 자체는 쓰기도 하므로 서브커맨드로 가른다.

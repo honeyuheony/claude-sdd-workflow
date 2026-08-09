@@ -125,18 +125,27 @@ class TestUnknownFlagsAreRejected(SddTestCase):
         blob, key = self.cli._source_blob()
         self.assertEqual(len(self.cli.FLAG_SOURCES), len(blob))
 
-        src = os.path.join(HOOKS_DIR, "lib", self.cli.FLAG_SOURCES[0])
-        raw = open(src, "rb").read()
+        # **추적 소스를 건드리지 않는다.** 임시 트리에 사본을 두고 `HERE` 만 갈아 끼운다 —
+        # 이 레포는 자기 하네스를 dogfooding 하므로, 테스트가 중단되면(Ctrl-C·타임아웃·OOM)
+        # 손상된 `runner.py` 를 **가드 훅이 그대로 실행한다.** 병렬 실행에서도 안전하지 않다.
+        fake = os.path.join(self.tmpdir, "flagsrc")
+        os.makedirs(os.path.join(fake, "lib"), exist_ok=True)
+        for name in self.cli.FLAG_SOURCES:
+            shutil.copyfile(os.path.join(HOOKS_DIR, "lib", name),
+                            os.path.join(fake, "lib", name))
+        saved = self.cli.HERE
         try:
-            with open(src, "wb") as handle:
-                handle.write(raw + b"\n# cache key probe\n")
+            self.cli.HERE = fake
+            _, base = self.cli._source_blob()
+            probe = os.path.join(fake, "lib", self.cli.FLAG_SOURCES[0])
+            with open(probe, "ab") as handle:
+                handle.write(b"\n# cache key probe\n")
             _, changed = self.cli._source_blob()
-            self.assertNotEqual(key, changed, "소스가 바뀌었는데 캐시 키가 같다")
+            self.assertNotEqual(base, changed, "소스가 바뀌었는데 캐시 키가 같다")
         finally:
-            with open(src, "wb") as handle:
-                handle.write(raw)
+            self.cli.HERE = saved
         _, restored = self.cli._source_blob()
-        self.assertEqual(key, restored, "소스를 되돌렸는데 키가 돌아오지 않는다")
+        self.assertEqual(key, restored, "추적 소스가 그대로여야 한다")
 
     def test_flag_table_cache_round_trips(self) -> None:
         """캐시에서 읽은 표가 파싱 결과와 같아야 한다 — 다르면 거부 판정이 갈린다."""
@@ -582,6 +591,74 @@ class TestUpdateRules(SddTestCase):
         self.assertIn("아무것도 지우지 않았다", out["error"])
         for extra in extras:
             self.assertTrue(os.path.isfile(os.path.join(root, ".claude", extra)), extra)
+
+    def test_renamed_files_are_reinstalled_not_just_deleted(self) -> None:
+        """**이름이 바뀐 파일은 삭제만 되고 다시 생기지 않았다.**
+
+        실측 회귀(코드 리뷰가 잡았다): 스킬을 `skills/sdd/<name>/` → `skills/sdd-<name>/`
+        로 평탄화하자, 기존 설치본이 `doctor --update` 를 돌리면 옛 경로 8개가 "템플릿에서
+        은퇴했다" 로 지워지고 새 경로는 매니페스트에 없어 설치되지 않아 **스킬이 0개**가
+        됐다. 과반 바닥도 8/62 라 발동하지 않는다. F-37 이 고치려던 것의 정반대다.
+
+        일반화하면 `cmd_update` 가 기존 매니페스트만 순회해서 **신규 파일을 영원히 배포하지
+        못하는** 결함이다.
+        """
+        root = self._install()
+        old_rel = "skills/sdd/terminology/SKILL.md"
+        old_path = os.path.join(root, ".claude", old_rel)
+        os.makedirs(os.path.dirname(old_path), exist_ok=True)
+        with open(old_path, "w", encoding="utf-8") as handle:
+            handle.write("---\nname: terminology\n---\n옛 스킬\n")
+        mpath = os.path.join(root, ".claude", "hooks", "sdd", "manifest.json")
+        with open(mpath, encoding="utf-8") as handle:
+            doc = json.load(handle)
+        doc["files"].append({"path": old_rel, "deployed_sha": doctor._sha256(old_path),
+                             "mode": "644", "zone": "managed"})
+        with open(mpath, "w", encoding="utf-8") as handle:
+            json.dump(doc, handle)
+
+        # 템플릿에는 **새 경로만** 있다 (이름이 바뀐 상태)
+        src = self._template_tree(os.path.join(self.tmpdir, "renamed"))
+        shutil.copyfile(os.path.join(HOOKS_DIR, "lib", "io.py"),
+                        os.path.join(src, ".claude", self.REL))
+        new_rel = "skills/sdd-terminology/SKILL.md"
+        new_src = os.path.join(src, ".claude", new_rel)
+        os.makedirs(os.path.dirname(new_src), exist_ok=True)
+        with open(new_src, "w", encoding="utf-8") as handle:
+            handle.write("---\nname: sdd-terminology\n---\n새 스킬\n")
+
+        out = doctor.cmd_update(runner.Ctx(root, {"from": src}, [], []))
+        self.assertTrue(out["ok"], out)
+        self.assertIn(old_rel, out["removed"], "옛 경로가 정리되지 않았다")
+        self.assertIn(new_rel, out.get("added") or [],
+                      "이름이 바뀐 파일이 다시 설치되지 않았다 — 기능이 통째로 사라진다")
+        self.assertTrue(os.path.isfile(os.path.join(root, ".claude", new_rel)))
+        # 매니페스트에도 들어가야 다음 `--update` 가 그것을 관리한다
+        with open(mpath, encoding="utf-8") as handle:
+            paths = {e["path"] for e in json.load(handle)["files"]}
+        self.assertIn(new_rel, paths)
+
+    def test_user_placed_file_outside_manifest_is_not_overwritten(self) -> None:
+        """신규 설치 가지가 사용자가 놓아 둔 파일을 덮으면 안 된다 — `.sdd-new` 로 병기한다."""
+        root = self._install()
+        src = self._template_tree(os.path.join(self.tmpdir, "newfile"))
+        shutil.copyfile(os.path.join(HOOKS_DIR, "lib", "io.py"),
+                        os.path.join(src, ".claude", self.REL))
+        rel = "skills/sdd-terminology/SKILL.md"
+        new_src = os.path.join(src, ".claude", rel)
+        os.makedirs(os.path.dirname(new_src), exist_ok=True)
+        with open(new_src, "w", encoding="utf-8") as handle:
+            handle.write("템플릿 본문\n")
+        mine = os.path.join(root, ".claude", rel)
+        os.makedirs(os.path.dirname(mine), exist_ok=True)
+        with open(mine, "w", encoding="utf-8") as handle:
+            handle.write("내가 쓴 본문\n")
+
+        out = doctor.cmd_update(runner.Ctx(root, {"from": src}, [], []))
+        self.assertTrue(out["ok"], out)
+        self.assertIn(rel, out["sidecars"])
+        with open(mine, encoding="utf-8") as handle:
+            self.assertEqual("내가 쓴 본문\n", handle.read())
 
     def test_repo_template_files_are_not_mistaken_for_deletions(self) -> None:
         """`hooks/sdd/repo-template/*` 는 템플릿에서 이름이 바뀐다.

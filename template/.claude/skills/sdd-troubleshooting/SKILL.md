@@ -1,5 +1,5 @@
 ---
-name: troubleshooting
+name: sdd-troubleshooting
 description: 훅 deny·교착·고아 리소스가 났을 때 원인과 복구 명령. 막혔으면 다른 것을 시도하기 전에 여기부터 읽는다.
 ---
 

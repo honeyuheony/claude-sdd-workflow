@@ -53,6 +53,10 @@ git status --porcelain
 담고 있으므로 러너가 낸 것을 그대로 읽는다.
 
 `report.error` 에 중단 사유가 **전부** 한 번에 들어온다. 그대로 사용자에게 보여준다.
+residue 는 **스스로 사라지지 않는다.** 세션 브리핑이 매번 "미소비 residue N건" 을 인쇄하므로
+남겨 두면 경고가 쌓이기만 한다. 보려면 `sdd residue`, 처분하려면
+`sdd residue --consume <선택자> --reason "<사유>"` 를 쓴다.
+
 우회는 `--force` 뿐이고, 우회하면 `degradations[]` 와 `preflight-forced` residue 가 남는다 —
 그 사실을 요약에서 빼지 않는다.
 
@@ -107,8 +111,12 @@ git status --porcelain
 .claude/hooks/sdd/sdd status <TID> --why          # lease → 프롬프트 → 결과 → merge → residue 시간순
 ```
 
-세 가지 선택지밖에 없다:
+네 가지 선택지밖에 없다:
 
+0. **다시 돌린다** — `sdd task <TID> --retry`. 실패가 태스크 자체가 아니라 **환경·경합·
+   일시적 도구 실패** 때문일 때 쓴다. `failed` 는 종료 상태라 `sdd build` 재실행이 그 태스크를
+   다시 집지 않으므로 **이것이 되살리는 유일한 경로다** (001 에서 T003·T005 를 실제로 살렸다).
+   원인이 코드에 있으면 아래 1~3 으로 간다 — 같은 실패를 반복시키지 마라.
 1. **고친다** — plan.md Part 3 의 해당 태스크를 고치고 `sdd plan-compile` 후 다시 build.
    (Part 3 을 고치면 그 파트는 `stale-approved` 다. 재승인 대상이다.)
 2. **스킵** — `--skip <TID> --reason "<사유>"`. 사유는 필수다.

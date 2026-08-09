@@ -140,7 +140,7 @@ def forbidden_reason(root: str, target: str, leases):
     if leases.match(rel, RECORD_GLOBS):
         return ("승인 레코드는 모델이 쓸 수 없다 (D-12)\n"
                 "  대상 : %s\n"
-                "  승인은 ExitPlanMode 를 거쳐야 한다. `/sdd:review <N>` 를 쓴다." % rel)
+                "  승인은 ExitPlanMode 를 거쳐야 한다. `/sdd:review <A|B>` 를 쓴다." % rel)
     return None
 
 

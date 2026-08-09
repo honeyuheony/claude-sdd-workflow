@@ -67,7 +67,8 @@
     {"pattern": "Dockerfile*", "path": "app/Dockerfile", "expect": false},
     {"pattern": "docker-compose*.yml", "path": "docker-compose.override.yml", "expect": true},
     {"pattern": "uv.lock", "path": "uv.lock", "expect": true},
-    {"pattern": "specs/*/review/**", "path": "specs/007-x/review/part-1.json", "expect": true},
+    {"pattern": "specs/*/review/**", "path": "specs/007-x/review/gate-A.json", "expect": true},
+    {"pattern": "specs/*/review/**", "path": "specs/007-x/review/무엇이든.json", "expect": true},
     {"pattern": "specs/*/review/**", "path": "specs/007-x/plan.md", "expect": false},
     {"pattern": ".sdd/**", "path": ".sdd/features/f/state.json", "expect": true},
     {"pattern": "src//auth/**", "path": "src/auth/x.py", "expect": true}

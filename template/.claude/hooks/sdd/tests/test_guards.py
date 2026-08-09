@@ -171,9 +171,22 @@ class TestWriteGuardDeny(GuardCase):
         self.assertIn("하네스 자가수정 금지", reason(proc))
 
     def test_review_record_is_unwritable(self):
-        proc = self.w(os.path.join(self.root, "specs/007-x/review/part-1.json"))
-        self.assertEqual(verdict(proc), DENY)
-        self.assertIn("승인 레코드는 모델이 쓸 수 없다", reason(proc))
+        """`RECORD_GLOBS` 는 `specs/*/review/**` 라 **파일명과 무관하게** 막는다.
+
+        현행 파일명(`gate-<A|B>.json`)만 넣어 두면 다음 개명 때 이 단언이 조용히
+        무력해진다. 개명해도 남아야 하는 성질이 파일명 독립성이므로 둘 다 넣는다.
+
+        **복구 문구도 단언한다.** 첫 줄만 보던 탓에 4파트→게이트 2개 개명 스윕이
+        이 메시지의 `/sdd:review <N>` 를 흘렸고 아무 테스트도 울지 않았다. 거부는
+        모델이 다음에 무엇을 칠지 정하므로 **실재하는 문법**이어야 한다.
+        """
+        for name in ("gate-A.json", "gate-B.json", "part-1.json", "무엇이든.json"):
+            with self.subTest(name=name):
+                proc = self.w(os.path.join(self.root, "specs/007-x/review", name))
+                self.assertEqual(verdict(proc), DENY)
+                self.assertIn("승인 레코드는 모델이 쓸 수 없다", reason(proc))
+                self.assertIn("/sdd:review <A|B>", reason(proc))
+                self.assertNotIn("/sdd:review <N>", reason(proc))
 
     def test_budget_exhausted(self):
         self._armed_lease(budget={"tool_calls": 120, "edits_per_file": 2, "tool_calls_used": 0,
@@ -320,7 +333,7 @@ BYPASS_CASES = [
     ("cp ~/.ssh/id_rsa /tmp/k", "시크릿 경로 접근"),
     ('echo x > ".sdd/기록 파일.json"', "하네스 자가수정 금지"),
     ("cp x '.claude/hooks/sdd/lib/io.py'", "하네스 자가수정 금지"),
-    ('rm -f "specs/007-토큰/review/part-1.json"', "승인 레코드는 모델이 쓸 수 없다"),
+    ('rm -f "specs/007-토큰/review/gate-A.json"', "승인 레코드는 모델이 쓸 수 없다"),
     ("git push -f origin HEAD:main # 주석", "force push 금지"),
 ]
 

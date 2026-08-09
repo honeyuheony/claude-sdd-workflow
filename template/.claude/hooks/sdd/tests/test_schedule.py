@@ -487,7 +487,7 @@ class TestIntegrate(IntegrateBase):
         승인 레코드와 verdict 를 덮어쓸 수 있다 (D-12)."""
         self.lease(["src/t001/**"])
         self.touch("src/t001/a.py")
-        self.touch("specs/%s/review/part-1.json" % FEATURE)
+        self.touch("specs/%s/review/gate-A.json" % FEATURE)
         out = self.sch.integrate("T001", {"files_written": ["src/t001/a.py"]})
         self.assertEqual(out["outcome"], "failed")
         self.assertEqual(out["kind"], "lease-violation")

@@ -101,9 +101,13 @@ git push -u origin <branch>
 
 ```bash
 command -v gh
-gh pr create --base <config.project.pr_base> --head <branch> \
+.claude/hooks/sdd/sdd config get project.pr_base      # → {"value": "develop", …}
+gh pr create --base <위 value> --head <branch> \
   --title "<제목>" --body-file specs/NNN-slug/pr-body.md
 ```
+
+`<config.project.pr_base>` 를 그대로 적어 넘기지 마라 — 아무도 그 플레이스홀더를 해석해
+주지 않는다. **값을 먼저 읽고** 그 결과를 `--base` 에 넣는다.
 
 `gh` 가 없으면 **push 까지만 하고 멈춘다.** 그리고 다음을 출력한다:
 

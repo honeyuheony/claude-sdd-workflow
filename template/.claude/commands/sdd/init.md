@@ -102,18 +102,27 @@ stdout 은 JSON 1개다. 읽는 키:
 3. docker 스위트 직렬화 — `docker_suite` 가 true 면 `isolation.docker_test_default="L2"` + `test_lease.enabled=true` 를 기본으로 제시
 4. 동시성 상한 — `detected.ceiling.value` (nproc `detected.nproc` 기준 clamp 된 값)
 
-## 6. `.sdd/config.json` 반영 — 모델은 이 파일을 쓸 수 없다
+## 6. `.sdd/config.json` 반영 — `sdd config set` 으로 직접 쓴다
 
 `.sdd/**` 는 §6.3 **무조건 deny** 경로다. Write/Edit 도, 셸 리다이렉트도 거부된다.
-따라서 최종 JSON 을 코드블록으로 제시하고 **사용자가 직접** 적용하게 한다.
+**그래서 러너가 그 일을 대신한다** — `sdd config set` 이 정확히 이 결함을 닫으려고 있다.
+§5 에서 승인받은 값을 **키 하나씩** 반영한다:
 
+```bash
+.claude/hooks/sdd/sdd config set project.pr_base main
+.claude/hooks/sdd/sdd config set bootstrap.command "uv sync"
+.claude/hooks/sdd/sdd config set concurrency.max 4
 ```
-승인된 값을 반영하려면 아래를 직접 실행하세요(모델은 .sdd/ 를 쓸 수 없습니다):
 
-  ${EDITOR:-vi} .sdd/config.json
-```
+각 호출은 `{"ok":true,"path":…,"before":…,"after":…,"changed":…}` 를 낸다. `before`/`after`
+를 그대로 보여준다 — 무엇이 바뀌었는지 사용자가 확인할 수 있어야 한다.
 
-바꿔야 할 키와 값만 짚어준다. 전체 파일을 다시 쓰라고 하지 않는다.
+쓸 수 있는 키는 러너가 갖고 있다: `sdd config get <키>` 의 응답에 `settable` 목록이 실린다.
+그 목록 밖의 키는 거부되므로 **`vi .sdd/config.json` 을 시키지 않는다.** 목록 밖 값을
+바꿔야 하면 그때만 사용자에게 직접 편집을 요청한다.
+
+> `verify.batch`·`verify.final`·`bootstrap.command` 는 무장 구간(`/sdd:build` 실행 중)에는
+> 동결된다 — 셸로 그대로 실행되는 값이라 런 도중 바뀌면 강제 구간을 벗어날 수 있다.
 
 ## 7. 검증
 

@@ -42,6 +42,15 @@ def new_state(feature: str, slug: str = "", title: str = "") -> Dict[str, Any]:
     return {"schema": SCHEMA, "feature": feature, "slug": slug or feature, "title": title,
             "created_at": now, "updated_at": now, "updated_by": "runner:init",
             "phase": "plan", "phase_history": [],
+            # ── 아래 셋은 **게이트 근거가 아니라 감사용 스냅샷 값**이다. ───────────────
+            # 코드 소비자가 0이지만 지우면 안 된다 — 지운 뒤에는 복원할 방법이 없다:
+            #   phase_history  close 스냅샷에 커밋되는 **유일한** 페이즈 전이 증거
+            #   plan_path      "어떤 파일로 컴파일했는가" 의 사후 증거
+            #   plan_sha256    "그 파일의 어떤 본문이었는가" 의 사후 증거
+            # 게이트는 이 값들을 읽지 않는다 — `plan_gate` 는 state.json 을 아예 읽지 않고
+            # (D-20/D-22 의 단방향 의존) `plan.gate_status` 가 매 호출마다 재계산한다.
+            # **"읽는 코드가 없다" 를 근거로 삭제 후보에 올리지 마라.** 감사가 실제로 그렇게
+            # 했고, 그것이 이 주석이 존재하는 이유다.
             "plan_path": "", "plan_sha256": "",
             "review": {"backend": "auto", "gates": {}},
             "integration_branch": "", "base_sha": "", "integration_sha": "",

@@ -20,6 +20,9 @@ AUTONOMY_LEVELS = ("assist", "auto")
 #: (b) 기본 설정에서 조용히 비활성화되는 기능이다. 둘 다 침묵 강등이므로 금지한다.
 DEFAULT_CONFIG: Dict[str, Any] = {
     "schema": 2,
+    # `pr_base`·`language` 는 코드가 읽지 않는다 — **사람에게 보여주고 묻는 메타데이터**다.
+    # `init.md` §5 가 AskUserQuestion 으로 값을 받고 `close.md` §5 가 `sdd config get` 으로
+    # 읽어 `gh pr create --base` 에 넣는다. 소비자가 코드가 아니라 절차라서 grep 이 침묵한다.
     "project": {"default_branch": "main", "pr_base": "develop", "language": "python"},
     "bootstrap": {"command": "uv sync", "timeout_s": 900},
     "worktree": {"root": DEFAULT_WORKTREE_ROOT,

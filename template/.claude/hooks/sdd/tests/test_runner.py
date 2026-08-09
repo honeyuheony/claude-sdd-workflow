@@ -24,7 +24,7 @@ from importlib.machinery import SourceFileLoader
 from tests.conftest import (HOOKS_DIR, SddTestCase, dead_pid, isolated_env,  # noqa: E402
                             make_project)
 
-from lib import doctor, project, runner, schedule, spawn, state  # noqa: E402
+from lib import doctor, io, project, runner, schedule, spawn, state  # noqa: E402
 
 CLI_PATH = os.path.join(HOOKS_DIR, "sdd")
 #: `<repo>/template` — `install.sh` 가 읽는 템플릿 트리 루트 (`.claude/` 의 두 단계 위).
@@ -671,6 +671,47 @@ class TestDoctorCountsTheInstalledConfigDir(SddTestCase):
             conflicts = doctor._name_conflicts(runner.Ctx(root, {}, [], []))
         self.assertTrue([c for c in conflicts if c.startswith("이름 충돌")],
                         "유저 레벨 config 의 `sdd.md` 충돌을 놓쳤다: %s" % conflicts)
+
+
+class TestRetiredConfigKeysAreNotSilent(SddTestCase):
+    """제거된 기능의 config 키가 사용자 파일에 남으면 **경고한다.**
+
+    `project._merge` 는 미지 키를 거부하지 않고 **보존만** 한다. 그래서 기능을 걷어내도
+    사용자의 `.sdd/config.json` 에는 키가 그대로 남고, 사용자는 그것이 여전히 동작한다고
+    믿는다 — 켜 두었던 강제가 경고 한 줄 없이 사라지는 것이다. 커버리지 게이트를 제거하면서
+    실제로 생긴 상황이고, 이 하네스가 금지하는 침묵 강등이라 검사를 붙였다.
+
+    **fail 이 아니라 warn 이다.** 아무 동작도 하지 않을 뿐 하네스를 깨뜨리지는 않는다.
+    """
+
+    def ctx(self, cfg):
+        c = runner.Ctx(self.project(), {}, [], [])
+        c.cfg = cfg
+        return c
+
+    def test_leftover_coverage_key_is_reported_with_a_migration_path(self) -> None:
+        info = doctor._retired_config(self.ctx({"verify": {"coverage": {"enabled": True}}}))
+        self.assertEqual(["verify.coverage"], info["found"])
+        # 경고만 하고 어디로 가라고 말하지 않으면 사용자는 그대로 방치한다.
+        self.assertIn("--cov-fail-under", info["hints"][0])
+
+    def test_clean_config_is_ok(self) -> None:
+        self.assertEqual([], doctor._retired_config(self.ctx({"verify": {"batch": []}}))["found"])
+
+    def test_doctor_surfaces_it_as_warn_never_fail(self) -> None:
+        root = self.project()
+        io.write_json(os.path.join(root, ".sdd", "config.json"),
+                      {"verify": {"coverage": {"enabled": True, "min": 80}}})
+        checks = {c["id"]: c for c in doctor.cmd_doctor(runner.Ctx(root, {}, [], []))["checks"]}
+        self.assertIn("config:retired", checks)
+        self.assertEqual("warn", checks["config:retired"]["level"])
+        self.assertEqual(["verify.coverage"], checks["config:retired"]["detail"]["found"])
+
+    def test_every_retired_key_names_where_to_go(self) -> None:
+        """목록에 새 키를 넣을 때 안내 없이 넣는 것을 막는다."""
+        for key, hint in doctor.RETIRED_CONFIG_KEYS.items():
+            with self.subTest(key=key):
+                self.assertGreater(len(hint), 30, "%s 의 안내가 너무 짧다" % key)
 
 
 class TestConfigExecKeysAreFrozenWhileArmed(SddTestCase):

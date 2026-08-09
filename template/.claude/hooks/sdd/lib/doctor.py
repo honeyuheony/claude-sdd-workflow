@@ -241,6 +241,36 @@ def _compose_orphans(ctx: "Ctx") -> Dict[str, Any]:
     return {"ok": not orphans, "orphans": orphans}
 
 
+#: 하네스에서 **제거된** config 키 → 대신 무엇을 하라는 안내.
+#:
+#: `project._merge` 는 미지 키를 거부하지 않고 **보존만** 한다. 그래서 기능을 걷어내도
+#: 사용자의 `.sdd/config.json` 에 키가 그대로 남고, 사용자는 그것이 여전히 동작한다고 믿는다 —
+#: 켜 두었던 강제가 경고 한 줄 없이 사라지는 것이다. 이 하네스가 금지하는 침묵 강등이라
+#: 제거할 때마다 여기 한 줄을 남긴다.
+RETIRED_CONFIG_KEYS = {
+    "verify.coverage":
+        "커버리지 게이트는 제거됐다. `verify.batch` 에 "
+        "`uv run pytest -q --cov --cov-fail-under=<임계>` 를 넣어라 — 배치 결과는 must-pass "
+        "AC 로 집계에 들어가므로 미달은 그대로 FAIL 이다.",
+}
+
+
+def _retired_config(ctx: "Ctx") -> Dict[str, Any]:
+    """사용자 config 에 남은 은퇴 키를 찾는다. **경고이지 실패가 아니다** — 아무 동작도
+    하지 않을 뿐 하네스를 깨뜨리지는 않는다. 다만 조용히 두지는 않는다."""
+    found, hints = [], []
+    for dotted, hint in sorted(RETIRED_CONFIG_KEYS.items()):
+        node: Any = ctx.cfg
+        for part in dotted.split("."):
+            node = node.get(part) if isinstance(node, dict) else None
+            if node is None:
+                break
+        if node is not None:
+            found.append(dotted)
+            hints.append("`%s` — %s" % (dotted, hint))
+    return {"found": found, "hints": hints}
+
+
 def _name_conflicts(ctx: "Ctx") -> List[str]:
     """`sdd` 라는 이름이 이미 쓰이고 있는지 — 기준점은 **설치된 config 디렉토리**다."""
     out: List[str] = []
@@ -426,6 +456,12 @@ def cmd_doctor(ctx: "Ctx") -> Dict[str, Any]:
            % (len(drift["modified"]), len(drift["missing"]),
               len(drift.get("user_modified") or [])),
            **drift)
+
+    retired = _retired_config(ctx)
+    _check(checks, "config:retired", "warn" if retired["found"] else "ok",
+           "은퇴한 config 키 %d건%s" % (len(retired["found"]),
+                                     " — 아무 동작도 하지 않는다" if retired["found"] else ""),
+           **retired)
 
     backend = (ctx.cfg.get("review") or {}).get("backend")
     # 탐지는 `lib/project.plannotator` 단일 함수다 — SessionStart 의 caps.json 과 같은 답을 낸다.

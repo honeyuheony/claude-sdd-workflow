@@ -489,6 +489,69 @@ class TestDoctorNativeReview(SddTestCase):
         self.assertEqual(summary["info"], len(out["infos"]))
 
 
+class TestDoctorCountsTheInstalledConfigDir(SddTestCase):
+    """예산·이름충돌 검사는 **설치된 config 디렉토리**를 세야 한다.
+
+    실측 회귀: 세 검사가 `ctx.root` 기준이라 유저 레벨 설치에서는 `<repo>/.claude/skills/sdd`
+    가 없어 스킬·커맨드·에이전트가 전부 0 이 됐다. 프로젝트 스코프에서 6,312 B 로 세던 것이
+    유저 레벨에서는 4,664 B 였다 — 가벼워진 것이 아니라 **세지 못한 것**이고, 그 상태로
+    상한을 넘어도 `ok` 가 나온다. 그래서 이 테스트는 절대값이 아니라 **두 스코프가 같은
+    숫자를 내는지**를 못박는다. 그것이 이 결함의 정의다.
+    """
+
+    #: description 바이트가 0 이면 "옮겼다" 와 "원래 비어 있었다" 를 구분할 수 없다.
+    FILES = (("skills/sdd/engineering-discipline", "SKILL.md", "규율"),
+             ("commands/sdd", "plan.md", "계획을 쓴다"),
+             ("commands/sdd", "build.md", "빌드한다"),
+             ("agents/sdd", "implementer.md", "구현자"))
+
+    def _install_into(self, cfg: str) -> None:
+        """config 디렉토리 하나에 하네스 모양을 만든다 — `hooks/sdd` 가 `config_dir` 의 표식."""
+        os.makedirs(os.path.join(cfg, "hooks", "sdd"), exist_ok=True)
+        for subdir, name, desc in self.FILES:
+            path = os.path.join(cfg, subdir, name)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("---\ndescription: %s\n---\n본문\n" % desc)
+
+    def _measure(self, root: str) -> dict:
+        checks = {c["id"]: c for c in doctor.cmd_doctor(runner.Ctx(root, {}, [], []))["checks"]}
+        budget, adoption = checks["budget:always-loaded"], checks["budget:adoption"]
+        return {"skills": budget["detail"]["skills"], "commands": budget["detail"]["commands"],
+                "agents": budget["detail"]["agents"], "cmd_files": adoption["detail"]["commands"]}
+
+    def test_user_level_and_project_scope_count_the_same(self) -> None:
+        project_root = self.project("scoped")
+        self._install_into(os.path.join(project_root, ".claude"))
+        scoped = self._measure(project_root)
+
+        user_root = self.project("userlevel")
+        user_cfg = os.path.join(self.tmpdir, "user-config")
+        self._install_into(user_cfg)
+        with isolated_env(CLAUDE_CONFIG_DIR=user_cfg):
+            # `<repo>/.claude/hooks/sdd` 가 없으므로 `config_dir` 는 유저 레벨을 고른다.
+            self.assertEqual(user_cfg, doctor.config_dir(user_root))
+            user_level = self._measure(user_root)
+
+        self.assertEqual(scoped, user_level,
+                         "설치 스코프에 따라 예산 수치가 달라진다 — 같은 하네스인데 "
+                         "한쪽은 세지 못하고 있다")
+        for key in ("skills", "commands", "agents"):
+            self.assertGreater(scoped[key], 0, "%s 를 하나도 세지 못했다 — 픽스처가 무의미하다" % key)
+        self.assertEqual(2, scoped["cmd_files"])
+
+    def test_name_conflict_looks_at_the_installed_config_dir(self) -> None:
+        root = self.project()
+        cfg = os.path.join(self.tmpdir, "user-config")
+        self._install_into(cfg)
+        with open(os.path.join(cfg, "commands", "sdd.md"), "w", encoding="utf-8") as handle:
+            handle.write("---\ndescription: 남의 것\n---\n")
+        with isolated_env(CLAUDE_CONFIG_DIR=cfg):
+            conflicts = doctor._name_conflicts(runner.Ctx(root, {}, [], []))
+        self.assertTrue([c for c in conflicts if c.startswith("이름 충돌")],
+                        "유저 레벨 config 의 `sdd.md` 충돌을 놓쳤다: %s" % conflicts)
+
+
 class TestConfigExecKeysAreFrozenWhileArmed(SddTestCase):
     """시큐리티 리뷰에서 나온 강제 구간 탈출 경로를 닫는다.
 

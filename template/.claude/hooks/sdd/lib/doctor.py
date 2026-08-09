@@ -99,8 +99,9 @@ def _frontmatter(path: str) -> Dict[str, str]:
 def _desc_bytes(base: str, pattern: str) -> int:
     """`base` 아래 frontmatter `description` 의 바이트 합.
 
-    루트와 하위 경로를 따로 받아 안에서 합치던 것을 **완성된 디렉토리 하나**로 바꿨다.
-    기준점을 호출부가 정하게 하기 위해서다 — 이 함수는 어느 트리인지 알 필요가 없다.
+    **`base` 는 config 디렉토리 기준으로 넘겨라** (`config_dir` 참조). 예전에는 레포 루트와
+    `.claude/…` 조각을 따로 받았는데, 유저 레벨 설치에서는 그 경로가 없어 세 항목이 전부 0 이
+    됐다 — 예산이 초과한 채로 `ok` 를 냈다.
     """
     total = 0
     for dirpath, _dirnames, filenames in os.walk(base):
@@ -241,14 +242,17 @@ def _compose_orphans(ctx: "Ctx") -> Dict[str, Any]:
 
 
 def _name_conflicts(ctx: "Ctx") -> List[str]:
+    """`sdd` 라는 이름이 이미 쓰이고 있는지 — 기준점은 **설치된 config 디렉토리**다."""
     out: List[str] = []
-    ours = os.path.realpath(os.path.join(ctx.root, ".claude", "hooks", "sdd", "sdd"))
+    cfg = config_dir(ctx.root)
+    ours = os.path.realpath(os.path.join(cfg, "hooks", "sdd", "sdd"))
     found = shutil.which("sdd")
     if found and os.path.realpath(found) != ours:
         out.append("PATH 의 다른 `sdd` 실행파일: %s" % found)
-    for rel in (".claude/commands/sdd.md", ".claude/agents/sdd.md", ".claude/skills/sdd.md"):
-        if os.path.exists(os.path.join(ctx.root, rel)):
-            out.append("이름 충돌: %s" % rel)
+    for rel in ("commands/sdd.md", "agents/sdd.md", "skills/sdd.md"):
+        path = os.path.join(cfg, rel)
+        if os.path.exists(path):
+            out.append("이름 충돌: %s" % project.rel(ctx.root, path))
     return out
 
 
@@ -311,7 +315,7 @@ def _adoption_cost(ctx: "Ctx") -> Dict[str, Any]:
             continue
         if any("sdd:required-reading" in ln for ln in body[:20]):
             required += len(body)
-    cmds = os.path.join(ctx.root, ".claude", "commands", "sdd")
+    cmds = os.path.join(config_dir(ctx.root), "commands", "sdd")
     n_cmd = len([n for n in os.listdir(cmds) if n.endswith(".md")]) \
         if os.path.isdir(cmds) else 0
     unmeasured = []
@@ -400,9 +404,9 @@ def cmd_doctor(ctx: "Ctx") -> Dict[str, Any]:
             n_claude = len(handle.read())
     except OSError:
         n_claude = 0
-    n_skill = _desc_bytes(os.path.join(ctx.root, ".claude", "skills", "sdd"), "SKILL.md")
-    n_cmd = _desc_bytes(os.path.join(ctx.root, ".claude", "commands", "sdd"), "*.md")
-    n_agent = _desc_bytes(os.path.join(ctx.root, ".claude", "agents", "sdd"), "*.md")
+    n_skill = _desc_bytes(os.path.join(cfg, "skills", "sdd"), "SKILL.md")
+    n_cmd = _desc_bytes(os.path.join(cfg, "commands", "sdd"), "*.md")
+    n_agent = _desc_bytes(os.path.join(cfg, "agents", "sdd"), "*.md")
     total = n_claude + n_skill + n_cmd + n_agent + SESSION_START_BUDGET
     _check(checks, "budget:always-loaded", "ok" if total <= ALWAYS_LOADED_MAX else "fail",
            "항상 로딩 %d B / %d B" % (total, ALWAYS_LOADED_MAX),

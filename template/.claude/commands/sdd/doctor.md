@@ -51,7 +51,7 @@ argument-hint: "[--repair] [--update --from <하네스 레포>]"
 
 | id | 뜻 | 임계 |
 |---|---|---|
-| `budget:always-loaded` | `CLAUDE.md` + 스킬/커맨드/에이전트 frontmatter `description` 합 + SessionStart 주입 예산 2,000 B | 합계 10,500 B 초과 시 **FAIL** |
+| `budget:always-loaded` | `CLAUDE.md` + 스킬/커맨드/에이전트 frontmatter `description` 합 + SessionStart 주입 예산 2,000 B. 셋은 **설치 config 디렉토리**에서 센다 — 유저 레벨 설치도 같은 값이 나온다 | 합계 10,500 B 초과 시 **FAIL** |
 | `budget:adoption` | README Quickstart 절 줄 수 + `<!-- sdd:required-reading -->` 마커가 있는 `docs/*.md` 전체 줄 수 + 커맨드 파일 개수 | 400줄 초과 시 **WARN** |
 
 `detail.caps` 에 개별 상한이 있다: CLAUDE.md 4,000 / 스킬 2,000 / 커맨드 1,500 / 에이전트 700 B.
@@ -63,7 +63,7 @@ argument-hint: "[--repair] [--update --from <하네스 레포>]"
 |---|---|---|
 | `manifest` | `<설치 config 디렉토리>/hooks/sdd/manifest.json` 대비 현재 파일 sha 비교(경로 기준선도 그 config 디렉토리다). `missing` 은 FAIL, `modified` 는 WARN | `modified` 는 사용자 수정본이다. `--update` 는 그것을 덮지 않고 `.sdd-new` 로 병기한다 |
 | `gitignore` | `.gitignore` 에 `# >>> sdd v2 >>>` … `# <<< sdd v2 <<<` 블록 존재 | `--repair` 가 삽입한다. `.sdd/` 가 추적되면 워크트리·리스가 통째로 커밋된다 |
-| `name-conflict` | PATH 의 다른 `sdd` 실행파일, `.claude/{commands,agents,skills}/sdd.md` | 이름을 바꾸거나 파일을 옮긴다 |
+| `name-conflict` | PATH 의 다른 `sdd` 실행파일, `<설치 config 디렉토리>/{commands,agents,skills}/sdd.md` | 이름을 바꾸거나 파일을 옮긴다 |
 
 ### 런타임 잔재
 

@@ -121,6 +121,35 @@ def hook_stdin(payload: Any) -> Iterator[StringIO]:
         sys.stdin = saved
 
 
+def await_cmdline(pid: int, needle: str, timeout_s: float = 5.0) -> bool:
+    """자식이 `exec` 를 끝내 `/proc/<pid>/cmdline` 에 지문이 보일 때까지 기다린다.
+
+    실측 회귀(flaky): `Popen` 직후에는 cmdline 이 아직 비어 있을 수 있고, 그러면
+    `spawn._fingerprint_reason` 이 `already-gone` 을 돌려준다 — 테스트가 기대한
+    `sigterm`/`skipped-*` 대신. 전체 스위트에서 간헐 실패로 두 번 관측됐다.
+    기다리는 대상이 **프로덕션이 실제로 읽는 값과 같으므로** 시험이 느슨해지지 않는다.
+    """
+    import time
+    from lib import spawn
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        if needle in spawn._cmdline(pid):
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def write_pidfile(root: str, run_id: str, key: str, pid: int) -> str:
+    """`kill_stray` 가 읽는 pid 파일. 두 테스트 파일이 각자 사본을 갖고 있었다."""
+    from lib import spawn
+    directory = spawn.pidfile_dir(root, run_id)
+    os.makedirs(directory, exist_ok=True)
+    path = os.path.join(directory, "%s%s" % (key, spawn.PID_SUFFIX))
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump({"pid": pid, "key": key, "agent": "implementer"}, handle)
+    return path
+
+
 def dead_pid() -> int:
     proc = subprocess.Popen([sys.executable, "-c", "pass"])
     proc.wait()

@@ -27,6 +27,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 #: 브리핑 상한. 넘으면 잘라낸다 — 항상 로딩되는 예산(tests/test_template_tree.py)을 지킨다.
 BUDGET_B = 2000
+#: `specs/<feature>/` 의 커밋된 phase 스냅샷. 같은 리터럴이 `runner.py`·`write_guard.py`
+#: 에도 있다 — 세 번째 사본을 만들지 않으려고 여기 이름을 준다.
+SNAPSHOT_NAME = "state-snapshot.json"
 DORMANT = ("closed", "abandoned")
 
 
@@ -49,7 +52,7 @@ def _task_counts(state) -> "tuple":
     return len(tasks), done, failed
 
 
-def _latest_handoff(root: str) -> str:
+def _latest_handoff(root: str, project) -> str:
     """가장 최신 핸드오프의 레포 상대 경로. 없으면 빈 문자열.
 
     목적 2("세션을 지워도 이어간다")에서 새 세션이 **가장 먼저 보는 화면**이 이 브리핑이다.
@@ -57,11 +60,8 @@ def _latest_handoff(root: str) -> str:
     그것을 모른다. 파일명을 약속하지 않고 **glob 의 마지막**을 쓴다 — 이름을 못박으면
     존재한 적 없는 파일을 가리키는 유령 참조가 또 생긴다(그 전례가 이 레포에 있다).
     """
-    try:
-        found = sorted(glob.glob(os.path.join(root, "specs", "_memory", "handoff-*.md")))
-    except Exception:
-        return ""
-    return os.path.relpath(found[-1], root).replace(os.sep, "/") if found else ""
+    found = max(glob.glob(os.path.join(root, "specs", "_memory", "handoff-*.md")), default="")
+    return project.rel(root, found) if found else ""
 
 
 def _lines_for(feature: str, state, residue_n: int) -> "list":
@@ -122,24 +122,27 @@ def main() -> int:
     # 실측: `/clear` 직후 첫 화면이 `phase: closed` 인 001·002·003 을 계획 작성 중이라 부르고
     # `/sdd:review` 를 권했다 — **유일한 진입점이 사용자를 잘못된 행동으로 유도했다.**
     # 커밋된 `specs/<f>/state-snapshot.json` 이 그 feature 의 마지막 phase 를 알고 있다.
-    try:
-        drafting = []
-        for path in sorted(glob.glob(os.path.join(root, "specs", "[0-9]*", "plan.md"))):
-            feature = os.path.basename(os.path.dirname(path))
-            if any(f == feature for f, _ in found):
-                continue
-            snap = io.read_json(os.path.join(os.path.dirname(path), "state-snapshot.json"),
+    # `try` 로 루프 **전체**를 감싸면 스냅샷 하나가 깨졌을 때 브리핑이 통째로 침묵한다.
+    # 이 모듈은 `_features` 에서 "읽을 수 없는 것은 건너뛴다(브리핑은 게이트가 아니다)" 를
+    # 정책으로 선언했고, 침묵도 거짓말의 한 형태다 — 항목 단위로만 접는다.
+    known = {f for f, _ in found}
+    drafting = []
+    for path in sorted(glob.glob(os.path.join(root, "specs", "[0-9]*", "plan.md"))):
+        feature = os.path.basename(os.path.dirname(path))
+        if feature in known:
+            continue
+        try:
+            snap = io.read_json(os.path.join(os.path.dirname(path), SNAPSHOT_NAME),
                                 default=None)
-            phase = str((snap or {}).get("phase") or "")
-            if phase in DORMANT:
-                continue
-            drafting.append(feature)
-    except Exception:
-        drafting = []
+        except Exception:
+            snap = None                    # 깨진 스냅샷 = 상태를 모른다 = 계획 중으로 본다
+        if str((snap or {}).get("phase") or "") in DORMANT:
+            continue
+        drafting.append(feature)
 
     # 진행 중인 작업이 없어도 **이어받을 실마리**는 있을 수 있다. 목적 2("세션을 지워도
     # 이어간다")에서 새 세션이 가장 먼저 보는 화면이 여기이므로, 최신 핸드오프를 가리킨다.
-    handoff = _latest_handoff(root)
+    handoff = _latest_handoff(root, project)
     if not live and not drafting and not handoff:
         return 0                      # 알릴 것이 없으면 아무것도 넣지 않는다
 
@@ -148,8 +151,9 @@ def main() -> int:
     except Exception:
         residue_n = 0
 
-    rows = ["[SDD] 진행 중인 작업이 있다. 지금 상태:"] if (live or drafting) else \
-        ["[SDD] 진행 중인 작업은 없다."]
+    head = "[SDD] 진행 중인 작업이 있다. 지금 상태:" if (live or drafting) \
+        else "[SDD] 진행 중인 작업은 없다."
+    rows = [head]
     for feature, state in live:
         rows.extend(_lines_for(feature, state, residue_n))
     for feature in drafting:

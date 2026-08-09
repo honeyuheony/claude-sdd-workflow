@@ -12,13 +12,12 @@ import os
 import shutil
 import subprocess
 import sys
-import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import conftest  # noqa: E402
-from conftest import SddTestCase, git  # noqa: E402
+from conftest import SddTestCase, await_cmdline, git  # noqa: E402
 
 from lib import gitq, io, leases, pool, project, spawn, state  # noqa: E402
 
@@ -245,22 +244,6 @@ class TestSpawnDriver(SddTestCase):
         self.assertEqual("timeout", done.kind)
         self.assertFalse(os.path.exists(path), "타임아웃 자식의 pid 파일이 남았다")
 
-    def _await_cmdline(self, pid: int, needle: str, timeout_s: float = 5.0) -> None:
-        """자식이 `exec` 를 끝내 `/proc/<pid>/cmdline` 에 지문이 보일 때까지 기다린다.
-
-        실측 회귀(flaky): `Popen` 직후에는 cmdline 이 아직 비어 있을 수 있고, 그러면
-        `_fingerprint_reason` 이 `already-gone` 을 돌려준다 — 테스트가 기대한
-        `skipped-*` 대신. 전체 스위트에서 간헐적으로 두 번 관측됐다.
-        기다리는 대상은 **프로덕션이 실제로 읽는 것과 같은 값**이므로 이 대기는 시험을
-        느슨하게 만들지 않는다.
-        """
-        deadline = time.time() + timeout_s
-        while time.time() < deadline:
-            if needle in spawn._cmdline(pid):
-                return
-            time.sleep(0.02)
-        self.fail("자식이 %.1fs 안에 exec 를 끝내지 못했다 (pid=%d)" % (timeout_s, pid))
-
     def _pidfile(self, key, pid):
         directory = spawn.pidfile_dir(self.root, "r_test")
         os.makedirs(directory, exist_ok=True)
@@ -275,7 +258,7 @@ class TestSpawnDriver(SddTestCase):
                                   "import time;time.sleep(30)  # --agent my-own-thing"],
                                  start_new_session=True)
         self.addCleanup(other.kill)
-        self._await_cmdline(other.pid, "my-own-thing")
+        self.assertTrue(await_cmdline(other.pid, "my-own-thing"))
         self._pidfile("T001", other.pid)
         actions = [i["action"] for i in spawn.kill_stray(self.root, "r_test")]
         self.assertEqual(["skipped-fingerprint-mismatch"], actions)
@@ -287,7 +270,7 @@ class TestSpawnDriver(SddTestCase):
                                   "import time;time.sleep(30)  # --agent sdd-implementer"],
                                  start_new_session=True, env=env)
         self.addCleanup(other.kill)
-        self._await_cmdline(other.pid, spawn.PID_FINGERPRINT)
+        self.assertTrue(await_cmdline(other.pid, spawn.PID_FINGERPRINT))
         self._pidfile("T002", other.pid)
         actions = [i["action"] for i in spawn.kill_stray(self.root, "r_test")]
         self.assertEqual(["skipped-other-run"], actions)

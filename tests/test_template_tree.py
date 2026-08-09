@@ -91,10 +91,13 @@ class TemplateTree(unittest.TestCase):
         영원히 그 변경을 받지 못하고, 한쪽만 고치면 **조용히 갈라진다.**
         지금까지 어떤 테스트도 둘을 비교하지 않았다.
         """
+        # **스킵하지 않는다.** 파일 머리말의 "부재는 스킵" 규약은 아직 채워지지 않은 다른
+        # 그룹의 트리에 대한 것이고, 이 두 짝은 항상 있어야 한다. 스킵하면 한쪽이 사라지는
+        # 사고가 "갈라졌다" 가 아니라 조용한 SKIP 으로 넘어간다.
         repo = REPO / "CLAUDE.md"
         tmpl = TPL / "CLAUDE.md.tmpl"
-        if not (repo.is_file() and tmpl.is_file()):
-            self.skipTest("CLAUDE.md 가 아직 없다")
+        self.assertTrue(repo.is_file(), "CLAUDE.md 가 없다")
+        self.assertTrue(tmpl.is_file(), "template/CLAUDE.md.tmpl 이 없다")
         self.assertEqual(tmpl.read_bytes(), repo.read_bytes(),
                          "CLAUDE.md 와 template/CLAUDE.md.tmpl 이 갈라졌다 — "
                          "한쪽만 고치면 배포본과 이 레포가 다른 규칙으로 돈다")

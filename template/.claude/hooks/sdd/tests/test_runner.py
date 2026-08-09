@@ -21,8 +21,8 @@ import sys
 import unittest
 from importlib.machinery import SourceFileLoader
 
-from tests.conftest import (HOOKS_DIR, SddTestCase, dead_pid, isolated_env,  # noqa: E402
-                            make_project)
+from tests.conftest import (HOOKS_DIR, SddTestCase, await_cmdline, dead_pid,  # noqa: E402
+                            isolated_env, make_project)
 
 from lib import doctor, io, project, runner, schedule, spawn, state  # noqa: E402
 
@@ -333,6 +333,8 @@ class TestStrayChildrenAreKillable(SddTestCase):
                                   "import time;time.sleep(120)  # --agent sdd-implementer"],
                                  start_new_session=True)
         self.addCleanup(lambda: child.poll() is None and child.kill())
+        self.assertTrue(await_cmdline(child.pid, spawn.PID_FINGERPRINT),
+                        "자식이 exec 를 끝내지 못했다")
         self._pidfile("T001", child.pid)
         out = self.spawn.kill_stray(self.root, "r_test")
         self.assertEqual([item["action"] for item in out], ["sigterm"])
@@ -344,6 +346,8 @@ class TestStrayChildrenAreKillable(SddTestCase):
         other = subprocess.Popen([sys.executable, "-c", "import time;time.sleep(30)"],
                                  start_new_session=True)
         self.addCleanup(other.kill)
+        self.assertTrue(await_cmdline(other.pid, "time.sleep(30)"),
+                        "자식이 exec 를 끝내지 못했다")
         self._pidfile("T002", other.pid)
         out = self.spawn.kill_stray(self.root, "r_test")
         self.assertEqual([item["action"] for item in out], ["skipped-fingerprint-mismatch"])

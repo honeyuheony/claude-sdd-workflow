@@ -512,10 +512,9 @@ class TestSessionBriefingTellsTheTruth(GuardCase):
     EVENT = os.path.join(HOOKS, "events", "session.py")
 
     def brief(self, root, session_id="probe"):
-        env = dict(os.environ, PYTHONPATH=HOOKS, SDD_PROJECT_DIR=root)
-        proc = subprocess.run([sys.executable, self.EVENT],
-                              input=json.dumps({"cwd": root, "session_id": session_id}),
-                              capture_output=True, text=True, env=env, timeout=60)
+        # 이 파일의 규약대로 `_child_env` 를 거친다 — `SDD_*` 스크럽을 setUp 에 의존하지 않는다.
+        proc = run_guard(self.EVENT, {"cwd": root, "session_id": session_id},
+                         env={"PYTHONPATH": HOOKS, "SDD_PROJECT_DIR": root})
         self.assertEqual(0, proc.returncode, proc.stderr)
         out = (proc.stdout or "").strip()
         if not out:
@@ -557,13 +556,25 @@ class TestSessionBriefingTellsTheTruth(GuardCase):
         """알릴 것이 정말 없으면 침묵한다 — 빈 화면에 잡음을 넣지 않는다."""
         self.assertEqual("", self.brief(self.project()))
 
-    def test_budget_is_respected(self):
-        """주입은 상한이 있다. 넘으면 잘리는데, 잘린 브리핑은 거짓이 되기 쉽다."""
+    def test_broken_snapshot_does_not_silence_the_whole_briefing(self):
+        """스냅샷 하나가 깨져도 **나머지는 말해야 한다.**
+
+        실측 회귀: 필터를 넣으면서 `try` 로 루프 전체를 감쌌더니 `io.read_json` 이
+        파싱 실패에 raise 하는 탓에(`io.py` 독스트링 명시) 브리핑이 통째로 침묵했다
+        (`stdout = <EMPTY>`). 이 모듈은 `_features` 에서 "읽을 수 없는 것은 건너뛴다
+        (브리핑은 게이트가 아니다)" 를 정책으로 선언했고, **침묵도 거짓말의 한 형태다.**
+        """
         root = self.project()
-        for i in range(12):
-            self.feature(root, "%03d-live" % i)
+        self.feature(root, "001-bad")
+        with open(os.path.join(root, "specs", "001-bad", "state-snapshot.json"),
+                  "w", encoding="utf-8") as handle:
+            handle.write("{ not json")
+        self.feature(root, "002-live")
         text = self.brief(root)
-        self.assertLessEqual(len(text.encode("utf-8")), 2000)
+        self.assertTrue(text, "깨진 스냅샷 하나가 브리핑을 통째로 침묵시켰다")
+        self.assertIn("002-live", text)
+        # 상태를 모르는 feature 는 숨기지 않는다 — 모르는 것을 끝난 것으로 취급하지 않는다
+        self.assertIn("001-bad", text)
 
 
 class TestReadOnlyCommandsAreNotBlocked(GuardCase):

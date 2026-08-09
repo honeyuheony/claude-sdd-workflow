@@ -558,6 +558,77 @@ class TestPlanGate(HookCase):
             os.path.join(self.root, ".sdd", "features", self.FEATURE, "state.json")))
 
 
+class TestGateBIsAllOrNothing(HookCase):
+    """게이트 B 는 구성 파트(2·3·4) 가 **하나만 없어도** 승인될 수 없다.
+
+    이 하네스가 MoAI 보다 낫다고 주장하는 유일한 지점이 계획 승인 게이트의 fail-closed
+    권위 모델(D-11/D-12/D-13/D-20/D-22)이다. 그 모델에서 게이트 B 가 가장 무른 자리인데 —
+    본문이 파트 3개를 이어붙인 것이라 "일부만 승인" 이라는 경로가 성립할 수 있기 때문이다 —
+    **동작은 실측으로 확인됐으나 회귀를 막을 테스트가 없었다.** 방어선은 `gate_body` 한 곳이고
+    (`None` → `missing` → DENY) 그 `if` 한 줄이 지워져도 아무 테스트도 빨개지지 않았다.
+
+    부분 이어붙이기를 허용하면 "없는 파트를 승인" 하는 경로가 생긴다. 그것이 정확히
+    게이트가 막아야 하는 것이다.
+    """
+
+    def write_plan(self, md: str) -> None:
+        with open(plan.plan_path(self.root, self.FEATURE), "w", encoding="utf-8") as handle:
+            handle.write(md)
+        self.md = md
+
+    def drop_part(self, part: int) -> None:
+        """plan.md 에서 파트 하나를 헤딩째 들어낸다."""
+        bodies = plan.parse_parts(self.md)
+        self.assertIsNotNone(bodies.get(part), "픽스처에 Part %d 가 없다" % part)
+        kept = [bodies[p] for p in sorted(bodies) if p != part]
+        self.write_plan("\n".join(["---", "feature: %s" % self.FEATURE,
+                                   "parts_reviewed: [1, 2, 3, 4]", "---", ""] + kept))
+
+    def test_each_missing_part_alone_denies_the_gate(self) -> None:
+        """2·3·4 각각을 따로 지워 본다 — 어느 하나만 없어도 결과는 같아야 한다."""
+        for part in plan.GATES["B"]:
+            with self.subTest(missing=part):
+                self.setUp()                       # 매번 온전한 plan.md 로 되돌린다
+                self.drop_part(part)
+                bodies = plan.parse_parts(self.md)
+                self.assertIsNone(plan.gate_body(bodies, "B"),
+                                  "Part %d 가 없는데 본문이 만들어졌다 — 부분 승인 경로다" % part)
+                statuses = plan.gate_status(self.root, self.FEATURE)
+                self.assertEqual("missing", statuses["B"]["status"])
+                self.assertIsNone(statuses["B"]["current_sha256"])
+                self.assertFalse(plan.all_approved(statuses))
+
+    def test_forged_record_for_the_surviving_parts_does_not_approve(self) -> None:
+        """**위조 시나리오.** Part 4 를 지우고 남은 2+3 의 해시로 레코드를 심는다.
+
+        공격자(또는 성급한 자동화)가 "있는 것만 승인" 을 시도하는 형태다. 게이트 A 는
+        정상 승인해 두어, B 하나만으로 전체가 막히는지 본다.
+        """
+        self.drop_part(4)
+        bodies = plan.parse_parts(self.md)
+        forged = plan.sha256_normalized("\n".join(bodies[p] for p in (2, 3)))
+        self.approve("A")
+        self.approve("B", sha=forged)
+
+        statuses = plan.gate_status(self.root, self.FEATURE)
+        self.assertEqual("approved", statuses["A"]["status"], "게이트 A 는 멀쩡해야 한다")
+        self.assertEqual("missing", statuses["B"]["status"])
+        self.assertFalse(plan.all_approved(statuses),
+                         "남은 파트의 해시로 위조한 레코드가 게이트를 통과했다")
+
+    def test_body_is_the_parts_joined_in_gates_order(self) -> None:
+        """온전할 때의 반대편 단언 — 이것이 깨지면 위 두 테스트가 공허해진다.
+
+        `GATES["B"]` 의 튜플 순서가 곧 이어붙이는 순서다. 순서가 바뀌면 해시가 바뀌고
+        기존 승인 레코드가 전부 `stale-approved` 가 된다.
+        """
+        bodies = plan.parse_parts(self.md)
+        self.assertEqual("\n".join(bodies[p] for p in plan.GATES["B"]),
+                         plan.gate_body(bodies, "B"))
+        self.approve_all()
+        self.assertTrue(plan.all_approved(plan.gate_status(self.root, self.FEATURE)))
+
+
 class TestPlanRecord(HookCase):
     APPROVED = ("User has approved your plan. You can now start coding.\n\n"
                 "## Approved Plan:\n### Part 2\n본문입니다\n")

@@ -286,7 +286,9 @@ Claude Code 를 그 레포에서 열고:
   close 런은 리포트를 남기지 않았다. PR 생성·push 경로는 한 번도 완주한 적이 없다.
 - 판정이 FAIL 로 갈리는 경로 (must-pass AC 실패).
 - test-lease(docker 스위트 직렬화)의 실제 경합·teardown. 이 머신에 compose 스위트가 없어 코드 검토까지만 했다.
-- `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP` 을 올리면 실제로 먹는지. 가정이 틀리면 방향은 항상 '더 일찍 멈춤'(안전)이다.
+- `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP` — **미실증이 아니라 실증 불가다.** 이 하네스에 Stop 훅이 0개라
+  (`settings.json` 의 hooks 는 PreToolUse·PostToolUse·SessionStart 뿐) 발동 경로 자체가 없다.
+  Stop 훅을 되살리면 그때 실증 대상이 된다 — 근거는 `docs/runtime-facts.md` 의 F-12~F-14 에 있다.
 - plannotator 탐지의 **참(true) 경로**. 이 머신에 설치되어 있지 않아 거짓 경로만 실행했다. 미탐의 결과는 네이티브 리뷰이고 게이트가 열리지는 않는다.
 - 커버리지 전용 게이트는 **제거했다.** 진짜 커버리지 도구로 돌린 적이 한 번도 없었고(이 머신에
   `pytest-cov`·`coverage` 가 없어 출력 형식을 합성해 검증했다) 3 feature 6회 실행 전부 SKIPPED 였다.

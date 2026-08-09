@@ -239,6 +239,13 @@ deny 메시지에 복구 명령을 인쇄하는 설계가 실제로 모델에게
 
 ## 0.3 Stop / 에러 이벤트 (F-12 ~ F-14)
 
+> **현재 비활성 — 부활 시 읽을 근거다. 지우지 마라.**
+> v2 에는 Stop 훅이 0개다(`settings.json.tmpl` 의 hooks 는 PreToolUse·PostToolUse·SessionStart 뿐,
+> `events/stop.py` 도 없다). 그래서 아래 셋은 지금 발동 경로가 없고 재확인할 수도 없다.
+> 그럼에도 남기는 이유는 `docs/hooks.md` 와 `docs/architecture.md` 가 "Stop 훅을 되살릴 때 먼저
+> 다시 읽어라" 로 이 절을 명시적으로 가리키기 때문이다. **잔재가 아니라 부활 근거다.**
+
+
 ### F-12 Stop 훅 **입력**에 `stopReason` 필드는 없다
 
 ```console

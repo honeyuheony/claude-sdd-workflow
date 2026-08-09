@@ -51,7 +51,7 @@ SessionStart 1회 → `caps.json` + `degradations.json` + 표준 출력. 강등�
 
 `sdd doctor` 의 `bin:` 검사는 여기에 **`uv` 를 하나 더 본다**(총 5종: claude·git = fail, uv·gh·docker = warn).
 `uv` 부재는 "관련 기능 강등" 이 아니라 **검증 전면 실패**이기 때문이다 — 이 하네스의 기본
-`config.verify.{batch,default_for,final,coverage}` 가 전부 `uv run …` 이라 부재하면 exit 127 이 되고,
+`config.verify.{batch,default_for,final}` 이 전부 `uv run …` 이라 부재하면 exit 127 이 되고,
 그러면 사용자는 첫 build 의 verify 실패를 하네스 버그로 읽는다. `caps.json` 은 `uv` 를 담지 않는다 —
 소비자가 없기 때문이고, 소비자가 생기면 그때 `detect_caps` 에 추가한다.
 
@@ -141,10 +141,13 @@ PR 본문에 스킵 목록 강제 게재. **진행은 되되 은폐는 불가.**
 
 - **레이어 1 (결정적 배치)** — 독립 read-only 명령을 병렬 서브프로세스로. `&&` 단축 평가 금지.
   `config.verify.batch` 항목마다 `test_lease: bool` — docker 를 건드리는 항목은 test-lease 뒤로 직렬화.
-- **커버리지 게이트 (`config.verify.coverage`)** — 같은 배치 페이즈에서 돈다. `cmd` 출력에서 `regex`
-  (기본 pytest-cov `TOTAL … NN%`)로 퍼센트를 뽑아 `min` 과 비교하고, 결과는 `id: "COVERAGE"` 인
-  **must-pass AC** 로 집계에 들어간다. 미달 → FAIL, **파싱 실패·타임아웃 → INCONCLUSIVE**(0% 로 접지 않는다).
-  **기본은 `enabled: false`** — 커버리지 도구가 없는 프로젝트에서 조용히 실패하는 것 자체가 침묵 강등이다.
+- **커버리지 임계는 `verify.batch` 가 건다.** 전용 게이트(`config.verify.coverage`, 약 270줄)는
+  제거했다 — 3 feature 6회 실행 전부 SKIPPED 였고 **진짜 pytest-cov 출력으로 돌린 적이 없다**
+  (테스트가 덮은 것은 합성 문자열이었다). 동작 보장이 없는 fail-closed 는 fail-closed 가 아니다.
+  `pytest --cov --cov-fail-under=N` 은 미달 시 exit≠0 이므로 `batch_ac_records` 가 must-pass AC
+  FAIL 로 바꾼다. 잃은 것은 라벨 입도뿐이다(미달·타임아웃·측정 실패가 FAIL 로 모인다).
+  남아 있는 옛 키는 `doctor` 의 `config:retired` 가 경고한다 — `project._merge` 가 미지 키를
+  보존만 하므로 조용히 강제를 잃는 것을 막아야 한다.
 - **코드 리뷰는 네이티브 `/code-review`** 다(Phase 완료 시). 자체 SAST 룰셋을 만들지 않는다.
   저지 패널은 이 하네스에 없다(아래 레이어 3). 리뷰는 사람이 읽는 지적이다.
   리뷰 지적을 반영할 때는 Pre-Edit Checklist 5문항을 다시 적용한다(`sdd:engineering-discipline`).
@@ -165,7 +168,7 @@ PR 본문에 스킵 목록 강제 게재. **진행은 되되 은폐는 불가.**
 - 출력은 5섹션 verdict(Claim / Evidence / Baseline-attribution / Gaps / Residual-risk). Evidence 는 verbatim(bounded).
   Baseline-attribution 은 자식의 `TASK_RESULT.baseline_delta` 합집합이고 **자기 신고임을 라벨로 밝힌다**
   (git 관측이 아니다 — `schedule` 이 write-set 에서 세운 것과 같은 기준). 회신이 없으면 `0건` 을 주장하지 않고
-  "측정하지 않았다" 를 낸다. Residual-risk 는 강등·미해결 AC·미측정 커버리지에서 온다.
+  "측정하지 않았다" 를 낸다. Residual-risk 는 강등과 미해결 AC 에서 온다.
 - `INCONCLUSIVE` 는 PASS 와 등가가 아니다. PASS 아니면 `/sdd:close` 거부.
 
 ### 3.4 `/sdd:close`

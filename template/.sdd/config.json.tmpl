@@ -67,12 +67,6 @@
       { "cmd": "uv run ruff check .", "test_lease": false },
       { "cmd": "uv run mypy src", "test_lease": false }
     ],
-    "coverage": {
-      "enabled": false,
-      "cmd": "uv run pytest -q --cov --cov-report=term",
-      "min": 80,
-      "regex": "^TOTAL\\s+.*?(\\d+(?:\\.\\d+)?)%"
-    },
     "final": "uv run pytest -q"
   },
   "review": {

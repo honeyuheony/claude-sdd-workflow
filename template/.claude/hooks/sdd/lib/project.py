@@ -53,14 +53,6 @@ DEFAULT_CONFIG: Dict[str, Any] = {
                "batch": [{"cmd": "uv run pytest -q", "test_lease": True},
                          {"cmd": "uv run ruff check .", "test_lease": False},
                          {"cmd": "uv run mypy src", "test_lease": False}],
-               # 커버리지 게이트. **기본은 꺼져 있다** — 커버리지 도구가 없는 프로젝트에서
-               # 조용히 실패하는 것이 침묵 강등이기 때문이다. 켜면 배치 레이어가 `cmd` 를 돌리고
-               # `regex` 로 퍼센트를 뽑아 `min` 과 비교하며, 결과는 must-pass AC 로 집계에 들어간다.
-               # 파싱 실패는 PASS 가 아니라 INCONCLUSIVE 다 (A19).
-               "coverage": {"enabled": False,
-                            "cmd": "uv run pytest -q --cov --cov-report=term",
-                            "min": 80,
-                            "regex": r"^TOTAL\s+.*?(\d+(?:\.\d+)?)%"},
                "final": "uv run pytest -q"},
     "review": {"backend": "auto"},
     # 자식 프로세스 라우팅. `lib/schedule.model_for`/`effort_for` 가 `task → 여기 → None`

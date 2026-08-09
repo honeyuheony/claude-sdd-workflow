@@ -255,8 +255,6 @@ Claude Code 를 그 레포에서 열고:
 - plan-gate 왕복: 승인 → 본문 수정 → `stale-approved` 로 재거부.
 - 자동 테스트가 pytest 경로와 unittest 폴백 경로 양쪽에서 같은 결과로 통과한다.
   **개수와 통과 여부는 `bash tests/run-all.sh` 의 출력이 정본이다** — 여기에 수치를 복사하면 다음 커밋에 낡는다.
-- 커버리지 게이트의 판정 경로: 합성 pytest-cov `TOTAL … 85%` 출력을 **실제 서브프로세스로** 돌려
-  임계 미달 → must-pass FAIL, 파싱 불가·타임아웃 → INCONCLUSIVE 로 집계까지 이어지는 것을 확인했다.
 - 빈 git 레포에 `install.sh` → `sdd doctor` 클린 설치 E2E, 재실행 멱등성(신규 0 / 갱신 0 / 전부 변경없음),
   사용자 수정본 충돌 시 `.sdd-new` 병기, `install.sh` 의 exit 2/4 실측.
   **설치 파일 수와 검사 판정은 `install.sh` 의 요약 줄과 `/sdd:doctor` 출력이 정본이다** —
@@ -290,9 +288,10 @@ Claude Code 를 그 레포에서 열고:
 - test-lease(docker 스위트 직렬화)의 실제 경합·teardown. 이 머신에 compose 스위트가 없어 코드 검토까지만 했다.
 - `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP` 을 올리면 실제로 먹는지. 가정이 틀리면 방향은 항상 '더 일찍 멈춤'(안전)이다.
 - plannotator 탐지의 **참(true) 경로**. 이 머신에 설치되어 있지 않아 거짓 경로만 실행했다. 미탐의 결과는 네이티브 리뷰이고 게이트가 열리지는 않는다.
-- 커버리지 게이트를 **진짜 커버리지 도구로** 돌린 적은 없다. 이 머신에 `pytest-cov`·`coverage` 가 없어
-  출력 형식을 합성해 검증했다. 그래서 기본값은 `enabled: false` 다 — 켜는 순간 `cmd`/`regex` 가
-  당신 프로젝트에서 맞는지는 당신이 한 번 확인해야 한다(틀리면 PASS 가 아니라 INCONCLUSIVE 로 떨어진다).
+- 커버리지 전용 게이트는 **제거했다.** 진짜 커버리지 도구로 돌린 적이 한 번도 없었고(이 머신에
+  `pytest-cov`·`coverage` 가 없어 출력 형식을 합성해 검증했다) 3 feature 6회 실행 전부 SKIPPED 였다.
+  임계는 `verify.batch` 의 `pytest --cov --cov-fail-under=N` 으로 건다 — 그 경로는 실런에서 실제로
+  돌았다. 남은 옛 config 키는 `sdd doctor` 가 경고한다.
 - 네이티브 `/code-review`·`/security-review` 를 **실제로 호출한 적은 없다.** 배선된 것은 호출 시점(커맨드 산문)과
   `sdd doctor` 의 정보성 검사뿐이다. 두 커맨드는 CLI 내장이라 파일로는 존재 확인이 불가능하다.
 

@@ -176,13 +176,11 @@ class TemplateTree(unittest.TestCase):
             self.assertIn("test_lease", item)
         self.assertTrue(str(cfg["verify"].get("final") or "").strip(),
                         "verify.final 이 없으면 최종 독립 패스가 항상 건너뛰어진다 (D-32)")
-        cov = cfg["verify"]["coverage"]
-        self.assertIs(False, cov["enabled"],
-                      "커버리지 게이트는 기본 OFF 여야 한다 — 도구가 없는 프로젝트에서 "
-                      "조용히 실패하는 것이 침묵 강등이다")
-        self.assertTrue(str(cov["cmd"]).strip(), "켤 때 쓸 cmd 예시가 비어 있다")
-        self.assertIsInstance(cov["min"], (int, float))
-        re.compile(cov["regex"])   # 컴파일되지 않는 기본 정규식은 게이트를 통째로 무결론으로 만든다
+        # 커버리지 게이트는 제거됐다(미실증 자산 — 진짜 pytest-cov 출력으로 돌린 적이 없었다).
+        # 임계 강제는 `verify.batch` 의 `--cov-fail-under` 로 한다. 템플릿에 키가 되살아나면
+        # `doctor` 의 `config:retired` 검사와 정면으로 어긋나므로 여기서 막는다.
+        self.assertNotIn("coverage", cfg["verify"],
+                         "은퇴한 verify.coverage 가 템플릿에 되살아났다")
         frag = (TPL / ".gitignore.fragment").read_text(encoding="utf-8").splitlines()
         self.assertEqual(["# >>> sdd v2 >>>", "# <<< sdd v2 <<<"], [frag[0], frag[-1]])
         self.assertIn(".sdd/", frag)

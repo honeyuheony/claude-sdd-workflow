@@ -3,8 +3,6 @@
 레이어 1 (결정적 배치) — 독립 read-only 체크를 **한 페이즈에 병렬**로 돌린다.
   `&&` 로 잇지 않는다(단축 평가는 뒤 항목의 실패를 통째로 가린다). `&` 로 인터리브하지도
   않는다. 항목마다 **별도 프로세스 + 별도 로그 파일**이며, 실패해도 나머지가 전부 돈다.
-  `config.verify.coverage.enabled` 면 커버리지 명령도 같은 페이즈에서 돌고, 출력에서 뽑은
-  퍼센트가 `min` 미달이면 **must-pass AC 실패**로 집계에 들어간다(파싱 실패는 INCONCLUSIVE).
 레이어 2 (AC 러너) — AC 의 `verify:` 를 돌려 `expect_exit` 와 비교한다. 어서션 0건 /
   매칭 파일 0건이면 **PASS 가 아니라 INCONCLUSIVE** 다 (A11: 0 == 0 은 공허한 비교).
 
@@ -44,12 +42,7 @@ VACUOUS_PATTERNS: Tuple[str, ...] = (
 _RUNNER_HINTS = ("pytest", "unittest", "ruff", "mypy", "jest", "vitest",
                  "go test", "cargo test", "npm test", "tox")
 
-# 커버리지 게이트. pytest-cov 의 `TOTAL ... NN%` 줄이 기본형이고 `config.verify.coverage.regex`
-# 로 덮을 수 있다. 첫 캡처 그룹이 퍼센트 숫자여야 한다.
-DEFAULT_COVERAGE_REGEX = r"^TOTAL\s+.*?(\d+(?:\.\d+)?)%"
-COVERAGE_NAME = "coverage"          # 배치 항목 이름 == 로그 파일 이름
-COVERAGE_AC_ID = "COVERAGE"         # 집계에 넘길 합성 must-pass AC 의 id
-COVERAGE_SKIPPED = "SKIPPED"        # run_acs 의 미선택 AC 와 같은 문자열을 쓴다
+SKIPPED = "SKIPPED"                 # `--only-ac` 로 선택되지 않아 돌지 않은 AC
 
 # ── Baseline-attribution 의 출처 ────────────────────────────────────────────
 # 이 섹션은 오래도록 출처 없이 `Resolved (0) / Persisting (0) / Regression (0)` 을 냈다.
@@ -159,13 +152,6 @@ def batch(items: Sequence[Any], *, root: str, feature: str = "", fresh: bool = F
         spec["name"] = spec.get("name") or "batch-%02d" % index
         normalized.append(spec)
 
-    # 커버리지 게이트도 독립 read-only 체크다 — 같은 페이즈에서 같은 방식으로 돈다.
-    cov_cfg = dict((cfg.get("verify") or {}).get("coverage") or {})
-    cov_cmd = str(cov_cfg.get("cmd") or "").strip()
-    if cov_cfg.get("enabled") and cov_cmd:
-        normalized.append({"cmd": cov_cmd, "test_lease": False, "name": COVERAGE_NAME,
-                           "timeout_s": timeout_s, "expect_exit": 0})
-
     def one(spec: Dict[str, Any]) -> Dict[str, Any]:
         res = run(str(spec["cmd"]), root=where, feature=feature,
                   test_lease=bool(spec.get("test_lease")), fresh=fresh, run_id=run_id,
@@ -179,17 +165,9 @@ def batch(items: Sequence[Any], *, root: str, feature: str = "", fresh: bool = F
     if normalized:
         with ThreadPoolExecutor(max_workers=max(1, min(int(ceiling), len(normalized)))) as pool:
             results = list(pool.map(one, normalized))
-    coverage = coverage_verdict(cov_cfg,
-                                next((r for r in results
-                                      if r.get("name") == COVERAGE_NAME), None))
     degradations = [d for r in results for d in r.get("degradations", [])]
-    degradations += list(coverage.get("degradations") or [])
     failed = [r["name"] for r in results if not r["ok"]]
-    # exit 0 인데 임계 미달/파싱 불가인 경우 — 명령은 성공했지만 게이트는 실패다.
-    if coverage["enabled"] and coverage["status"] != aggregate.AC_PASS \
-            and COVERAGE_NAME not in failed:
-        failed.append(COVERAGE_NAME)
-    return {"results": results, "ok": not failed, "failed": failed, "coverage": coverage,
+    return {"results": results, "ok": not failed, "failed": failed,
             "degradations": degradations}
 
 
@@ -202,8 +180,9 @@ def batch_ac_records(result: Dict[str, Any]) -> List[Dict[str, Any]]:
     pytest·ruff·mypy 가 exit 1 이어도 AC 만 통과하면 `verdict: PASS` 가 나고
     `/sdd:close` 가 **테스트가 깨진 채로 PR 을 열었다.**
 
-    저지 레이어가 구조적으로 없는 이 하네스에서 배치는 판정의 **절반**이다. 커버리지가
-    이미 "새 스키마가 아니라 AC 레코드 1건" 으로 들어가는 것과 같은 방식을 쓴다.
+    저지 레이어가 구조적으로 없는 이 하네스에서 배치는 판정의 **절반**이다.
+    커버리지 임계도 이 경로로 강제한다 — `verify.batch` 에 `pytest --cov --cov-fail-under=N`
+    을 넣으면 미달이 exit≠0 이 되어 여기서 must-pass FAIL 로 잡힌다.
 
     상태 매핑은 AC 레이어(`run_acs`)와 **같은 규칙**이다. 다르게 하면 같은 명령이 어느
     레이어에 실렸는지에 따라 다른 판정을 받는다.
@@ -211,8 +190,6 @@ def batch_ac_records(result: Dict[str, Any]) -> List[Dict[str, Any]]:
     records: List[Dict[str, Any]] = []
     for item in result.get("results") or []:
         name = str(item.get("name") or "batch")
-        if name == COVERAGE_NAME:
-            continue          # 커버리지는 자기 레코드로 따로 들어간다 — 두 번 세지 않는다
         entry = {"id": "BATCH:%s" % name, "class": "batch", "must_pass": True,
                  "cmd": item.get("cmd"), "log_path": item.get("log_path"),
                  "exit": item.get("exit"), "expect_exit": item.get("expect_exit")}
@@ -232,82 +209,6 @@ def batch_ac_records(result: Dict[str, Any]) -> List[Dict[str, Any]]:
                          reason="exit %s == expect_exit" % item.get("exit"))
         records.append(entry)
     return records
-
-
-# ── 커버리지 게이트 (config.verify.coverage) ────────────────────────────────
-def parse_coverage(output: str, pattern: Optional[str] = None) -> Tuple[Optional[float], str]:
-    """출력에서 커버리지 퍼센트를 뽑는다. 실패는 `(None, 사유)` 다 — 절대 0% 로 접지 않는다.
-
-    기본형은 pytest-cov 의 `TOTAL   123   45   67%` 줄이고, `config.verify.coverage.regex`
-    로 덮을 수 있다(첫 캡처 그룹이 퍼센트). 여러 번 매치되면 **마지막** 값을 쓴다 — 요약 줄이
-    출력 끝에 오기 때문이다.
-    """
-    expr = str(pattern or DEFAULT_COVERAGE_REGEX)
-    try:
-        matches = re.compile(expr, re.M).findall(output or "")
-    except re.error as exc:
-        return None, "coverage.regex 를 컴파일할 수 없다: %r (%s)" % (expr, exc)
-    if not matches:
-        return None, "출력에서 커버리지 퍼센트를 찾지 못했다 (regex %r)" % expr
-    raw = matches[-1]
-    if isinstance(raw, tuple):
-        raw = next((g for g in raw if str(g).strip()), "")
-    try:
-        return float(str(raw).strip().rstrip("%")), ""
-    except ValueError:
-        return None, "커버리지 퍼센트를 숫자로 읽을 수 없다: %r" % raw
-
-
-def coverage_verdict(cov: Optional[Dict[str, Any]],
-                     result: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """`config.verify.coverage` 판정. 그대로 must-pass AC 레코드로 집계에 넘길 수 있다.
-
-    `enabled:false` 가 기본이다 — 커버리지 도구가 없는 프로젝트에서 조용히 실패하면
-    그것이 곧 침묵 강등이다. 켠 뒤에는 **파싱 실패가 PASS 가 아니라 INCONCLUSIVE** 이고
-    (A19: 측정하지 못한 것은 승인이 아니다) 임계 미달은 must-pass FAIL 이다.
-    """
-    cfg = dict(cov or {})
-    entry: Dict[str, Any] = {
-        "id": COVERAGE_AC_ID, "class": "coverage", "must_pass": True,
-        "enabled": bool(cfg.get("enabled")), "cmd": str(cfg.get("cmd") or "").strip(),
-        "min": cfg.get("min"), "percent": None, "exit": None, "log_path": "",
-        "status": aggregate.AC_INCONCLUSIVE, "reason": "", "degradations": []}
-
-    def decide(status: str, reason: str, degrade: bool = False) -> Dict[str, Any]:
-        entry["status"], entry["reason"] = status, reason
-        if degrade:
-            entry["degradations"].append("커버리지 게이트: %s" % reason)
-        return entry
-
-    if not entry["enabled"]:
-        return decide(COVERAGE_SKIPPED, "config.verify.coverage.enabled 가 false 다 — 게이트가 꺼져 있다")
-    if not entry["cmd"]:
-        return decide(aggregate.AC_INCONCLUSIVE,
-                      "coverage.enabled 인데 cmd 가 비어 있다 — 실행하지 못했다", True)
-    minimum = cfg.get("min")
-    if isinstance(minimum, bool) or not isinstance(minimum, (int, float)):
-        return decide(aggregate.AC_INCONCLUSIVE,
-                      "coverage.min 이 숫자가 아니다: %r" % (minimum,), True)
-    if not isinstance(result, dict):
-        return decide(aggregate.AC_INCONCLUSIVE,
-                      "커버리지 명령의 실행 결과가 없다 — 측정되지 않았다", True)
-    entry["exit"] = result.get("exit")
-    entry["log_path"] = result.get("log_path") or ""
-    if entry["exit"] in (EXIT_TIMEOUT, EXIT_LEASE_BUSY, EXIT_SPAWN_FAILED):
-        return decide(aggregate.AC_INCONCLUSIVE,
-                      "커버리지 명령을 실행하지 못했다 (exit %s) — 도구 실패는 승인이 아니다 (A19)"
-                      % entry["exit"], True)
-    if entry["exit"] != 0:
-        return decide(aggregate.AC_FAIL, "커버리지 명령이 exit %s 로 실패했다" % entry["exit"])
-    body = _read_log(entry["log_path"]) or result.get("tail") or ""
-    percent, why = parse_coverage(body, cfg.get("regex"))
-    if percent is None:
-        return decide(aggregate.AC_INCONCLUSIVE, "%s — PASS 가 아니다 (A19)" % why, True)
-    entry["percent"] = percent
-    if percent < float(minimum):
-        return decide(aggregate.AC_FAIL,
-                      "커버리지 %.2f%% < 임계 %.2f%%" % (percent, float(minimum)))
-    return decide(aggregate.AC_PASS, "커버리지 %.2f%% ≥ 임계 %.2f%%" % (percent, float(minimum)))
 
 
 # ── 레이어 2: AC 러너 (A11 공허한 통과 탐지) ────────────────────────────────
@@ -342,7 +243,7 @@ def run_acs(acs: Sequence[Dict[str, Any]], *, root: str, feature: str = "",
                  "log_path": "", "tail": "",
                  "status": aggregate.AC_INCONCLUSIVE, "reason": ""}
         if wanted and ident not in wanted:
-            entry.update(status="SKIPPED", reason="--only-ac 로 선택되지 않았다")
+            entry.update(status=SKIPPED, reason="--only-ac 로 선택되지 않았다")
             results.append(entry)
             continue
         if not ac.get("verify"):
@@ -466,8 +367,7 @@ def baseline_from_tasks(root: str, tasks: Sequence[Any]) -> Dict[str, Any]:
 
 
 def residual_risks(*, degradations: Sequence[Any] = (),
-                   ac_records: Sequence[Any] = (),
-                   coverage: Optional[Dict[str, Any]] = None) -> List[str]:
+                   ac_records: Sequence[Any] = ()) -> List[str]:
     """Residual-risk 섹션에 넣을 항목을 모은다. 원칙 하나: **측정하지 못한 것과 강등된 것.**
 
     `render_verdict` 의 Residual-risk 는 호출부(`runner.cmd_verify`)가 `residual=` 을 아예
@@ -479,7 +379,6 @@ def residual_risks(*, degradations: Sequence[Any] = (),
       - 집계에 넘어간 AC 레코드 중 결론이 안 난 것 — INCONCLUSIVE·UNVERIFIED 는 물론
         `--only-ac` 로 **선택되지 않아 돌지 않은** SKIPPED 도 포함한다. 안 돌린 AC 는
         통과한 AC 가 아니다.
-      - 커버리지 게이트가 SKIPPED(꺼져 있음) 이거나 INCONCLUSIVE(파싱·실행 실패) 인 경우.
 
     FAIL 은 넣지 않는다 — 그것은 잔여 위험이 아니라 판정 그 자체이고 Claim 줄이 이미 말한다.
     """
@@ -498,25 +397,15 @@ def residual_risks(*, degradations: Sequence[Any] = (),
         else:
             add("강등: %s" % item)
 
-    unresolved = (aggregate.AC_INCONCLUSIVE, aggregate.AC_UNVERIFIED, COVERAGE_SKIPPED)
+    unresolved = (aggregate.AC_INCONCLUSIVE, aggregate.AC_UNVERIFIED, SKIPPED)
     for entry in ac_records or ():
         if not isinstance(entry, dict):
             continue
-        if str(entry.get("id") or "") == COVERAGE_AC_ID:
-            continue                        # 커버리지는 아래에서 한 줄로 낸다 — 두 번 세지 않는다
         status = str(entry.get("status") or "")
         if status in unresolved:
             add("%s 미해결(%s): %s" % (entry.get("id") or "AC-?", status,
                                        entry.get("reason") or "사유 없음"))
 
-    if isinstance(coverage, dict) \
-            and str(coverage.get("status") or "") in (COVERAGE_SKIPPED, aggregate.AC_INCONCLUSIVE):
-        reason = " ".join(str(coverage.get("reason") or "사유 없음").split())
-        # 커버리지 INCONCLUSIVE 는 `coverage_verdict` 가 같은 사유로 강등도 함께 올린다.
-        # 두 줄로 내면 같은 말이 두 번 보인다. 꺼져 있을 때(SKIPPED)는 강등이 없으므로
-        # 이 줄이 유일한 통로다.
-        if not any(reason in line for line in risks):
-            add("커버리지 미측정: %s" % reason)
     return risks
 
 

@@ -768,14 +768,10 @@ def cmd_verify(ctx: Ctx) -> Dict[str, Any]:
                 "저지 패널이 이 하네스에 없다 — 판정은 AC 와 배치로만 이뤄졌다. "
                 "루브릭 기반 품질 점수는 이 판정에 포함되지 않는다")
 
-    # 커버리지 게이트는 배치 레이어가 판정하고 여기서 **must-pass AC 로** 집계에 들어간다.
-    # 새 스키마가 아니라 AC 레코드 1건이다 — 임계 미달은 FAIL, 파싱 실패는 INCONCLUSIVE.
-    # 배치 결과도 **must-pass AC 레코드로** 집계에 들어간다. 예전에는 `batch["ok"]` 를
+    # 배치 결과는 **must-pass AC 레코드로** 집계에 들어간다. 예전에는 `batch["ok"]` 를
     # 아무도 소비하지 않아, `verify.batch` 의 pytest 가 exit 1 이어도 AC 만 통과하면
     # PASS 가 났다 — 바로 위 주석이 "AC 와 배치로만 이뤄졌다" 고 말하는데 코드가 배신했다.
-    coverage = batch.get("coverage") or {}
-    ac_records = (list(acs["results"]) + verify.batch_ac_records(batch)
-                  + ([coverage] if coverage.get("enabled") else []))
+    ac_records = list(acs["results"]) + verify.batch_ac_records(batch)
     verdict = aggregate.compute_verdict(ac_records)
     # 증거는 **실제로 실행한 것**이다. `--only-ac` 로 걸러진 AC 는 `verify:` 문자열을 그대로
     # 갖고 있어서(`run_acs` 가 SKIPPED 엔트리에도 `cmd` 를 남긴다) `cmd` 만 보면 통과하는데
@@ -787,7 +783,7 @@ def cmd_verify(ctx: Ctx) -> Dict[str, Any]:
     report: Dict[str, Any] = {
         "schema": SCHEMA, "ok": verdict["verdict"] == aggregate.PASS, "run_id": ctx.run_id,
         "feature": feat, "at": io.now_iso(), "fresh": fresh, "only_ac": only_ac,
-        "verdict": verdict, "batch": batch, "acs": acs, "coverage": coverage,
+        "verdict": verdict, "batch": batch, "acs": acs,
         "budget": ledger.snapshot(),
         "degradations": ctx.degradations + [{"kind": "verify", "message": str(d),
                                              "at": io.now_iso(), "detail": {}}
@@ -807,7 +803,7 @@ def cmd_verify(ctx: Ctx) -> Dict[str, Any]:
             # 섹션이 "(없음)" 으로 렌더되는데, 그것은 아무것도 보지 않고 "잔여 위험이
             # 없다" 고 말하는 침묵 강등이다. 데이터는 전부 이 함수 안에 이미 있었다.
             residual=verify.residual_risks(degradations=report["degradations"],
-                                           ac_records=ac_records, coverage=coverage))
+                                           ac_records=ac_records))
     except verify.EvidenceSchemaViolation as exc:
         # 증거 스키마 위반은 삼키지 않는다 — 렌더 실패가 곧 판정 실패다.
         report["ok"] = False

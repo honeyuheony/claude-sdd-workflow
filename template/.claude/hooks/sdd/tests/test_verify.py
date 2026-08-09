@@ -320,121 +320,49 @@ class TestBatchLayerReachesTheVerdict(SddTestCase):
         self.assertTrue(report["ok"])
 
 
-class TestCoverageGate(SddTestCase):
-    """커버리지 게이트 — 기본 OFF, 미달은 must-pass FAIL, 파싱 실패는 INCONCLUSIVE (A19)."""
+class TestCoverageThresholdViaBatch(SddTestCase):
+    """커버리지 임계는 **`verify.batch` 로** 강제한다 — 전용 게이트는 제거됐다.
 
-    #: pytest-cov `--cov-report=term` 요약의 실제 형태.
-    TERM_REPORT = (r"Name             Stmts   Miss  Cover\n"
-                   r"------------------------------------\n"
-                   r"src/a.py            40      6    85%\n"
-                   r"------------------------------------\n"
-                   r"TOTAL               40      6    85%\n")
+    왜 지웠나: `config.verify.coverage` 게이트는 코드·테스트·문서 약 270줄이었는데
+    **한 번도 실증되지 않았다.** README 가 스스로 적었듯 진짜 커버리지 도구로 돌린 적이 없고
+    (pytest-cov 출력을 합성 문자열로 흉내 내 검증했다), 3 feature 6회 실행 전부 SKIPPED 였다.
+    동작한다는 보장이 없는 fail-closed 는 fail-closed 가 아니라 **안전하다는 착각**이다.
+
+    이 테스트가 이주 경로가 실제로 동작함을 못박는다. `--cov-fail-under` 는 미달일 때
+    **exit≠0** 을 내므로 배치가 그것을 must-pass AC FAIL 로 바꾸고 집계가 FAIL 로 접는다 —
+    전용 게이트가 하던 차단과 같다. 잃는 것은 라벨 입도뿐이다(미달/타임아웃/파싱실패가
+    전부 FAIL 로 모인다. 전에는 뒤 둘이 INCONCLUSIVE 였다).
+    """
 
     def setUp(self):
         super().setUp()
-        self.root = make_project(self.tmpdir, "proj")
+        self.root = self.project(git_init=False)
 
-    def cfg(self, **over):
-        base = {"enabled": True, "cmd": "printf '%s' \"%s\"" % ("%b", self.TERM_REPORT),
-                "min": 80, "regex": verify.DEFAULT_COVERAGE_REGEX}
-        base.update(over)
-        return {"verify": {"coverage": base}}
-
-    # ── 파서 ────────────────────────────────────────────────────────────────
-    def test_parses_pytest_cov_total_line(self):
-        percent, why = verify.parse_coverage(self.TERM_REPORT.replace(r"\n", "\n"))
-        self.assertEqual(85.0, percent)
-        self.assertEqual("", why)
-
-    def test_parses_fractional_percent(self):
-        percent, _ = verify.parse_coverage("TOTAL     100     3   96.5%")
-        self.assertEqual(96.5, percent)
-
-    def test_unparseable_output_is_a_reason_never_zero(self):
-        percent, why = verify.parse_coverage("모든 테스트 통과")
-        self.assertIsNone(percent)                 # 0.0 으로 접으면 무조건 FAIL 이 된다
-        self.assertIn("찾지 못했다", why)
-
-    def test_regex_is_overridable_from_config(self):
-        percent, _ = verify.parse_coverage("lines......: 73.4% (11 of 15 lines)",
-                                           r"lines\.+:\s*(\d+(?:\.\d+)?)%")
-        self.assertEqual(73.4, percent)
-
-    def test_broken_regex_is_reported_not_raised(self):
-        percent, why = verify.parse_coverage("TOTAL 90%", "(unclosed")
-        self.assertIsNone(percent)
-        self.assertIn("컴파일할 수 없다", why)
-
-    # ── 배치 통합 ───────────────────────────────────────────────────────────
-    def test_disabled_by_default_and_runs_nothing(self):
-        """도구가 없는 프로젝트에서 조용히 실패하면 안 된다 — 기본은 꺼짐이다."""
-        out = verify.batch(["printf ok"], root=self.root)
-        self.assertFalse(out["coverage"]["enabled"])
-        self.assertEqual(verify.COVERAGE_SKIPPED, out["coverage"]["status"])
-        self.assertTrue(out["ok"])
-        self.assertEqual([], [r["name"] for r in out["results"]
-                              if r["name"] == verify.COVERAGE_NAME])
-
-    def test_above_threshold_passes(self):
-        out = verify.batch([], root=self.root, config=self.cfg())
-        self.assertEqual(aggregate.AC_PASS, out["coverage"]["status"])
-        self.assertEqual(85.0, out["coverage"]["percent"])
-        self.assertTrue(out["ok"])
-        self.assertTrue(os.path.isfile(out["results"][0]["log_path"]))
-
-    def test_below_threshold_is_a_must_pass_failure(self):
-        out = verify.batch([], root=self.root, config=self.cfg(min=90))
-        cov = out["coverage"]
-        self.assertEqual(aggregate.AC_FAIL, cov["status"])
-        self.assertTrue(cov["must_pass"])
-        self.assertIn("85.00%", cov["reason"])
+    def test_threshold_failure_becomes_a_must_pass_ac_failure(self):
+        """미달 = exit≠0 → BATCH AC 가 FAIL → 집계 FAIL. 전용 게이트 없이 그대로 막힌다."""
+        out = verify.batch([{"cmd": "sh -c 'printf \"TOTAL 12 5 58%%\"; exit 1'",
+                             "test_lease": False}], root=self.root)
         self.assertFalse(out["ok"])
-        self.assertIn(verify.COVERAGE_NAME, out["failed"])
-        verdict = aggregate.compute_verdict([cov])
+        records = verify.batch_ac_records(out)
+        self.assertEqual([aggregate.AC_FAIL], [r["status"] for r in records])
+        self.assertTrue(records[0]["must_pass"])
+        verdict = aggregate.compute_verdict(records)
         self.assertEqual(aggregate.FAIL, verdict["verdict"])
         self.assertEqual("must-pass-fail", verdict["step"])
-        self.assertEqual([verify.COVERAGE_AC_ID], verdict["must_pass_failures"])
 
-    def test_unparseable_output_is_inconclusive_not_pass(self):
-        """exit 0 이어도 퍼센트를 못 읽으면 통과가 아니다 (A19)."""
-        out = verify.batch([], root=self.root, config=self.cfg(cmd="printf 'all good'"))
-        cov = out["coverage"]
-        self.assertEqual(aggregate.AC_INCONCLUSIVE, cov["status"])
-        self.assertEqual(0, cov["exit"])
-        self.assertFalse(out["ok"])
-        self.assertTrue(any("커버리지 게이트" in d for d in out["degradations"]))
-        verdict = aggregate.compute_verdict([cov])
-        self.assertEqual(aggregate.INCONCLUSIVE, verdict["verdict"])
-        self.assertEqual("must-pass-inconclusive", verdict["step"])
+    def test_threshold_pass_does_not_block(self):
+        out = verify.batch([{"cmd": "printf 'TOTAL 12 1 92%%'", "test_lease": False}],
+                           root=self.root)
+        self.assertTrue(out["ok"])
+        self.assertEqual(aggregate.PASS,
+                         aggregate.compute_verdict(verify.batch_ac_records(out))["verdict"])
 
-    def test_failing_command_is_a_failure_not_a_silent_skip(self):
-        out = verify.batch([], root=self.root, config=self.cfg(cmd="sh -c 'printf boom; exit 2'"))
-        self.assertEqual(aggregate.AC_FAIL, out["coverage"]["status"])
-        self.assertIn("exit 2", out["coverage"]["reason"])
-        self.assertIn(verify.COVERAGE_NAME, out["failed"])
-
-    def test_timeout_is_inconclusive_not_fail(self):
-        """타임아웃은 '측정하지 못함'이다 — 코드가 틀렸다는 주장이 아니다."""
-        out = verify.batch([], root=self.root, config=self.cfg(cmd="sleep 5"), timeout_s=0.3)
-        self.assertEqual(aggregate.AC_INCONCLUSIVE, out["coverage"]["status"])
-        self.assertEqual(verify.EXIT_TIMEOUT, out["coverage"]["exit"])
-
-    def test_enabled_without_cmd_is_inconclusive_with_degradation(self):
-        out = verify.batch([], root=self.root, config=self.cfg(cmd="  "))
-        self.assertEqual(aggregate.AC_INCONCLUSIVE, out["coverage"]["status"])
-        self.assertTrue(out["coverage"]["degradations"])
-        self.assertFalse(out["ok"])
-
-    def test_non_numeric_min_is_inconclusive(self):
-        out = verify.batch([], root=self.root, config=self.cfg(min="80%"))
-        self.assertEqual(aggregate.AC_INCONCLUSIVE, out["coverage"]["status"])
-        self.assertIn("숫자가 아니다", out["coverage"]["reason"])
-
-    def test_coverage_runs_alongside_other_batch_items(self):
-        out = verify.batch(["printf one", "printf two"], root=self.root, config=self.cfg())
-        names = sorted(r["name"] for r in out["results"])
-        self.assertEqual(["batch-00", "batch-01", verify.COVERAGE_NAME], names)
-        self.assertEqual(3, len({r["log_path"] for r in out["results"]}))
+    def test_batch_result_has_no_coverage_key(self):
+        """제거가 실제로 이뤄졌는지 — 리포트 스키마에서 사라져야 한다."""
+        out = verify.batch([], root=self.root)
+        self.assertNotIn("coverage", out)
+        self.assertFalse(hasattr(verify, "coverage_verdict"))
+        self.assertFalse(hasattr(verify, "parse_coverage"))
 
 
 class TestBaselineFromChildResults(SddTestCase):

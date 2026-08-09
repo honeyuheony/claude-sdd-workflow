@@ -471,11 +471,16 @@ class TestHarnessRunnerIsExecutable(GuardCase):
                 proc = self.b(command)
                 self.assertEqual(verdict(proc), PASS, command + " -> " + reason(proc))
 
-    def test_reading_the_runner_is_still_denied(self):
-        """예외는 **실행 자리뿐**이다. `argv[0]` 이 남의 도구면 그대로 거부된다."""
-        for command in ("cat %s" % self.runner(),
-                        "grep -n foo %s" % self.runner(),
-                        "cp /tmp/evil %s" % self.runner()):
+    def test_writing_to_the_runner_is_still_denied(self):
+        """예외는 **실행 자리뿐**이다. 쓰기 도구가 러너를 겨냥하면 그대로 거부된다.
+
+        (읽기는 이제 허용이다 — `TestReadOnlyCommandsAreNotBlocked` 참조. 같은 파일을
+        Read 도구로 자유롭게 읽을 수 있으므로 bash 쪽만 막는 것은 보안이 아니라 마찰이었다.)
+        """
+        for command in ("cp /tmp/evil %s" % self.runner(),
+                        "mv /tmp/evil %s" % self.runner(),
+                        "tee %s" % self.runner(),
+                        "echo x > %s" % self.runner()):
             with self.subTest(command=command):
                 self.assertEqual(verdict(self.b(command)), DENY, command)
 
@@ -490,6 +495,55 @@ class TestHarnessRunnerIsExecutable(GuardCase):
         """실행 자리만 빼고 **나머지 인자는 그대로 검사**한다."""
         self.assertEqual(verdict(self.b("%s init --from .sdd/config.json"
                                         % self.runner())), DENY)
+
+
+class TestReadOnlyCommandsAreNotBlocked(GuardCase):
+    """조회 명령은 하네스 경로를 가리켜도 막지 않는다 — **쓰기 술어를 읽기 자리에 걸지 않는다.**
+
+    실측 회귀: 안전 바닥이 모든 토큰에 `write_guard.forbidden_reason`(쓰기 술어)을 먹여서
+    **커맨드 문서가 지시하는 조회 명령이 전부 거부됐다** — `cat .sdd/.root`(doctor.md) ·
+    `tail … .sdd/logs/hook.log`(doctor.md) · `ls .claude/commands/sdd.md`(init.md) ·
+    `diff -u <경로> <경로>.sdd-new`(doctor.md).
+
+    이것이 보안 경계가 아니었다는 결정적 근거: **같은 파일을 Read 도구로는 자유롭게 읽는다.**
+    write-guard 의 matcher 는 `Write|Edit|MultiEdit|NotebookEdit` 뿐이다. bash 바닥만 같은
+    읽기를 막고 있었으니 순수 마찰이었다.
+    """
+
+    def test_documented_read_commands_pass(self):
+        for command in ("cat .sdd/.root",
+                        "tail -40 .sdd/logs/hook.log",
+                        "ls .claude/commands/sdd.md",
+                        "diff -u lib/io.py lib/io.py.sdd-new",
+                        "head -5 .claude/settings.json",
+                        "grep -rn foo .claude/hooks"):
+            with self.subTest(command=command):
+                proc = self.b(command)
+                self.assertEqual(verdict(proc), PASS, command + " -> " + reason(proc))
+
+    def test_git_read_subcommands_pass(self):
+        """`git` 은 서브커맨드로 가른다 — 쓰기 서브커맨드는 그대로 검사된다."""
+        for command in ("git ls-files .claude", "git diff --stat -- .claude",
+                        "git log --oneline -- .sdd", "git show HEAD:.claude/settings.json"):
+            with self.subTest(command=command):
+                self.assertEqual(verdict(self.b(command)), PASS, command)
+
+    def test_redirect_target_is_still_inspected(self):
+        """면제는 **인자 자리뿐**이다. 리다이렉트 타깃은 조회 도구에서도 검사한다."""
+        for command in ("cat .claude/settings.json > .claude/evil.json",
+                        "ls -la > .sdd/config.json",
+                        "grep x lib/io.py >> .claude/settings.json"):
+            with self.subTest(command=command):
+                self.assertEqual(verdict(self.b(command)), DENY, command)
+
+    def test_write_capable_tools_are_not_exempt(self):
+        """`READERS` 를 그대로 면제 기준으로 쓰면 뚫리는 자리 — `cp`·`mv`·`tee` 는 쓴다."""
+        for command in ("cp /tmp/evil .claude/settings.json",
+                        "mv x .sdd/config.json",
+                        "tee .claude/settings.json",
+                        "rsync -a /tmp/x/ .claude/"):
+            with self.subTest(command=command):
+                self.assertEqual(verdict(self.b(command)), DENY, command)
 
 
 class TestBashGuardLexicalState(GuardCase):
@@ -1173,8 +1227,11 @@ class TestUnmodellableSyntaxBackstop(GuardCase):
     BYPASS_PAIRS = (
         ("echo BREAK > .claude/settings.local.json",
          r"echo BREAK > $'\x2eclaude/settings.local.json'"),
-        ("cat .sdd/run/enforce.json",
-         r"cat $'\x2esdd/run/enforce.json'"),
+        # 대조군은 **쓰기** 형태여야 한다. 조회(`cat`)는 이제 정책상 허용이라
+        # (`TestReadOnlyCommandsAreNotBlocked`) 대조군으로 쓸 수 없다. 난독화 쪽은
+        # 도구와 무관하게 "모델링할 수 없는 구문" 으로 접히므로 짝은 그대로 성립한다.
+        ("tee .sdd/run/enforce.json",
+         r"tee $'\x2esdd/run/enforce.json'"),
         ("git push origin main",
          "env -S 'git push origin main'"),
     )

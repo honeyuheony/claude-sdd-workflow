@@ -22,6 +22,31 @@ READERS = ("cat", "less", "more", "head", "tail", "cp", "scp", "rsync", "rg", "g
            "fgrep", "awk", "sed", "strings", "xxd", "od", "base64", "tar", "zip", "curl",
            "printenv", "env", "sort", "uniq", "nl", "bat", "jq")
 WRITE_TOOLS = ("tee", "dd", "truncate", "install", "cp", "mv")
+
+#: **쓰기 능력이 전혀 없는** 도구. 이 자리의 인자는 경로 검사에서 면제한다.
+#: `READERS` 를 그대로 쓰면 안 된다 — 거기엔 `cp`·`rsync`·`tar`·`curl` 처럼 **쓰기도 하는**
+#: 것이 섞여 있어서 `cp evil .claude/settings.json` 이 통과한다.
+#:
+#: 왜 면제하나: 안전 바닥은 모든 토큰에 `write_guard.forbidden_reason`(=**쓰기 술어**)을
+#: 먹였다. 그래서 커맨드 문서가 지시하는 조회 명령들이 전부 거부됐다 —
+#: `cat .sdd/.root`(doctor.md) · `tail -40 .sdd/logs/hook.log`(doctor.md) ·
+#: `ls .claude/commands/sdd.md`(init.md) · `diff -u <경로> <경로>.sdd-new`(doctor.md).
+#: 그런데 **같은 파일을 Read 도구로는 자유롭게 읽는다**(write-guard 의 matcher 는
+#: `Write|Edit|MultiEdit|NotebookEdit` 뿐이다). 즉 이 거부는 보안 경계가 아니라 마찰이었다.
+#: 리다이렉트 타깃은 아래에서 **따로** 검사하므로 `cat .claude/x > .claude/y` 는 계속 막힌다.
+#: 뺀 것들과 이유 — 목록에 넣기 전에 **그 도구가 파일을 쓸 수 있는지** 먼저 확인하라:
+#:   `find`  `-exec cp …` 로 임의 명령을 실행한다 (기존 테스트가 실제로 이 구멍을 잡았다)
+#:   `sort`  `-o <파일>` 로 쓴다
+#:   `uniq`  `uniq <입력> <출력>` 의 두 번째 인자가 출력이다
+#:   `cp` `mv` `rsync` `tar` `curl` `sed` `awk`  전부 쓰기 경로가 있다
+READ_ONLY_TOOLS = ("cat", "less", "more", "head", "tail", "rg", "grep", "egrep", "fgrep",
+                   "strings", "xxd", "od", "nl", "bat", "wc", "file",
+                   "stat", "diff", "ls", "basename", "dirname", "realpath", "du")
+
+#: `git` 의 **조회 전용** 서브커맨드. `git` 자체는 쓰기도 하므로 서브커맨드로 가른다.
+#: (`add`·`rm`·`mv`·`checkout`·`restore`·`clean`·`apply`·`reset` 등은 여기 없다.)
+GIT_READ_SUBCMDS = ("status", "log", "show", "diff", "ls-files", "ls-tree", "rev-parse",
+                    "describe", "blame", "cat-file", "shortlog", "rev-list", "grep")
 INTERPRETERS = ("python", "python3", "perl", "ruby", "node", "php")
 GLOBAL_INSTALLERS = {"npm": ("-g", "--global"), "pnpm": ("-g", "--global"),
                      "yarn": ("-g", "--global"), "pip": ("--user",), "pip3": ("--user",)}
@@ -172,7 +197,7 @@ def _is_evidence(ctx: Ctx, resolved: str) -> bool:
 HARNESS_RUNNERS = (".claude/hooks/sdd/sdd", ".claude/hooks/sdd/sdd-hook.sh")
 
 
-def _is_harness_runner(ctx: "Ctx", token: str) -> bool:
+def _is_harness_runner(ctx: "Ctx", token: str, write_guard) -> bool:
     """`argv[0]` 이 하네스 러너인가.
 
     커맨드 문서 8개가 **32곳**에서 `.claude/hooks/sdd/sdd <서브커맨드>` 를 부르라고 지시한다.
@@ -185,12 +210,7 @@ def _is_harness_runner(ctx: "Ctx", token: str) -> bool:
     실행 자리만 예외로 한다. `cat .claude/hooks/sdd/sdd` 는 `argv[0]` 이 `cat` 이므로
     여전히 거부되고, 러너에 넘긴 **인자**도 그대로 검사된다.
     """
-    import os
-    resolved = _resolve(ctx, token)
-    for rel in HARNESS_RUNNERS:
-        if resolved == os.path.realpath(os.path.join(ctx.root, rel)):
-            return True
-    return False
+    return write_guard.repo_rel(ctx.root, _resolve(ctx, token)) in HARNESS_RUNNERS
 
 
 # ── 경로 후보 수집 (안전 바닥 6항이 쓴다) ─────────────────────────────────
@@ -395,8 +415,14 @@ def _floor_protected(info, ctx, seg, shparse, write_guard, leases):
     argv = list(info["argv"] or [])
     # `argv[0]` 은 **실행 대상**이다. 하네스 러너를 부르는 것은 커맨드 문서가 지시하는
     # 정상 경로이므로 실행 자리에서만 뺀다 (`_is_harness_runner` 의 docstring 참조).
-    if argv and _is_harness_runner(ctx, argv[0]):
+    if argv and _is_harness_runner(ctx, argv[0], write_guard):
         argv = argv[1:]
+    # 순수 조회 명령의 인자는 보지 않는다 (`READ_ONLY_TOOLS` 의 docstring 참조).
+    # 리다이렉트 타깃은 바로 아래에서 따로 모으므로 `cat .claude/x > .claude/y` 는 계속 막힌다.
+    tool = str(info.get("tool") or "")
+    if tool in READ_ONLY_TOOLS or (tool == "git"
+                                   and str(info.get("subcmd") or "") in GIT_READ_SUBCMDS):
+        argv = []
     tokens = [t for t in argv if t and not t.startswith("-")]
     tokens += [t for _op, t in shparse.redirects(seg) if t]
     seen = set()

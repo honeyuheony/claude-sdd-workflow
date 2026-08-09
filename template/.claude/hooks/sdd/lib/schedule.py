@@ -117,10 +117,6 @@ def _conflicts(writes: Sequence[str], held: Sequence[str]) -> bool:
         return True
 
 
-#: 슬롯이 더 필요 없는 상태. 여기 있는 태스크는 워크트리를 잡지 않는다.
-_SETTLED = ("done", "done-unverified", "skipped", "adopted", "failed")
-
-
 def dag_width(tasks: Sequence[Dict[str, Any]]) -> int:
     """이 DAG 가 **동시에 쓸 수 있는 슬롯의 최대 개수**.
 
@@ -137,12 +133,13 @@ def dag_width(tasks: Sequence[Dict[str, Any]]) -> int:
     디스패치 시점이고 여기는 boot 시점이라, 미리 빼면 재시도로 티어가 승격될 때 슬롯이
     모자란다. **이 함수는 상한만 좁힌다** — 그것만으로 002·003 이 4 → 2, 4 → 1 이 된다.
     """
-    live = [t for t in tasks or [] if str(t.get("status") or "pending") not in _SETTLED]
-    ids = [str(t.get("tid")) for t in live]
-    if len(ids) <= 1:
-        return len(ids)
-    index = {tid: i for i, tid in enumerate(ids)}
-    n = len(ids)
+    # 종료 상태의 주인은 `state.py` 다 — 사본을 만들면 상태가 하나 늘 때 여기만 놓친다.
+    live = [t for t in tasks or []
+            if str(t.get("status") or "pending") not in state.TERMINAL_STATES]
+    n = len(live)
+    if n <= 1:
+        return n
+    index = {str(t.get("tid")): i for i, t in enumerate(live)}
 
     # 직접 의존 → 도달가능성 (Floyd-Warshall). n 은 태스크 수라 언제나 작다.
     reach = [[False] * n for _ in range(n)]
@@ -607,7 +604,7 @@ class Scheduler:
         # 완전 직렬 DAG 에도 워크트리 4개와 `bootstrap` 4회(`uv sync`, timeout 900s)를 치르고
         # 그중 3개는 한 번도 쓰이지 않는다(003 실측). CEILING 은 여전히 상한이다 — 둘 중 작은 값.
         width = dag_width(self.st.get("tasks") or [])
-        slots = max(1, min(int(first["value"]), width or 1))
+        slots = min(int(first["value"]), width or 1)   # 둘 다 이미 ≥1 이다
         try:
             ensured = pool.ensure(self.root, slots, base, config=self.cfg)
         except pool.PoolError as exc:

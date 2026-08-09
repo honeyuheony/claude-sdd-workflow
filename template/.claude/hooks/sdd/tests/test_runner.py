@@ -114,6 +114,48 @@ class TestUnknownFlagsAreRejected(SddTestCase):
         self.assertEqual({"retry": ["task"]}, payload["detail"]["elsewhere"])
         self.assertIn("--ceiling", payload["error"])
 
+    def test_flag_table_cache_is_keyed_by_source_content(self) -> None:
+        """캐시는 **내용 해시**로 키를 잡는다 — 갈라질 수 없어야 한다.
+
+        `flag_tables()` 는 CLI 호출마다 돌고 파싱이 29ms 다. `sdd status --line` 은
+        **statusline 이 화면 갱신마다** 부르므로 그대로 두면 매 갱신에 그 값이 붙는다.
+        캐시가 갈라지면 이 검사가 "허용된다" 고 거짓말하는데, 그것이 이 검사의 존재
+        이유와 정면으로 어긋난다. 그래서 키를 소스 바이트 해시로 잡는다(`.pyc` 와 같은 원리).
+        """
+        blob, key = self.cli._source_blob()
+        self.assertEqual(len(self.cli.FLAG_SOURCES), len(blob))
+
+        src = os.path.join(HOOKS_DIR, "lib", self.cli.FLAG_SOURCES[0])
+        raw = open(src, "rb").read()
+        try:
+            with open(src, "wb") as handle:
+                handle.write(raw + b"\n# cache key probe\n")
+            _, changed = self.cli._source_blob()
+            self.assertNotEqual(key, changed, "소스가 바뀌었는데 캐시 키가 같다")
+        finally:
+            with open(src, "wb") as handle:
+                handle.write(raw)
+        _, restored = self.cli._source_blob()
+        self.assertEqual(key, restored, "소스를 되돌렸는데 키가 돌아오지 않는다")
+
+    def test_flag_table_cache_round_trips(self) -> None:
+        """캐시에서 읽은 표가 파싱 결과와 같아야 한다 — 다르면 거부 판정이 갈린다."""
+        reads, calls = self.cli.flag_tables()      # 캐시를 채운다
+        again_reads, again_calls = self.cli.flag_tables()
+        self.assertEqual(reads, again_reads)
+        self.assertEqual(calls, again_calls)
+        self.assertIn("cmd_build", reads)
+
+    def test_unreadable_cache_falls_back_to_parsing(self) -> None:
+        """캐시는 **최적화이지 권위가 아니다.** 깨져 있으면 조용히 파싱으로 떨어진다."""
+        _, key = self.cli._source_blob()
+        path = self.cli._cache_path(key)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("{ not json")
+        reads, _calls = self.cli.flag_tables()     # 예외 없이 돌아야 한다
+        self.assertIn("cmd_build", reads)
+
     def test_broken_install_still_emits_json_not_a_traceback(self) -> None:
         """`lib/` 이 없으면 `--help` 도 JSON 으로 실패해야 한다.
 

@@ -96,7 +96,7 @@ def _frontmatter(path: str) -> Dict[str, str]:
     return out
 
 
-def _desc_bytes(base: str, pattern: str) -> int:
+def _desc_bytes(base: str, pattern: str, prefix: str = "") -> int:
     """`base` 아래 frontmatter `description` 의 바이트 합.
 
     **`base` 는 config 디렉토리 기준으로 넘겨라** (`config_dir` 참조). 예전에는 레포 루트와
@@ -105,6 +105,11 @@ def _desc_bytes(base: str, pattern: str) -> int:
     """
     total = 0
     for dirpath, _dirnames, filenames in os.walk(base):
+        # 스킬은 이제 **1단**이라 `<CFG>/skills/` 아래에 남의 스킬도 함께 산다(F-37).
+        # 접두로 거르지 않으면 사용자가 설치한 플러그인·개인 스킬의 description 이
+        # 하네스 예산에 합산되어, **하네스를 아무리 줄여도 못 고치는 FAIL** 이 난다.
+        if prefix and not os.path.basename(dirpath).startswith(prefix):
+            continue
         for name in filenames:
             if pattern == "SKILL.md" and name != "SKILL.md":
                 continue
@@ -258,8 +263,8 @@ RETIRED_CONFIG_KEYS = {
 def _retired_config(ctx: "Ctx") -> Dict[str, Any]:
     """사용자 config 에 남은 은퇴 키를 찾는다. **경고이지 실패가 아니다** — 아무 동작도
     하지 않을 뿐 하네스를 깨뜨리지는 않는다. 다만 조용히 두지는 않는다."""
-    found, hints = [], []
-    for dotted, hint in sorted(RETIRED_CONFIG_KEYS.items()):
+    found = []
+    for dotted in sorted(RETIRED_CONFIG_KEYS):
         node: Any = ctx.cfg
         for part in dotted.split("."):
             node = node.get(part) if isinstance(node, dict) else None
@@ -267,8 +272,8 @@ def _retired_config(ctx: "Ctx") -> Dict[str, Any]:
                 break
         if node is not None:
             found.append(dotted)
-            hints.append("`%s` — %s" % (dotted, hint))
-    return {"found": found, "hints": hints}
+    return {"found": found,
+            "hints": ["`%s` — %s" % (k, RETIRED_CONFIG_KEYS[k]) for k in found]}
 
 
 def _name_conflicts(ctx: "Ctx") -> List[str]:
@@ -436,7 +441,7 @@ def cmd_doctor(ctx: "Ctx") -> Dict[str, Any]:
         n_claude = 0
     # 스킬은 **1단**이다 — `<CFG>/skills/<name>/SKILL.md`. 2단으로 두면 Claude Code 가
     # 발견하지 못한다(공식 문서의 경로 표). 그래서 `sdd-<name>` 접두로 구분한다.
-    n_skill = _desc_bytes(os.path.join(cfg, "skills"), "SKILL.md")
+    n_skill = _desc_bytes(os.path.join(cfg, "skills"), "SKILL.md", prefix="sdd-")
     n_cmd = _desc_bytes(os.path.join(cfg, "commands", "sdd"), "*.md")
     n_agent = _desc_bytes(os.path.join(cfg, "agents", "sdd"), "*.md")
     total = n_claude + n_skill + n_cmd + n_agent + SESSION_START_BUDGET

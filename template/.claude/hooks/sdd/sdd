@@ -18,7 +18,6 @@ exit code: 0 성공 / 1 실패(ok:false) / 2 사용법 / 3 PROJECT 미해석·�
 
 from __future__ import annotations
 
-import ast
 import json
 import os
 import sys
@@ -100,7 +99,52 @@ FLAG_READERS = frozenset(("flag", "opt", "csv", "num"))
 FLAG_SOURCES = ("runner.py", "doctor.py")
 
 
+def _cache_path(key: str) -> str:
+    base = os.environ.get("PYTHONPYCACHEPREFIX") or os.path.join(HERE, "__pycache__")
+    return os.path.join(base, "sdd-flags-%s.json" % key)
+
+
+def _source_blob():
+    """`FLAG_SOURCES` 의 (이름, 본문) 목록과 그 내용 해시. 해시가 캐시 키다."""
+    import hashlib
+    digest = hashlib.blake2b(digest_size=16)
+    blob = []
+    for name in FLAG_SOURCES:
+        path = os.path.join(HERE, "lib", name)
+        with open(path, "rb") as handle:
+            raw = handle.read()
+        digest.update(raw)
+        blob.append((name, raw.decode("utf-8")))
+    return blob, digest.hexdigest()
+
+
+def _cache_read(key: str):
+    """캐시된 두 표. 없거나 깨졌으면 `None` — 호출부가 파싱으로 떨어진다."""
+    try:
+        with open(_cache_path(key), encoding="utf-8") as handle:
+            doc = json.load(handle)
+        return ({k: set(v) for k, v in doc["reads"].items()},
+                {k: set(v) for k, v in doc["calls"].items()})
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _cache_write(key: str, reads, calls) -> "None":
+    """캐시는 **최적화이지 권위가 아니다** — 못 써도 조용히 넘어간다."""
+    path = _cache_path(key)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp%d" % os.getpid()
+        with open(tmp, "w", encoding="utf-8") as handle:
+            json.dump({"reads": {k: sorted(v) for k, v in reads.items()},
+                       "calls": {k: sorted(v) for k, v in calls.items()}}, handle)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
 def _record_call(call, reads: set, calls: set) -> "None":
+    import ast                                  # 캐시 적중 경로에서는 부르지 않는다
     """호출 하나에서 (읽는 플래그 이름, ctx 가 흘러가는 다음 함수 이름) 을 건진다."""
     func = call.func
     first = call.args[0].value if (call.args and isinstance(call.args[0], ast.Constant)
@@ -126,10 +170,19 @@ def flag_tables():
     이름은 클래스를 뗀 짧은 이름으로 묶는다(`Ctx.feature` 도 `_why` 도 그냥 키 하나).
     동명이인이 있으면 허용 집합이 **넓어질 뿐**이라 이 검사는 거짓 거부를 내지 않는다.
 
-    실측(WSL2/py3.12): 두 모듈 파싱 + 1회 순회에 24ms. `sdd status --line` 이 55ms →
-    80ms 가 된다. 캐시를 두지 않는 이유는 캐시가 갈라지는 순간 이 검사가 "허용된다" 고
-    거짓말하기 때문이다 — 이 검사가 존재하는 이유가 정확히 그 거짓말을 없애는 것이다.
+    **소스 내용 해시를 키로 캐시한다.** 파싱은 24ms 이고 이 함수는 CLI 호출마다 도는데,
+    `sdd status --line` 은 **statusline 이 화면 갱신마다 부른다**(81ms → 55ms 차이).
+    캐시가 갈라지면 이 검사가 "허용된다" 고 거짓말한다 — 그것이 이 검사의 존재 이유와
+    정면으로 어긋나므로, 키를 **두 소스 파일의 바이트 해시**로 잡아 갈라질 수 없게 만든다
+    (`.pyc` 가 갈라질 수 없는 것과 같은 원리). 해시 계산은 0.14ms 로 파싱의 1/170 이다.
+    캐시가 깨졌거나 쓸 수 없으면 조용히 파싱으로 떨어진다 — 캐시는 최적화이지 권위가 아니다.
     """
+    blob, key = _source_blob()
+    cached = _cache_read(key)
+    if cached is not None:
+        return cached
+    import ast                                  # 캐시 적중 시에는 import 하지 않는다 (+5ms)
+
     reads, calls = {}, {}
 
     def walk(node, owner):
@@ -143,10 +196,9 @@ def flag_tables():
                 _record_call(child, reads[owner], calls[owner])
             walk(child, owner)
 
-    for name in FLAG_SOURCES:
-        path = os.path.join(HERE, "lib", name)
-        with open(path, encoding="utf-8") as handle:
-            walk(ast.parse(handle.read(), filename=path), None)
+    for name, text in blob:
+        walk(ast.parse(text, filename=name), None)
+    _cache_write(key, reads, calls)
     return reads, calls
 
 

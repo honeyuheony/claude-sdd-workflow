@@ -320,6 +320,15 @@ def assert_evidence(entries: Sequence[Dict[str, Any]]) -> None:
                     "Evidence[%d] 에 %s 가 없다 — 요약은 증거가 아니다" % (index, field))
 
 
+def _fold(text: Any) -> str:
+    """개행·연속 공백을 한 칸으로 접는다.
+
+    markdown 불릿 하나가 여러 줄로 깨지는 것을 막는다 — 강등 메시지와 자식 회신에는
+    예외 문자열이 그대로 실려 오므로 개행이 섞인다.
+    """
+    return " ".join(str(text).split())
+
+
 def baseline_from_tasks(root: str, tasks: Sequence[Any]) -> Dict[str, Any]:
     """완료된 태스크의 자식 회신에서 `baseline_delta` 3집합을 모은다.
 
@@ -356,7 +365,7 @@ def baseline_from_tasks(root: str, tasks: Sequence[Any]) -> Dict[str, Any]:
         seen += 1
         for key in buckets:
             for item in delta.get(key) or ():
-                text = " ".join(str(item).split())
+                text = _fold(item)
                 if text:
                     buckets[key].add(text)
     if not seen:
@@ -385,9 +394,7 @@ def residual_risks(*, degradations: Sequence[Any] = (),
     risks: List[str] = []
 
     def add(line: str) -> None:
-        # 개행이 섞이면 `- ` 불릿 하나가 markdown 에서 여러 줄로 깨진다. 강등 메시지에는
-        # 예외 문자열이 그대로 실려 오므로 공백으로 접는다.
-        text = " ".join(str(line).split())
+        text = _fold(line)
         if text and text not in risks:      # 배치와 AC 러너가 같은 강등을 각각 실어 올 수 있다
             risks.append(text)
 

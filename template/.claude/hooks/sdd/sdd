@@ -5,7 +5,7 @@
 사람이 읽는 진단은 전부 stderr 다. 유일한 예외는 `status --line` 으로, 소비자가
 jq 없는 statusline 셸 스크립트라 한 줄 텍스트를 낸다(`--line --json` 이면 JSON).
 
-exit code: 0 성공 / 1 실패(ok:false) / 2 사용법 / 3 PROJECT 미해석
+exit code: 0 성공 / 1 실패(ok:false) / 2 사용법 / 3 PROJECT 미해석·알 수 없는 플래그
            watch 만: 0 진행 중 / 10 완료 / 20 실패
 
 장시간 작업 폴링 프로토콜 (`--detach`):
@@ -18,6 +18,7 @@ exit code: 0 성공 / 1 실패(ok:false) / 2 사용법 / 3 PROJECT 미해석
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import sys
@@ -77,6 +78,141 @@ COMMANDS = {
 # 사용법 오류로 끊는다 — 조용히 삼키지 않는다) ② 보고서에 `resume: true` 로 남는다.
 RESUME_COMMANDS = frozenset(("build",))
 
+# 디스패처 **자신이** 읽는 플래그. 러너 소스에 소비처가 없으므로 여기가 선언처다.
+# `--detach` 와 `--resume` 은 detachable / RESUME_COMMANDS 로 이미 좁혀지므로 여기 없다.
+DISPATCHER_FLAGS = {
+    "status": frozenset(("json",)),   # `--line --json` 은 main 이 직접 읽는다
+}
+
+# ── 알 수 없는 플래그 거부 (fail-closed) ───────────────────────────────────
+# 예전에는 `parse` 가 무엇이든 받아들였다. 그래서 `sdd build --retry T003` 이 **아무 오류
+# 없이 그냥 빌드**를 돌렸다 — `--retry` 는 `cmd_task` 만 읽는데 `cmd_build` 는 쳐다보지도
+# 않으므로 재시도 요청은 통째로 증발했다. 오타(`--reson`)도 같은 방식으로 침묵 통과했다.
+#
+# 허용 표를 여기 손으로 적지 않는 이유: 표와 소비처는 반드시 갈라지고, 갈라진 표는
+# "허용된다" 고 거짓말한다. 그래서 **소비처에서 뽑는다**. 이 CLI 에서 플래그를 읽는 문법은
+# `ctx.flag/opt/csv/num("이름")` 과 `ctx.args.get("이름")` 둘뿐이고(값도 불리언도 되는
+# `--skip`/`--adopt`/`--retry`/`--consume` 이 후자를 쓴다), ctx 를 소비하는 모듈은
+# `lib/runner.py` 와 `lib/doctor.py` 둘뿐이다(tests/test_runner.py 가 이 전제를 고정한다).
+CTX_NAMES = frozenset(("ctx", "self"))
+FLAG_READERS = frozenset(("flag", "opt", "csv", "num"))
+FLAG_SOURCES = ("runner.py", "doctor.py")
+
+
+def _record_call(call, reads: set, calls: set) -> "None":
+    """호출 하나에서 (읽는 플래그 이름, ctx 가 흘러가는 다음 함수 이름) 을 건진다."""
+    func = call.func
+    first = call.args[0].value if (call.args and isinstance(call.args[0], ast.Constant)
+                                   and isinstance(call.args[0].value, str)) else None
+    if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) \
+            and func.value.id in CTX_NAMES:
+        calls.add(func.attr)                    # `ctx.feature()` — 메서드도 플래그를 읽는다
+        if func.attr in FLAG_READERS and first is not None:
+            reads.add(first)
+    elif isinstance(func, ast.Attribute) and func.attr == "get" \
+            and isinstance(func.value, ast.Attribute) and func.value.attr == "args" \
+            and isinstance(func.value.value, ast.Name) and func.value.value.id in CTX_NAMES:
+        if first is not None:
+            reads.add(first)                    # `ctx.args.get("skip")` — 값/불리언 겸용
+    elif isinstance(func, ast.Name) and any(isinstance(a, ast.Name) and a.id in CTX_NAMES
+                                            for a in call.args):
+        calls.add(func.id)                      # `_why(ctx, ...)` 처럼 ctx 를 넘기는 헬퍼
+
+
+def flag_tables():
+    """`FLAG_SOURCES` 를 읽어 (함수 → 읽는 플래그, 함수 → ctx 를 넘기는 호출) 두 표를 만든다.
+
+    이름은 클래스를 뗀 짧은 이름으로 묶는다(`Ctx.feature` 도 `_why` 도 그냥 키 하나).
+    동명이인이 있으면 허용 집합이 **넓어질 뿐**이라 이 검사는 거짓 거부를 내지 않는다.
+
+    실측(WSL2/py3.12): 두 모듈 파싱 + 1회 순회에 24ms. `sdd status --line` 이 55ms →
+    80ms 가 된다. 캐시를 두지 않는 이유는 캐시가 갈라지는 순간 이 검사가 "허용된다" 고
+    거짓말하기 때문이다 — 이 검사가 존재하는 이유가 정확히 그 거짓말을 없애는 것이다.
+    """
+    reads, calls = {}, {}
+
+    def walk(node, owner):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                reads.setdefault(child.name, set())
+                calls.setdefault(child.name, set())
+                walk(child, child.name)
+                continue
+            if owner and isinstance(child, ast.Call):
+                _record_call(child, reads[owner], calls[owner])
+            walk(child, owner)
+
+    for name in FLAG_SOURCES:
+        path = os.path.join(HERE, "lib", name)
+        with open(path, encoding="utf-8") as handle:
+            walk(ast.parse(handle.read(), filename=path), None)
+    return reads, calls
+
+
+def allowed_flags(reads, calls, handler: str, name: str, detachable: bool):
+    """`cmd_<handler>` 에서 ctx 가 닿는 모든 함수를 따라가 허용 플래그를 모은다.
+
+    `Ctx.__init__` 을 함께 씨앗으로 넣는 이유는 `--run` 이 커맨드와 무관하게 거기서
+    읽히기 때문이다(run_id 해석). 도달할 수 없는 함수의 플래그는 들어오지 않는다.
+    """
+    found, seen, stack = set(), set(), ["cmd_%s" % handler, "__init__"]
+    while stack:
+        node = stack.pop()
+        if node in seen or node not in reads:
+            continue
+        seen.add(node)
+        found |= reads[node]
+        stack.extend(calls[node])
+    found |= DISPATCHER_FLAGS.get(name, frozenset())
+    if detachable:
+        found.add("detach")
+    if name in RESUME_COMMANDS:
+        found.add("resume")
+    return found
+
+
+def _tables_or_fail():
+    """`flag_tables()` 를 이 CLI 의 출력 계약 안에서 부른다.
+
+    `flag_tables` 는 `lib/*.py` 를 **파일로** 읽는다. 그래서 설치가 깨졌거나 `lib/` 가 없으면
+    `FileNotFoundError` 가 그대로 올라오는데, 이 파일은 docstring 첫 줄에서 **stdout 에는
+    JSON 객체 1개만** 낸다고 못박고 있다. 맨 트레이스백은 그 계약 위반이고, 훅·러너를
+    JSON 으로 파싱하는 호출부에서는 파싱 실패로 보인다.
+    `check_flags` 와 `--help` 가 **같은 방어를 공유해야** 한 쪽만 뚫리는 일이 없다.
+    """
+    try:
+        return flag_tables()
+    except Exception as exc:                     # 소스를 못 읽으면 곧 import 도 실패한다
+        fail("허용 플래그를 소스에서 읽을 수 없다: %s" % exc, 1)
+
+
+def check_flags(args, name: str, handler: str, detachable: bool) -> "None":
+    """알 수 없는 플래그면 exit 3 + JSON 1개로 끊는다. `--` 뒤 토큰은 보지 않는다."""
+    reads, calls = _tables_or_fail()
+    if "cmd_%s" % handler not in reads:
+        fail("내부 오류: cmd_%s 를 %s 에서 찾지 못했다" % (handler, "/".join(FLAG_SOURCES)), 1)
+    allowed = allowed_flags(reads, calls, handler, name, detachable)
+    unknown = sorted(key for key in args if key not in allowed)
+    if not unknown:
+        return
+    # 어느 커맨드가 그 플래그를 실제로 갖는지까지 알려준다 — `--retry` 를 build 에 붙이는
+    # 것이 이 버그의 원형이었고, 사용자가 알아야 할 답은 "task 로 가라" 하나였다.
+    elsewhere = {}
+    for other, (other_handler, other_detach) in sorted(COMMANDS.items()):
+        if other == name:
+            continue
+        owns = allowed_flags(reads, calls, other_handler, other, other_detach)
+        for key in unknown:
+            if key in owns:
+                elsewhere.setdefault(key, []).append(other)
+    hints = ["`--%s` 는 %s 에 있다" % (key, ", ".join("`sdd %s`" % c for c in where))
+             for key, where in sorted(elsewhere.items())]
+    fail("`sdd %s` 가 모르는 플래그다: %s. 허용: %s%s"
+         % (name, ", ".join("--%s" % k for k in unknown),
+            ", ".join("--%s" % f for f in sorted(allowed)) or "(없음)",
+            (". " + " / ".join(hints)) if hints else ""),
+         3, command=name, unknown=unknown, allowed=sorted(allowed), elsewhere=elsewhere)
+
 
 def emit(payload: dict, code: int = 0) -> "None":
     sys.stdout.write(json.dumps(payload, ensure_ascii=False, default=str))
@@ -134,6 +270,13 @@ def main(argv) -> "None":
         handler, positional = "detect", positional[1:]
     elif name == "init" and positional:
         fail("`sdd init` 또는 `sdd init detect` 만 지원한다", 2, given=positional)
+    if args.get("help"):
+        # 예전에는 `sdd build --help` 가 **빌드를 돌렸다**. 도움말은 도움말만 낸다.
+        reads, calls = _tables_or_fail()
+        allowed = sorted(allowed_flags(reads, calls, handler, name, detachable))
+        fail("사용법: sdd %s [%s]" % (name, " | ".join("--%s" % f for f in allowed) or "옵션 없음"),
+             2, command=name, allowed=allowed)
+    check_flags(args, name, handler, detachable)
 
     try:
         from lib import project, runner

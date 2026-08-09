@@ -14,6 +14,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -77,6 +78,113 @@ class TestArgParser(unittest.TestCase):
         # 로 찾으므로 재노출이 끊기면 `sdd doctor` 가 통째로 사라진다.
         self.assertIs(doctor.cmd_doctor, runner.cmd_doctor)
         self.assertIs(doctor.cmd_update, runner.cmd_update)
+
+
+class TestUnknownFlagsAreRejected(SddTestCase):
+    """알 수 없는 플래그는 침묵 무동작이 아니라 거부다.
+
+    회귀 원형: `sdd build --retry T003`. `--retry` 는 `cmd_task` 만 읽는데 `cmd_build` 는
+    쳐다보지도 않아, **아무 오류 없이 그냥 빌드가 돌았다**. 사용자는 재시도를 요청했다고
+    믿는다. 오타(`--reson`)도 같은 경로로 전부 통과했다.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.cli = load_cli()
+        self.reads, self.calls = self.cli.flag_tables()
+
+    def allowed(self, name: str) -> set:
+        handler, detachable = self.cli.COMMANDS[name]
+        return self.cli.allowed_flags(self.reads, self.calls, handler, name, detachable)
+
+    def run_cli(self, root, *argv):
+        environ = dict(os.environ)
+        environ.pop("SDD_PROJECT_DIR", None)
+        environ["SDD_AUTONOMY"] = "assist"
+        return subprocess.run([sys.executable, CLI_PATH] + list(argv), cwd=root, env=environ,
+                              capture_output=True, text=True, timeout=120)
+
+    def test_foreign_flag_from_another_command_is_rejected(self) -> None:
+        proc = self.run_cli(self.project(), "build", "--retry", "T003")
+        self.assertEqual(3, proc.returncode, proc.stdout)
+        payload = json.loads(proc.stdout)
+        self.assertFalse(payload["ok"])
+        self.assertEqual(["retry"], payload["detail"]["unknown"])
+        # 사용자가 바로 고칠 수 있어야 한다: 어디로 가야 하는지까지 말한다.
+        self.assertEqual({"retry": ["task"]}, payload["detail"]["elsewhere"])
+        self.assertIn("--ceiling", payload["error"])
+
+    def test_broken_install_still_emits_json_not_a_traceback(self) -> None:
+        """`lib/` 이 없으면 `--help` 도 JSON 으로 실패해야 한다.
+
+        실측 회귀: `--help` 분기만 `flag_tables()` 를 맨몸으로 불러 `FileNotFoundError`
+        트레이스백이 stdout 을 비운 채 exit 1 로 끝났다. 이 파일은 docstring 첫 줄에서
+        **stdout 에는 JSON 객체 1개만** 낸다고 못박고 있고, 호출부는 그것을 파싱한다.
+        `check_flags` 에는 방어가 있었으므로 **한 쪽만 뚫린** 형태였다.
+        """
+        root = self.project()
+        lone = os.path.join(root, "sdd")           # lib/ 이 곁에 없는 사본
+        shutil.copyfile(CLI_PATH, lone)
+        for argv in (["build", "--help"], ["build", "--retry", "T003"]):
+            with self.subTest(argv=argv):
+                proc = subprocess.run([sys.executable, lone] + argv, cwd=root,
+                                      capture_output=True, text=True, timeout=120)
+                self.assertNotIn("Traceback", proc.stderr, proc.stderr)
+                payload = json.loads(proc.stdout)  # 파싱 실패하면 그 자체가 계약 위반이다
+                self.assertFalse(payload["ok"])
+                self.assertIn("허용 플래그를 소스에서 읽을 수 없다", payload["error"])
+
+    def test_typo_flag_is_rejected(self) -> None:
+        proc = self.run_cli(self.project(), "build", "--reson", "왜")
+        self.assertEqual(3, proc.returncode, proc.stdout)
+        self.assertEqual(["reson"], json.loads(proc.stdout)["detail"]["unknown"])
+
+    def test_valid_invocation_still_passes(self) -> None:
+        """거부가 정상 명령까지 끊으면 그건 고친 게 아니라 부순 것이다."""
+        root = self.project()
+        proc = self.run_cli(root, "status", "--line", "--json")
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        self.assertTrue(json.loads(proc.stdout)["ok"])
+        aborted = self.run_cli(root, "build", "--abort")
+        self.assertEqual(0, aborted.returncode, aborted.stdout + aborted.stderr)
+
+    def test_passthrough_after_double_dash_is_never_inspected(self) -> None:
+        """`--` 뒤는 남의 명령줄이다. 거기 있는 `--retry` 를 우리 플래그로 읽지 않는다."""
+        args, _pos, rest = self.cli.parse(["run", "--", "pytest", "--retry", "3"])
+        self.assertEqual({}, args)
+        self.assertEqual(["pytest", "--retry", "3"], rest)
+
+    def test_documented_invocations_are_all_allowed(self) -> None:
+        """README·커맨드 마크다운·훅 복구 문구가 인쇄하는 조합이 거부되면 안 된다."""
+        for name, flags in (("build", ("feature", "detach", "resume", "abort", "skip", "reason")),
+                            ("watch", ("run", "timeout")),
+                            ("status", ("json", "line", "why", "feature")),
+                            ("review", ("feature", "gate", "session")),
+                            ("verify", ("feature", "detach", "fresh")),
+                            ("plan-compile", ("feature", "no-write")),
+                            ("doctor", ("repair", "update", "from")),
+                            ("residue", ("consume", "reason")),
+                            ("task", ("skip", "adopt", "retry", "evidence", "reason"))):
+            allowed = self.allowed(name)
+            for flag in flags:
+                self.assertIn(flag, allowed, "sdd %s --%s 가 거부된다" % (name, flag))
+
+    def test_only_the_scanned_modules_consume_ctx_flags(self) -> None:
+        """허용 표는 `FLAG_SOURCES` 만 훑는다. 다른 모듈이 ctx 를 읽기 시작하면 표가 좁아진다.
+
+        좁아진 표는 멀쩡한 플래그를 거부한다 — 이 전제가 깨지는 순간을 여기서 잡는다.
+        """
+        lib_dir = os.path.join(HOOKS_DIR, "lib")
+        offenders = []
+        for name in sorted(os.listdir(lib_dir)):
+            if not name.endswith(".py") or name in self.cli.FLAG_SOURCES:
+                continue
+            with open(os.path.join(lib_dir, name), encoding="utf-8") as handle:
+                text = handle.read()
+            if re.search(r"\bctx\.(?:flag|opt|csv|num|args)\b", text):
+                offenders.append(name)
+        self.assertEqual([], offenders,
+                         "ctx 소비처가 늘었다 — sdd 의 FLAG_SOURCES 에 추가하라")
 
 
 class TestSpawnArgvIsUnambiguous(unittest.TestCase):

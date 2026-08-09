@@ -437,6 +437,78 @@ class TestCoverageGate(SddTestCase):
         self.assertEqual(3, len({r["log_path"] for r in out["results"]}))
 
 
+class TestBaselineFromChildResults(SddTestCase):
+    """Baseline-attribution 은 **자식 회신에서** 온다 — 그리고 출처를 밝힌다.
+
+    실측 회귀: `cmd_verify` 가 `baseline={"base_sha": …}` 를 넘기는데 렌더는
+    `resolved`/`persisting`/`regressions` 를 읽었다. 키가 어긋나 항상 `Regression (0)` 이
+    나왔고, 커밋된 실런 산출물 6건이 전부 그 문자열을 담고 있다 — **측정하지 않은 것을
+    사실 주장으로 렌더한 것이다.** 데이터는 그동안 디스크에 있었다: 자식은
+    `prompts.TASK_RESULT` 가 `baseline_delta` 를 required 로 요구해 반드시 보고하고
+    `schedule._ledger` 가 `result_ref` 가 가리키는 파일에 통째로 쓴다.
+    """
+
+    def child(self, tid, resolved=(), persisting=(), regressions=()):
+        rel = os.path.join(".sdd", "run", "r1", "results", "%s.json" % tid)
+        path = os.path.join(self.root, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({"tid": tid, "result": {"tid": tid, "status": "done",
+                       "baseline_delta": {"resolved": list(resolved),
+                                          "persisting": list(persisting),
+                                          "regressions": list(regressions)}}}, handle)
+        return {"tid": tid, "result_ref": rel}
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.project(git_init=False)
+
+    def test_child_reports_are_unioned_and_labeled_self_reported(self):
+        tasks = [self.child("T001", resolved=["t::a"], persisting=["t::b"]),
+                 self.child("T002", resolved=["t::a"], regressions=["t::c"])]
+        out = verify.baseline_from_tasks(self.root, tasks)
+        self.assertEqual(verify.BASELINE_SELF_REPORTED, out["source"])
+        self.assertEqual(2, out["tasks"])
+        self.assertEqual(["t::a"], out["resolved"])      # 두 태스크가 겹쳐 보고해도 한 번만
+        self.assertEqual(["t::b"], out["persisting"])
+        self.assertEqual(["t::c"], out["regressions"])
+
+    def test_no_child_reply_never_claims_zero(self):
+        """빌드를 안 돌렸으면 `0건` 이 아니라 '측정하지 않았다' 다."""
+        self.assertEqual({"source": verify.BASELINE_NONE},
+                         verify.baseline_from_tasks(self.root, [{"tid": "T001"}]))
+
+    def test_missing_or_broken_result_file_is_not_counted_as_zero(self):
+        for tasks in ([{"tid": "T1", "result_ref": ".sdd/run/r1/results/gone.json"}],
+                      [{"tid": "T2", "result_ref": ""}], []):
+            self.assertEqual(verify.BASELINE_NONE,
+                             verify.baseline_from_tasks(self.root, tasks)["source"])
+
+    def test_render_states_the_source_before_the_numbers(self):
+        tasks = [self.child("T001", regressions=["t::c"])]
+        text = verify.render_verdict(
+            aggregate.compute_verdict([ac("AC-01")]), claim="c",
+            evidence=[{"cmd": "x", "exit": 0, "path": "/p.log", "tail": "ok"}],
+            baseline=verify.baseline_from_tasks(self.root, tasks))
+        section = text.split("## Baseline-attribution")[1].split("## Gaps")[0]
+        self.assertIn("자식이 스스로 보고한 값", section)
+        self.assertLess(section.index("스스로 보고한"), section.index("Resolved"),
+                        "출처가 숫자보다 먼저 와야 한다")
+        self.assertIn("Regression (1): t::c", section)
+        self.assertIn("조용한 수용은 금지", section)
+
+    def test_render_omits_the_counts_when_nothing_was_measured(self):
+        """`Resolved (0)` 은 '셌는데 0' 이라는 뜻이다. 세지 않았으면 그 줄을 내지 않는다."""
+        text = verify.render_verdict(
+            aggregate.compute_verdict([ac("AC-01")]), claim="c",
+            evidence=[{"cmd": "x", "exit": 0, "path": "/p.log", "tail": "ok"}],
+            baseline=verify.baseline_from_tasks(self.root, []))
+        section = text.split("## Baseline-attribution")[1].split("## Gaps")[0]
+        self.assertIn("측정하지 않았다", section)
+        for label in ("Resolved (0)", "Persisting (0)", "Regression (0)"):
+            self.assertNotIn(label, section)
+
+
 class TestVerdictRender(unittest.TestCase):
 
     def verdict(self):

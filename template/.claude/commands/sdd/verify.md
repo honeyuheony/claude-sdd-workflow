@@ -40,6 +40,12 @@ AC 가 0 건이면 PASS 가 아니라 INCONCLUSIVE 다 — `0 == 0` 은 공허�
 must_pass_unresolved}`, `rendered`, `report_path`, `batch`, `acs`, `coverage`, `degradations[]`.
 
 `rendered` 는 **Claim / Evidence / Baseline-attribution / Gaps / Residual-risk** 5섹션이다.
+
+- **Baseline-attribution 은 출처를 먼저 말한다.** 값은 구현 자식의 `TASK_RESULT.baseline_delta`
+  에서 오고(`result_ref` 를 따라간다) 그래서 **자기 신고이지 git 관측이 아니다** — 렌더가 그
+  사실을 숫자 앞에 붙인다. 참조할 빌드 회신이 없으면 `Resolved (0)` 을 내지 않고 "측정하지
+  않았다" 를 명시한다. `(0)` 은 "셌는데 0" 이라는 뜻이므로 세지 않았을 때 쓰면 거짓이다.
+- **Residual-risk 는 강등·미해결 AC·미측정 커버리지**를 싣는다. 비어 있으면 그것이 참이다.
 Evidence 는 명령 원문 + exit + 로그 경로 + tail verbatim 이다. **요약으로 바꿔 옮기지 않는다.**
 
 - `render_error` 가 있으면 증거 스키마 위반이다(`cmd`/`exit`/`path`/`tail` 중 하나라도 없거나

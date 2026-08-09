@@ -51,6 +51,20 @@ COVERAGE_NAME = "coverage"          # 배치 항목 이름 == 로그 파일 이�
 COVERAGE_AC_ID = "COVERAGE"         # 집계에 넘길 합성 must-pass AC 의 id
 COVERAGE_SKIPPED = "SKIPPED"        # run_acs 의 미선택 AC 와 같은 문자열을 쓴다
 
+# ── Baseline-attribution 의 출처 ────────────────────────────────────────────
+# 이 섹션은 오래도록 출처 없이 `Resolved (0) / Persisting (0) / Regression (0)` 을 냈다.
+# 그것은 "회귀가 없다" 가 아니라 "아무것도 보지 않았다" 였고, 읽는 사람은 둘을 구별할 수
+# 없었다. 그래서 **숫자보다 출처를 먼저 말한다.**
+BASELINE_NONE = "none"                  # 셀 것이 없었다 (빌드 회신이 없다)
+BASELINE_SELF_REPORTED = "self-reported"   # 자식이 스스로 보고했다 — git 관측이 아니다
+BASELINE_SOURCES = {
+    BASELINE_NONE:
+        "- 측정하지 않았다 — 이 판정에는 참조할 빌드 회신이 없다. `0건` 을 주장하지 않는다.",
+    BASELINE_SELF_REPORTED:
+        "- ⚠ 아래는 **구현 자식이 스스로 보고한 값**이다 (`TASK_RESULT.baseline_delta`). "
+        "git 으로 관측한 것이 아니므로 자기 신고 이상의 근거가 아니다.",
+}
+
 
 class EvidenceSchemaViolation(Exception):
     """Evidence 섹션이 요약이다. verbatim tail + exit + 경로가 없으면 스키마 위반이다."""
@@ -405,6 +419,52 @@ def assert_evidence(entries: Sequence[Dict[str, Any]]) -> None:
                     "Evidence[%d] 에 %s 가 없다 — 요약은 증거가 아니다" % (index, field))
 
 
+def baseline_from_tasks(root: str, tasks: Sequence[Any]) -> Dict[str, Any]:
+    """완료된 태스크의 자식 회신에서 `baseline_delta` 3집합을 모은다.
+
+    이 데이터는 **이미 디스크에 있다.** 구현 자식은 `prompts.TASK_RESULT` 스키마가
+    `baseline_delta{resolved,persisting,regressions}` 를 **required** 로 요구하므로 반드시
+    보고하고, `schedule._ledger` 가 그 회신을 통째로
+    `.sdd/run/<run_id>/results/<TID>.json` 에 쓰고 `task["result_ref"]` 로 가리킨다.
+    그런데 `cmd_verify` 는 그 파일을 한 번도 읽지 않고 `{"base_sha": …}` 를 넘겼고,
+    렌더는 없는 키를 찾다 실패해 **항상 `Regression (0)` 을 사실로 주장했다.**
+
+    합집합을 쓴다 — 태스크마다 자기가 건드린 범위를 보고하므로 겹치는 항목은 한 번만 센다.
+    정렬은 출력 안정성을 위한 것이다(같은 입력이면 같은 리포트).
+
+    **이 값은 자기 신고다.** `schedule` 이 write-set 을 다룰 때 "자기 신고는 근거가 아니다"
+    라고 못박은 것과 같은 종류이므로, 여기서도 관측으로 위장하지 않는다 —
+    `source` 를 함께 실어 렌더가 그 사실을 먼저 말하게 한다.
+    """
+    buckets: Dict[str, set] = {"resolved": set(), "persisting": set(), "regressions": set()}
+    seen = 0
+    for task in tasks or ():
+        if not isinstance(task, dict):
+            continue
+        ref = str(task.get("result_ref") or "")
+        if not ref:
+            continue
+        # `result_ref` 는 PROJECT 상대 경로다. 절대 경로가 들어와도 join 이 그대로 받는다.
+        payload = io.read_json(os.path.join(root, ref), default=None)
+        if not isinstance(payload, dict):
+            continue                       # 파일이 지워졌거나 깨졌다 — 없는 것으로 센다
+        delta = (payload.get("result") or {}).get("baseline_delta") \
+            if isinstance(payload.get("result"), dict) else None
+        if not isinstance(delta, dict):
+            continue
+        seen += 1
+        for key in buckets:
+            for item in delta.get(key) or ():
+                text = " ".join(str(item).split())
+                if text:
+                    buckets[key].add(text)
+    if not seen:
+        return {"source": BASELINE_NONE}
+    out: Dict[str, Any] = {"source": BASELINE_SELF_REPORTED, "tasks": seen}
+    out.update({key: sorted(value) for key, value in buckets.items()})
+    return out
+
+
 def residual_risks(*, degradations: Sequence[Any] = (),
                    ac_records: Sequence[Any] = (),
                    coverage: Optional[Dict[str, Any]] = None) -> List[str]:
@@ -473,11 +533,19 @@ def render_verdict(verdict: Dict[str, Any], *, claim: str, evidence: Sequence[Di
                   % (entry["cmd"], entry["exit"], entry["path"]),
                   "```", str(entry["tail"]).rstrip(), "```"]
     lines += ["", "## Baseline-attribution"]
-    for name, label in (("resolved", "Resolved"), ("persisting", "Persisting"),
-                        ("regressions", "Regression")):
-        items = list(base.get(name) or [])
-        lines.append("- %s (%d): %s" % (label, len(items), ", ".join(str(i) for i in items)
-                                        or "(없음)"))
+    # **출처를 먼저 말한다.** 이 섹션은 오래도록 `Resolved (0) / Persisting (0) /
+    # Regression (0)` 을 냈는데, 그것은 "회귀가 없다" 가 아니라 "아무것도 보지 않았다" 였다.
+    # 숫자만 있고 출처가 없으면 읽는 사람이 그 둘을 구별할 방법이 없다.
+    note = BASELINE_SOURCES.get(str(base.get("source") or ""))
+    if note:
+        lines.append(note)
+    # 출처가 없을 때는 3줄을 아예 내지 않는다. `Resolved (0)` 은 셌다는 뜻인데 세지 않았다.
+    if str(base.get("source") or "") != BASELINE_NONE:
+        for name, label in (("resolved", "Resolved"), ("persisting", "Persisting"),
+                            ("regressions", "Regression")):
+            items = list(base.get(name) or [])
+            lines.append("- %s (%d): %s" % (label, len(items), ", ".join(str(i) for i in items)
+                                            or "(없음)"))
     if base.get("regressions"):
         lines.append("- ★ Regression 은 되돌려 재확인하거나 `file:line` 으로 보고해야 한다."
                      " 조용한 수용은 금지다.")

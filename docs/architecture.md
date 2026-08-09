@@ -163,6 +163,9 @@ PR 본문에 스킵 목록 강제 게재. **진행은 되되 은폐는 불가.**
 - **최종 패스는 매번 실제로 실행한다(`--fresh`).** 자기가 만든 증거로 자기를 통과시킬 수 없다.
   캐시가 없으므로 "재사용해서 건너뛴다" 는 경로 자체가 없다(§10).
 - 출력은 5섹션 verdict(Claim / Evidence / Baseline-attribution / Gaps / Residual-risk). Evidence 는 verbatim(bounded).
+  Baseline-attribution 은 자식의 `TASK_RESULT.baseline_delta` 합집합이고 **자기 신고임을 라벨로 밝힌다**
+  (git 관측이 아니다 — `schedule` 이 write-set 에서 세운 것과 같은 기준). 회신이 없으면 `0건` 을 주장하지 않고
+  "측정하지 않았다" 를 낸다. Residual-risk 는 강등·미해결 AC·미측정 커버리지에서 온다.
 - `INCONCLUSIVE` 는 PASS 와 등가가 아니다. PASS 아니면 `/sdd:close` 거부.
 
 ### 3.4 `/sdd:close`

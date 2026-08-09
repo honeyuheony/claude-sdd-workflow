@@ -11,6 +11,11 @@
 
 설계 결정의 전문은 [`docs/architecture.md`](docs/architecture.md), 그 근거가 되는 실측 사실은 [`docs/runtime-facts.md`](docs/runtime-facts.md) 에 있다.
 
+**무엇을 위해 만드는가**는 [`specs/_memory/goals.md`](specs/_memory/goals.md) 가 정본이다.
+목표·판정 기준·현재 달성도가 거기 있고, 이 레포에서 작업한다면 **거기부터 읽어라.**
+한 줄로 줄이면: *브레인스토밍 → 계획·리뷰 → 구현 → 검증*이 **명시적 커맨드 호출 없이도
+맥락으로** 이어지되 **가벼울 것**, 그리고 **세션을 지워도 이어갈 수 있을 것**.
+
 ---
 
 ## 무엇을 강제하고, 무엇을 강제하지 않는가
@@ -46,6 +51,7 @@
 | `python3` (3.9+) | 설치가 exit 3 로 중단. 훅·러너 전체가 python3 다 |
 | `claude` 실행파일 | 설치가 exit 4 로 중단. 러너가 자식 프로세스를 못 띄운다 |
 | `uv` / `gh` / `docker` | 없어도 설치된다. `/sdd:doctor` 의 `bin:*` 검사가 셋 다 **WARN** 으로 보고한다. 단 `uv` 부재는 관련 기능 강등이 아니라 **검증 전면 실패**다 — 기본 `config.verify.*` 가 전부 `uv run …` 이라 exit 127 이 된다. uv 를 설치하거나 `.sdd/config.json` 의 verify 명령을 자기 프로젝트 것으로 바꿔라 |
+| **이 레포를 clone 한 경우** | `.claude/settings.json` 만 추적되고 `hooks/`·`scripts/` 는 추적되지 않는다(설치 산출물이라 `.gitignore` 가 뺀다). 즉 clone 직후에는 **훅 배선만 있고 실체가 없다** — 첫 세션의 모든 `PreToolUse` 가 오류를 낸다. 아래 1단계를 먼저 돌려라. 이 레포에서 개발할 때만 해당한다 |
 | **워크스페이스 신뢰 1회 수락** | 설치한 레포에서 Claude Code 를 한 번 대화형으로 열어 신뢰 대화를 수락한다. 안 하면 자식이 뜰 때마다 stderr 에 `Ignoring N permissions.allow entries … this workspace has not been trusted` 가 뜬다. 자식은 `bypassPermissions` 로 뜨므로 치명적이진 않지만 첫 실행 로그의 유일한 붉은 줄이 이것이다 |
 
 ### 1. 설치 — **2단계다.** `install.sh` 하나로는 끝나지 않는다
@@ -310,7 +316,9 @@ Claude Code 를 그 레포에서 열고:
 | [`docs/hooks.md`](docs/hooks.md) | 훅을 고치거나 매처를 바꾸기 전에 |
 | [`docs/runtime-facts.md`](docs/runtime-facts.md) | 설계를 되돌리기 전에. `F-nn` 은 전부 재현 명령이 붙어 있다 |
 | [`docs/migration-from-v1.md`](docs/migration-from-v1.md) | v1(`~/.claude/` 사본) 또는 `.moai/` 프로젝트에서 넘어올 때 |
-| `sdd:*` 스킬 | 작업 중. 사이클 프로토콜·태스크 실행·문제 해결의 단일 소스 |
+| `sdd-*` 스킬 | 작업 중. 사이클 프로토콜·태스크 실행·문제 해결의 단일 소스. **모델이 맥락에 따라 스스로 집어든다** — 이름을 외울 필요는 없다 |
+| [`specs/_memory/goals.md`](specs/_memory/goals.md) | **이 레포에서 작업하기 전에.** 목표와 현재 달성도의 정본 |
+| `specs/_memory/handoff-*.md` | 세션을 이어받을 때. 최신 것부터 읽는다 |
 
 **채택 비용(D-47)**: `/sdd:init` 부터 첫 PR 까지 읽어야 하는 줄 수. 상한 400줄, 초과하면 WARN 이다.
 계산식은 `README.md` 의 Quickstart 절 + `<!-- sdd:required-reading -->` 마커가 있는 `docs/*.md` 전체 + 커맨드 파일 개수다.
@@ -321,13 +329,13 @@ docs 를 필독으로 승격하려면 그 파일 앞 20줄 안에 마커를 넣�
 
 | 재는 곳 | 값 | 왜 |
 |---|---|---|
-| 하네스 레포 — `tests/test_template_tree.py` | **103줄** (Quickstart 95 + 필독 docs 0 + 커맨드 8) | 여기에는 `README.md`·`docs/` 가 있다. **이것이 예산의 권위 있는 수치**다 |
+| 하네스 레포 — `tests/test_template_tree.py` | **104줄** (Quickstart 96 + 필독 docs 0 + 커맨드 8) | 여기에는 `README.md`·`docs/` 가 있다. **이것이 예산의 권위 있는 수치**다 |
 | 설치된 타깃 레포 — `/sdd:doctor` | **8줄** (Quickstart 0 + docs 0 + 커맨드 8) | `install.sh` 는 `README.md`·`docs/` 를 벤더링하지 않는다. 못 잰 항목은 doctor 가 `unmeasured` 로 명시한다 |
 
 즉 타깃 레포의 값은 "읽을 것이 그만큼"이 아니라 **"여기서 잴 수 있는 것이 그것뿐"**이다. 오해를 막으려고
 doctor 메시지에 `— 부분 측정: …` 이 붙는다. `커맨드` 항은 **파일 개수**이지 줄 수가 아니다 —
 커맨드 본문(합계 1,095줄)은 사람이 아니라 모델이 읽으므로 사람의 읽기 비용에 넣지 않는다.
-사람이 실제로 읽는 것은 Quickstart 95줄 + 커맨드 표 1개다.
+사람이 실제로 읽는 것은 Quickstart 96줄 + 커맨드 표 1개다.
 
 **항상 로딩 예산(D-46)**: `CLAUDE.md` 바이트 + 스킬·커맨드·에이전트의 `description` 바이트 +
 SessionStart 주입 예약 2,000 B 의 합이고 **상한은 10,500 B** 다. 상한은 `doctor.ALWAYS_LOADED_MAX` 와

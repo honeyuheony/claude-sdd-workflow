@@ -497,6 +497,75 @@ class TestHarnessRunnerIsExecutable(GuardCase):
                                         % self.runner())), DENY)
 
 
+class TestSessionBriefingTellsTheTruth(GuardCase):
+    """세션 브리핑은 **새 세션이 가장 먼저 보는 화면**이다 — 거짓말하면 안 된다.
+
+    실측 회귀: `.sdd/features/` 는 git 비추적이라 새 체크아웃에서 비어 있고, 그러면
+    `drafting` glob 이 `specs/<f>/plan.md` 만 보고 스냅샷을 보지 않아 **닫힌 feature 를
+    "계획 작성 중" 으로 잡았다.** `/clear` 직후 첫 화면이 `phase: closed` 인 001·002·003 을
+    재개하라며 `/sdd:review` 를 권했다 — 목적 2 의 유일한 진입점이 사용자를 잘못된 행동으로
+    유도한 것이다.
+
+    `events/session.py` 의 **내용**을 검사하는 테스트가 지금까지 0건이었다.
+    """
+
+    EVENT = os.path.join(HOOKS, "events", "session.py")
+
+    def brief(self, root, session_id="probe"):
+        env = dict(os.environ, PYTHONPATH=HOOKS, SDD_PROJECT_DIR=root)
+        proc = subprocess.run([sys.executable, self.EVENT],
+                              input=json.dumps({"cwd": root, "session_id": session_id}),
+                              capture_output=True, text=True, env=env, timeout=60)
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        out = (proc.stdout or "").strip()
+        if not out:
+            return ""
+        return json.loads(out)["hookSpecificOutput"]["additionalContext"]
+
+    def feature(self, root, name, *, phase=None, plan=True):
+        d = os.path.join(root, "specs", name)
+        os.makedirs(d, exist_ok=True)
+        if plan:
+            with open(os.path.join(d, "plan.md"), "w", encoding="utf-8") as handle:
+                handle.write("# %s\n" % name)
+        if phase is not None:
+            with open(os.path.join(d, "state-snapshot.json"), "w", encoding="utf-8") as handle:
+                json.dump({"feature": name, "phase": phase}, handle)
+
+    def test_closed_features_are_not_called_drafting(self):
+        root = self.project()
+        self.feature(root, "001-done", phase="closed")
+        self.feature(root, "002-live")          # 스냅샷 없음 = 진짜 작성 중
+        text = self.brief(root)
+        self.assertNotIn("001-done", text, "끝난 feature 를 재개하라고 권했다")
+        self.assertIn("002-live", text)
+
+    def test_briefing_points_at_the_latest_handoff(self):
+        """진행 중인 작업이 없어도 **이어받을 실마리**는 가리켜야 한다 (목적 2)."""
+        root = self.project()
+        mem = os.path.join(root, "specs", "_memory")
+        os.makedirs(mem, exist_ok=True)
+        for name in ("handoff-2026-01-01.md", "handoff-2026-08-10.md"):
+            with open(os.path.join(mem, name), "w", encoding="utf-8") as handle:
+                handle.write("# %s\n" % name)
+        text = self.brief(root)
+        self.assertIn("handoff-2026-08-10.md", text, "최신 핸드오프를 가리키지 않는다")
+        self.assertNotIn("handoff-2026-01-01.md", text, "낡은 핸드오프를 가리켰다")
+        self.assertIn("진행 중인 작업은 없다", text, "머리말이 실제 상태와 어긋난다")
+
+    def test_silent_when_there_is_nothing_at_all(self):
+        """알릴 것이 정말 없으면 침묵한다 — 빈 화면에 잡음을 넣지 않는다."""
+        self.assertEqual("", self.brief(self.project()))
+
+    def test_budget_is_respected(self):
+        """주입은 상한이 있다. 넘으면 잘리는데, 잘린 브리핑은 거짓이 되기 쉽다."""
+        root = self.project()
+        for i in range(12):
+            self.feature(root, "%03d-live" % i)
+        text = self.brief(root)
+        self.assertLessEqual(len(text.encode("utf-8")), 2000)
+
+
 class TestReadOnlyCommandsAreNotBlocked(GuardCase):
     """조회 명령은 하네스 경로를 가리켜도 막지 않는다 — **쓰기 술어를 읽기 자리에 걸지 않는다.**
 

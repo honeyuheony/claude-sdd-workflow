@@ -49,6 +49,21 @@ def _task_counts(state) -> "tuple":
     return len(tasks), done, failed
 
 
+def _latest_handoff(root: str) -> str:
+    """가장 최신 핸드오프의 레포 상대 경로. 없으면 빈 문자열.
+
+    목적 2("세션을 지워도 이어간다")에서 새 세션이 **가장 먼저 보는 화면**이 이 브리핑이다.
+    진행 중인 feature 가 없다고 침묵하면, 이어받을 실마리가 레포에 있는데도 새 세션은
+    그것을 모른다. 파일명을 약속하지 않고 **glob 의 마지막**을 쓴다 — 이름을 못박으면
+    존재한 적 없는 파일을 가리키는 유령 참조가 또 생긴다(그 전례가 이 레포에 있다).
+    """
+    try:
+        found = sorted(glob.glob(os.path.join(root, "specs", "_memory", "handoff-*.md")))
+    except Exception:
+        return ""
+    return os.path.relpath(found[-1], root).replace(os.sep, "/") if found else ""
+
+
 def _lines_for(feature: str, state, residue_n: int) -> "list":
     total, done, failed = _task_counts(state)
     phase = str(state.get("phase") or "?")
@@ -101,14 +116,31 @@ def main() -> int:
     # 계획을 쓰는 중인 feature 는 `state.json` 이 **아직 없다** — P5 컴파일이 처음 만든다(D-07).
     # 그런데 세션 id 가 필요한 시점은 P2~P4 리뷰이고, 그것은 P5 보다 **앞이다**.
     # state.json 만 보면 정확히 필요한 구간에서 브리핑이 침묵한다(실측: 그래서 리뷰가 막혔다).
+    #
+    # **끝난 feature 는 빼야 한다.** `.sdd/features/` 는 git 비추적이라 새 체크아웃에서는
+    # 비어 있고, 그러면 `found` 가 0 이라 닫힌 feature 도 전부 "계획 작성 중" 으로 잡혔다.
+    # 실측: `/clear` 직후 첫 화면이 `phase: closed` 인 001·002·003 을 계획 작성 중이라 부르고
+    # `/sdd:review` 를 권했다 — **유일한 진입점이 사용자를 잘못된 행동으로 유도했다.**
+    # 커밋된 `specs/<f>/state-snapshot.json` 이 그 feature 의 마지막 phase 를 알고 있다.
     try:
-        drafting = sorted(os.path.basename(os.path.dirname(p)) for p in
-                          glob.glob(os.path.join(root, "specs", "[0-9]*", "plan.md"))
-                          if not any(f == os.path.basename(os.path.dirname(p)) for f, _ in found))
+        drafting = []
+        for path in sorted(glob.glob(os.path.join(root, "specs", "[0-9]*", "plan.md"))):
+            feature = os.path.basename(os.path.dirname(path))
+            if any(f == feature for f, _ in found):
+                continue
+            snap = io.read_json(os.path.join(os.path.dirname(path), "state-snapshot.json"),
+                                default=None)
+            phase = str((snap or {}).get("phase") or "")
+            if phase in DORMANT:
+                continue
+            drafting.append(feature)
     except Exception:
         drafting = []
 
-    if not live and not drafting:
+    # 진행 중인 작업이 없어도 **이어받을 실마리**는 있을 수 있다. 목적 2("세션을 지워도
+    # 이어간다")에서 새 세션이 가장 먼저 보는 화면이 여기이므로, 최신 핸드오프를 가리킨다.
+    handoff = _latest_handoff(root)
+    if not live and not drafting and not handoff:
         return 0                      # 알릴 것이 없으면 아무것도 넣지 않는다
 
     try:
@@ -116,12 +148,16 @@ def main() -> int:
     except Exception:
         residue_n = 0
 
-    rows = ["[SDD] 진행 중인 작업이 있다. 지금 상태:"]
+    rows = ["[SDD] 진행 중인 작업이 있다. 지금 상태:"] if (live or drafting) else \
+        ["[SDD] 진행 중인 작업은 없다."]
     for feature, state in live:
         rows.extend(_lines_for(feature, state, residue_n))
     for feature in drafting:
         rows.append("- %s · 계획 작성 중 (아직 컴파일 전이라 state 가 없다)" % feature)
         rows.append("  다음: 리뷰 사이클 → `/sdd:review <A|B>`, 끝나면 `sdd plan-compile`")
+
+    if handoff:
+        rows.append("이어받을 것: `%s` — 세션을 이어간다면 **이 파일부터 읽어라.**" % handoff)
 
     restored = None
     if session_id and not project.active_feature(root, session_id):

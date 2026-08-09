@@ -260,8 +260,16 @@ class TemplateTree(unittest.TestCase):
                 self.assertEqual(known[doc["title"]], doc,
                                  f"{path.relative_to(REPO)} 의 {doc['title']} 사본이 "
                                  f"lib/prompts.py 와 다르다 — 기계가 강제하는 것은 prompts.py 다")
-        self.assertGreaterEqual(checked, 1, "스키마 사본을 하나도 검사하지 못했다 — "
-                                "탐지 정규식이 깨졌거나 사본 표기가 바뀌었다")
+        # 사본 0건은 **정상**이다 — docstring 이 약속한 대로 인용을 그만두면 그렇게 된다
+        # (`task-execution` 스킬이 실제로 그렇게 했다). 예전에는 여기서 `checked >= 1` 을
+        # 요구해 그 약속과 모순됐고, 사본을 지우는 것만으로 이 테스트가 빨개졌다.
+        # 다만 "인용을 그만둬서 0건" 과 "정규식이 깨져서 0건" 은 구별해야 하므로,
+        # 탐지기 자체를 합성 입력으로 검증한다.
+        probe = "```json\n%s\n```" % json.dumps(known["TASK_RESULT"], ensure_ascii=False)
+        hits = block_re.findall(probe)
+        self.assertEqual(1, len(hits), "탐지 정규식이 ```json 블록을 찾지 못한다")
+        self.assertEqual(known["TASK_RESULT"], json.loads(hits[0]),
+                         "탐지는 되는데 파싱이 어긋난다 — 사본이 있어도 대조가 무의미해진다")
 
 
 class DocumentedNumbers(unittest.TestCase):

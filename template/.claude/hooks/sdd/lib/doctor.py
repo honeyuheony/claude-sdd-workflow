@@ -96,8 +96,12 @@ def _frontmatter(path: str) -> Dict[str, str]:
     return out
 
 
-def _desc_bytes(root: str, subdir: str, pattern: str) -> int:
-    base = os.path.join(root, subdir)
+def _desc_bytes(base: str, pattern: str) -> int:
+    """`base` 아래 frontmatter `description` 의 바이트 합.
+
+    루트와 하위 경로를 따로 받아 안에서 합치던 것을 **완성된 디렉토리 하나**로 바꿨다.
+    기준점을 호출부가 정하게 하기 위해서다 — 이 함수는 어느 트리인지 알 필요가 없다.
+    """
     total = 0
     for dirpath, _dirnames, filenames in os.walk(base):
         for name in filenames:
@@ -396,9 +400,9 @@ def cmd_doctor(ctx: "Ctx") -> Dict[str, Any]:
             n_claude = len(handle.read())
     except OSError:
         n_claude = 0
-    n_skill = _desc_bytes(ctx.root, ".claude/skills/sdd", "SKILL.md")
-    n_cmd = _desc_bytes(ctx.root, ".claude/commands/sdd", "*.md")
-    n_agent = _desc_bytes(ctx.root, ".claude/agents/sdd", "*.md")
+    n_skill = _desc_bytes(os.path.join(ctx.root, ".claude", "skills", "sdd"), "SKILL.md")
+    n_cmd = _desc_bytes(os.path.join(ctx.root, ".claude", "commands", "sdd"), "*.md")
+    n_agent = _desc_bytes(os.path.join(ctx.root, ".claude", "agents", "sdd"), "*.md")
     total = n_claude + n_skill + n_cmd + n_agent + SESSION_START_BUDGET
     _check(checks, "budget:always-loaded", "ok" if total <= ALWAYS_LOADED_MAX else "fail",
            "항상 로딩 %d B / %d B" % (total, ALWAYS_LOADED_MAX),

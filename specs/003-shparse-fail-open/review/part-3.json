@@ -1,0 +1,20 @@
+{
+  "schema": 2,
+  "part": 3,
+  "feature": "003-shparse-fail-open",
+  "verdict": "approved",
+  "backend": "native",
+  "recorded_by": "hook:post-exit-plan-mode",
+  "session_id": "6dd8f150-080a-47e1-95fa-e1d36fbe8957",
+  "at": "2026-08-08T12:53:42Z",
+  "content": "## Part 3: Tasks\n\n### Phase 1: backstop 먼저\n\n- [ ] [T001] 모델링 불가 구문을 거부하는 backstop 을 만든다\n  - writes: template/.claude/hooks/sdd/lib/shparse.py, template/.claude/hooks/sdd/tests/test_guards.py\n  - verify: PYTHONPATH=template/.claude/hooks/sdd python3 -m pytest -q template/.claude/hooks/sdd/tests/test_guards.py -k unmodellable\n  - ac: AC-03\n  - tdd: true\n\n### Phase 2: 어휘 상태 수정\n\n- [ ] [T002] 줄 단위 전처리에 인용·주석 상태를 잇는다\n  - writes: template/.claude/hooks/sdd/lib/shparse.py, template/.claude/hooks/sdd/tests/test_guards.py\n  - needs: T001\n  - verify: PYTHONPATH=template/.claude/hooks/sdd python3 -m pytest -q template/.claude/hooks/sdd/tests/test_guards.py -k \"heredoc_inside_quotes or comment_continuation\"\n  - ac: AC-02, AC-04\n  - tdd: true\n\n- [ ] [T003] env 옵션 문법을 값까지 소비한다\n  - writes: template/.claude/hooks/sdd/lib/shparse.py, template/.claude/hooks/sdd/tests/test_guards.py\n  - needs: T002\n  - verify: PYTHONPATH=template/.claude/hooks/sdd python3 -m pytest -q template/.claude/hooks/sdd/tests/test_guards.py -k env_wrapper\n  - ac: AC-01\n  - tdd: true\n\n### Phase 3: 문서\n\n- [ ] [T004] || 새 거부 문구의 복구 경로와 안전 바닥 절을 적는다\n  - writes: template/.claude/skills/sdd/troubleshooting/SKILL.md, docs/architecture.md\n  - needs: T003\n  - verify: bash tests/run-all.sh\n  - ac: AC-05\n  - tdd: false\n\n`T001` 을 **먼저** 놓은 이유가 있다. backstop 이 있으면 T002·T003 이 흉내를 고치다 놓치는\n구석이 생겨도 그 구석은 DENY 로 떨어진다 — 즉 나머지 태스크의 실패 방향이 안전해진다.\n순서를 뒤집으면 그 보호 없이 파서를 건드리게 된다.\n\n`T001`~`T003` 은 전부 `shparse.py` 를 쓰므로 `||` 를 붙이지 않았다. `T004` 만 write-set 이\n겹치지 않아 병렬이 가능하다.\n\n`T004` 는 `tdd:false` 다 — 문서 변경이라 먼저 실패시킬 테스트가 없다.",
+  "content_sha256": "bb5ea47214bcef4b0eac6fedc163afd8bdb5d251f61a628cf508148f6d34d53a",
+  "plan_part_sha256": "bb5ea47214bcef4b0eac6fedc163afd8bdb5d251f61a628cf508148f6d34d53a",
+  "plan_sha256": "56c9736796e13ef36f4c79635da92a5ae93f68a16df8fd6e491aabe4a345b6f9",
+  "approved_text_sha256": "bb5ea47214bcef4b0eac6fedc163afd8bdb5d251f61a628cf508148f6d34d53a",
+  "edited_by_user": false,
+  "rounds": 1,
+  "identified_by": "ticket",
+  "annotations_open": 0,
+  "bypass_reason": "주석 리뷰가 실제로 있었는지 하네스가 확인할 수 없다 — 승인 자체는 사람이 한 것이 맞다(PostToolUse)"
+}

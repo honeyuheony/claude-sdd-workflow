@@ -1,0 +1,19 @@
+{
+  "schema": 2,
+  "part": 1,
+  "feature": "001-effort-routing",
+  "verdict": "approved",
+  "backend": "plannotator",
+  "recorded_by": "hook:post-exit-plan-mode",
+  "session_id": "7cd9ff97-da52-4589-a2c1-ff7826ef1032",
+  "at": "2026-08-08T01:40:53Z",
+  "content": "## Part 1: Context & Requirements\n\n### 한눈에\n\n| | 무엇 | 왜 |\n|---|---|---|\n| **한다** | 이미 있는 `--model`/`--effort` 배선의 **끊긴 양 끝을 잇는다** — config `agents` 노드와 태스크 서브키 | 배선은 있는데 값이 도달할 수 없어 항상 `None` 이다. 자식의 추론 강도를 조절할 방법이 지금 하나도 없다 |\n| **나란히 한다** | 선택된 셀을 원장·보고서에 남긴다 | 어느 태스크가 왜 비쌌는지 추적할 수 없으면 라우팅은 조율할 수 없는 손잡이다 |\n| **안 한다** | 격리 티어(L0~L3)를 라우팅 축으로 쓰는 것 | **티어 계산 코드가 존재하지 않는다**(`shared_build_paths` 소비자 0개). 전부 조용히 L1 이므로 티어로 라우팅하면 상수로 라우팅하는 것이다 |\n| **안 한다** | 프롬프트에 `ultrathink` 를 박아 강도를 올리는 것 | F-35: 예산을 세우지 않는다. 자식에는 `--effort` 가 명시적이고 5단계다 |\n\n### 문제 정의\n\n`lib/spawn.py:281-284` 가 `--model`/`--effort` 토큰을 이미 방출하고,\n`lib/schedule.py:271-278` 의 `model_for`/`effort_for` 가 `task → config.agents → None` 폴백까지\n구현하고 있다. 그런데 두 입력 모두 도달 불가능하다:\n\n- `config.agents` 는 `lib/project.py` 의 `DEFAULT_CONFIG` 에도 `template/.sdd/config.json.tmpl`\n  에도 **없다**. 사용자가 써 넣어도 스키마 밖 키다.\n- `model` / `effort` 는 `lib/plan.py:19` 의 `ALLOWED_TASK_KEYS` 에 없어 하드 룰 11 로 거부된다.\n\n결과: 두 함수는 항상 `None` 을 돌려주고 argv 에 플래그가 붙지 않는다. 자식은 언제나\n세션 기본 강도로 돈다. 이것은 `lib/project.py:17-20` 주석이 금지한 \"조용히 비활성화된 기능\"이며,\n파리티 테스트는 **두 정의를 서로만** 대조하므로 \"코드가 읽는데 양쪽 다 없는\" 이 부류를 못 잡는다.\n\n### 범위\n\n**In-Scope**\n- `config.agents.{implementer_model, implementer_effort}` 기본값 정의 (양쪽 트리)\n- 태스크 서브키 `model` / `effort` 와 그 검증\n- 선택된 셀을 `Proc` 과 빌드 보고서에 기록\n- 위 셋의 회귀 테스트\n\n**Out-of-Scope**\n- 격리 티어 계산 구현 (별도 feature)\n- 모델 이름 유효성 검사 — 런타임이 거부하게 둔다. 우리가 목록을 들면 낡는다\n- `--fallback-model` — 값이 증명되기 전에 넣지 않는다\n\n### Acceptance Criteria\n\n#### AC-01: config 기본값이 양쪽 트리에 존재한다\n- **WHEN** 파리티 테스트를 실행하면\n- **THE SYSTEM SHALL** `agents` 노드가 `DEFAULT_CONFIG` 와 `config.json.tmpl` 양쪽에 같은 경로로 있어 통과한다\n- `verify:` bash tests/run-all.sh\n- `expect_exit:` 0\n- `class:` contract\n- `must_pass:` true\n\n#### AC-02: 태스크가 강도를 정하면 자식 argv 에 도달한다\n- **WHEN** plan.md 태스크에 `effort:` 또는 `model:` 을 적고 컴파일하면\n- **THE SYSTEM SHALL** 그 값이 `build_argv` 가 만든 argv 의 `--effort`/`--model` 로 나타난다\n- `verify:` bash tests/run-all.sh\n- `expect_exit:` 0\n- `class:` functionality\n- `must_pass:` true\n\n#### AC-03: 잘못된 강도 값은 컴파일 에러다\n- **WHEN** `effort: ultrahigh` 처럼 닫힌 집합 밖의 값을 적으면\n- **THE SYSTEM SHALL** `plan-compile` 이 에러로 거부하고 허용값을 인쇄한다\n- `verify:` bash tests/run-all.sh\n- `expect_exit:` 0\n- `class:` contract\n- `must_pass:` true\n\n#### AC-04: 선택된 셀이 기록에 남는다\n- **WHEN** 태스크가 디스패치되면\n- **THE SYSTEM SHALL** 그 태스크의 `{model, effort}` 를 `Proc.record()` 결과에 담는다\n- `verify:` bash tests/run-all.sh\n- `expect_exit:` 0\n- `class:` regression\n- `must_pass:` true\n\n#### AC-05: 미지정이면 기존 동작이 그대로다\n- **WHEN** config 와 태스크 어디에도 값이 없으면\n- **THE SYSTEM SHALL** argv 에 `--model`/`--effort` 를 붙이지 않는다\n- `verify:` bash tests/run-all.sh\n- `expect_exit:` 0\n- `class:` regression\n- `must_pass:` true\n\n### 실행 경로 Acceptance Criteria\n- `tool_calls_max:` 120\n- `edits_per_file_max:` 6\n- `forbidden_bash:` git push, rm -rf, uv add, uv remove\n- `required_verification:` bash tests/run-all.sh\n",
+  "content_sha256": "23da1076cfe18f011937963460af8594043dd5bf00429809db84bf51e76e4b8c",
+  "plan_sha256": "90eee32bb00708e52af595fed0d2671c0fd8c0b1ae279a03e0ba83078bba8c73",
+  "approved_text_sha256": "23da1076cfe18f011937963460af8594043dd5bf00429809db84bf51e76e4b8c",
+  "edited_by_user": false,
+  "rounds": 1,
+  "identified_by": "ticket",
+  "annotations_open": 0,
+  "bypass_reason": null
+}

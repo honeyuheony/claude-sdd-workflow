@@ -1,4 +1,39 @@
+# 하네스 레포 자신의 무시 규칙.
+# 타깃 레포에 병합되는 규칙은 template/.gitignore.fragment 에 있다.
+
 .DS_Store
 *.swp
 *.swo
 *~
+
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+
+# 하네스 레포 안에서 install.sh 를 시험 실행했을 때 생기는 잔재
+/.sdd/
+*.sdd-new
+
+# >>> sdd v2 >>>
+# `sdd init` 이 관리하는 블록이다. 직접 편집하면 다음 init 에서 덮어써진다.
+# .sdd/ 는 전부 git 비추적이다 — 런타임 상태·리스·워크트리·증거가 여기에 쌓인다.
+# PR 에 남길 스냅샷은 specs/<feature>/state-snapshot.json 이며 그것만 추적된다.
+.sdd/
+
+# 하네스가 사용자 수정본과 충돌할 때 install.sh 가 남기는 병기 파일 (~/.claude/ 쪽)
+*.sdd-new
+
+# 러너는 자식 워크트리 슬롯 안에서도 돌고, 슬롯에 생긴 `__pycache__` 는 통합 단계의 관측
+# write-set 검사에서 "선언되지 않은 경로" 가 된다 — 그것 하나로 모든 태스크가
+# lease-violation 으로 실패한다(실측). 추적되면 pre-flight 의 `worktree-dirty` 도 영구히 걸린다.
+__pycache__/
+*.py[cod]
+# <<< sdd v2 <<<
+# ── 이 레포 고유 (sdd 블록 **밖**에 둔다 — 블록 안은 `sdd init` 이 덮어쓴다) ──────────
+# 이 레포는 하네스의 **소스 레포**다. 정본은 `template/.claude/**` 이고 `.claude/**` 는
+# `install.sh` 가 만든 설치 산출물이다. 둘 다 추적하면 같은 파일이 두 벌이 되어 반드시
+# 갈라진다. 훅 배선을 담은 `settings.json` 만 추적한다.
+/.claude/*
+!/.claude/settings.json
+

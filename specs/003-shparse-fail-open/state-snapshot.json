@@ -1,0 +1,375 @@
+{
+  "schema": 2,
+  "feature": "003-shparse-fail-open",
+  "slug": "003-shparse-fail-open",
+  "title": "",
+  "created_at": "2026-08-08T12:55:08Z",
+  "updated_at": "2026-08-08T13:52:47Z",
+  "updated_by": "runner:close",
+  "phase": "closed",
+  "phase_history": [
+    {
+      "from": "plan",
+      "to": "planned",
+      "at": "2026-08-08T12:54:45Z",
+      "by": "hook:post-exit-plan-mode"
+    },
+    {
+      "from": "planned",
+      "to": "implementing",
+      "at": "2026-08-08T13:10:20Z",
+      "by": "runner:build"
+    },
+    {
+      "from": "implementing",
+      "to": "verifying",
+      "at": "2026-08-08T13:46:10Z",
+      "by": "runner:verify"
+    },
+    {
+      "from": "verifying",
+      "to": "closing",
+      "at": "2026-08-08T13:52:47Z",
+      "by": "runner:close"
+    },
+    {
+      "from": "closing",
+      "to": "closed",
+      "at": "2026-08-08T13:52:47Z",
+      "by": "runner:close"
+    }
+  ],
+  "autonomy": "assist",
+  "plan_path": "specs/003-shparse-fail-open/plan.md",
+  "plan_sha256": "56c9736796e13ef36f4c79635da92a5ae93f68a16df8fd6e491aabe4a345b6f9",
+  "review": {
+    "backend": "auto",
+    "cycle": 0,
+    "split_regression": false,
+    "split_reason": null,
+    "parts": {
+      "1": {
+        "status": "approved",
+        "record": "specs/003-shparse-fail-open/review/part-1.json",
+        "approved_sha256": "8c2cd4d29c831cf5382e18be2a6cf8c55dc983105f7f210a2d1265abfdec4552",
+        "current_sha256": "8c2cd4d29c831cf5382e18be2a6cf8c55dc983105f7f210a2d1265abfdec4552",
+        "at": "2026-08-08T12:49:38Z",
+        "rounds": 1
+      },
+      "2": {
+        "status": "approved",
+        "record": "specs/003-shparse-fail-open/review/part-2.json",
+        "approved_sha256": "69b43eec31e5a7eb517afb0a344c92791e977a26ae508134ac72f1bb8a89179f",
+        "current_sha256": "69b43eec31e5a7eb517afb0a344c92791e977a26ae508134ac72f1bb8a89179f",
+        "at": "2026-08-08T12:52:01Z",
+        "rounds": 1
+      },
+      "3": {
+        "status": "approved",
+        "record": "specs/003-shparse-fail-open/review/part-3.json",
+        "approved_sha256": "bb5ea47214bcef4b0eac6fedc163afd8bdb5d251f61a628cf508148f6d34d53a",
+        "current_sha256": "bb5ea47214bcef4b0eac6fedc163afd8bdb5d251f61a628cf508148f6d34d53a",
+        "at": "2026-08-08T12:53:42Z",
+        "rounds": 1
+      },
+      "4": {
+        "status": "approved",
+        "record": "specs/003-shparse-fail-open/review/part-4.json",
+        "approved_sha256": "f21bfaa4cdda8845a7283a177d46bbede732fdd4bb133ca67cf2e11b791e9f83",
+        "current_sha256": "f21bfaa4cdda8845a7283a177d46bbede732fdd4bb133ca67cf2e11b791e9f83",
+        "at": "2026-08-08T12:54:45Z",
+        "rounds": 1
+      }
+    }
+  },
+  "integration_branch": "",
+  "base_sha": "",
+  "integration_sha": "766577ed30e497ccc567669df6ef1b9ff06f9cc5",
+  "adopted_branch": null,
+  "tasks": [
+    {
+      "tid": "T001",
+      "title": "모델링 불가 구문을 거부하는 backstop 을 만든다",
+      "phase_label": "Phase 1: backstop 먼저",
+      "parallel_marked": false,
+      "needs": [],
+      "writes": [
+        "template/.claude/hooks/sdd/lib/shparse.py",
+        "template/.claude/hooks/sdd/tests/test_guards.py"
+      ],
+      "verify": "PYTHONPATH=template/.claude/hooks/sdd python3 -m pytest -q template/.claude/hooks/sdd/tests/test_guards.py -k unmodellable",
+      "ac": [
+        "AC-03"
+      ],
+      "tdd": true,
+      "isolation": "L1",
+      "model": null,
+      "effort": null,
+      "line": 231,
+      "writes_source": "declared",
+      "verify_source": "declared",
+      "isolation_source": "computed:default",
+      "status": "done",
+      "task_branch": "task/003-shparse-fail-open/T001",
+      "lease": null,
+      "base_sha": "20bc6a803e8954c60c1d457699b3ea7d2d07cec4",
+      "slot": ".sdd/worktrees/pool-1",
+      "result_ref": ".sdd/run/r20260808-221019-217055/results/T001.json",
+      "merged_sha": "e1722341ed9d6967ece9430e8a73f978de9d05cc",
+      "last_error": null
+    },
+    {
+      "tid": "T002",
+      "title": "줄 단위 전처리에 인용·주석 상태를 잇는다",
+      "phase_label": "Phase 2: 어휘 상태 수정",
+      "parallel_marked": false,
+      "needs": [
+        "T001"
+      ],
+      "writes": [
+        "template/.claude/hooks/sdd/lib/shparse.py",
+        "template/.claude/hooks/sdd/tests/test_guards.py"
+      ],
+      "verify": "PYTHONPATH=template/.claude/hooks/sdd python3 -m pytest -q template/.claude/hooks/sdd/tests/test_guards.py -k \"heredoc_inside_quotes or comment_continuation\"",
+      "ac": [
+        "AC-02",
+        "AC-04"
+      ],
+      "tdd": true,
+      "isolation": "L1",
+      "model": null,
+      "effort": null,
+      "line": 239,
+      "writes_source": "declared",
+      "verify_source": "declared",
+      "isolation_source": "computed:default",
+      "status": "done",
+      "task_branch": "task/003-shparse-fail-open/T002",
+      "lease": null,
+      "base_sha": "e1722341ed9d6967ece9430e8a73f978de9d05cc",
+      "slot": ".sdd/worktrees/pool-1",
+      "result_ref": ".sdd/run/r20260808-221019-217055/results/T002.json",
+      "merged_sha": "c7f74998015e064933443455445ea32229f323bb",
+      "last_error": null
+    },
+    {
+      "tid": "T003",
+      "title": "env 옵션 문법을 값까지 소비한다",
+      "phase_label": "Phase 2: 어휘 상태 수정",
+      "parallel_marked": false,
+      "needs": [
+        "T002"
+      ],
+      "writes": [
+        "template/.claude/hooks/sdd/lib/shparse.py",
+        "template/.claude/hooks/sdd/tests/test_guards.py"
+      ],
+      "verify": "PYTHONPATH=template/.claude/hooks/sdd python3 -m pytest -q template/.claude/hooks/sdd/tests/test_guards.py -k env_wrapper",
+      "ac": [
+        "AC-01"
+      ],
+      "tdd": true,
+      "isolation": "L1",
+      "model": null,
+      "effort": null,
+      "line": 246,
+      "writes_source": "declared",
+      "verify_source": "declared",
+      "isolation_source": "computed:default",
+      "status": "done",
+      "task_branch": "task/003-shparse-fail-open/T003",
+      "lease": null,
+      "base_sha": "c7f74998015e064933443455445ea32229f323bb",
+      "slot": ".sdd/worktrees/pool-1",
+      "result_ref": ".sdd/run/r20260808-221019-217055/results/T003.json",
+      "merged_sha": "0cfbf15682f7ff75ed13d967b83a1b925792e017",
+      "last_error": null
+    },
+    {
+      "tid": "T004",
+      "title": "새 거부 문구의 복구 경로와 안전 바닥 절을 적는다",
+      "phase_label": "Phase 3: 문서",
+      "parallel_marked": true,
+      "needs": [
+        "T003"
+      ],
+      "writes": [
+        "template/.claude/skills/sdd/troubleshooting/SKILL.md",
+        "docs/architecture.md"
+      ],
+      "verify": "bash tests/run-all.sh",
+      "ac": [
+        "AC-05"
+      ],
+      "tdd": false,
+      "isolation": "L1",
+      "model": null,
+      "effort": null,
+      "line": 255,
+      "writes_source": "declared",
+      "verify_source": "declared",
+      "isolation_source": "computed:default",
+      "status": "done",
+      "task_branch": "task/003-shparse-fail-open/T004",
+      "lease": null,
+      "base_sha": "0cfbf15682f7ff75ed13d967b83a1b925792e017",
+      "slot": ".sdd/worktrees/pool-1",
+      "result_ref": ".sdd/run/r20260808-221019-217055/results/T004.json",
+      "merged_sha": "766577ed30e497ccc567669df6ef1b9ff06f9cc5",
+      "last_error": null
+    }
+  ],
+  "acs": [
+    {
+      "id": "AC-01",
+      "title": "`env` 접두가 실제 도구를 가리지 못한다",
+      "verify": "PYTHONPATH=template/.claude/hooks/sdd python3 -m pytest -q template/.claude/hooks/sdd/tests/test_guards.py -k env_wrapper",
+      "expect_exit": 0,
+      "class": "contract",
+      "must_pass": true,
+      "line": 114,
+      "status": "PASS",
+      "evidence": "/home/kwh1019/proj/claude-sdd-workflow/.sdd/run/r20260808-225124-225363/verify/ac-AC-01.log"
+    },
+    {
+      "id": "AC-02",
+      "title": "인용 안의 heredoc 표기가 명령을 삼키지 않는다",
+      "verify": "PYTHONPATH=template/.claude/hooks/sdd python3 -m pytest -q template/.claude/hooks/sdd/tests/test_guards.py -k heredoc_inside_quotes",
+      "expect_exit": 0,
+      "class": "contract",
+      "must_pass": true,
+      "line": 122,
+      "status": "PASS",
+      "evidence": "/home/kwh1019/proj/claude-sdd-workflow/.sdd/run/r20260808-225124-225363/verify/ac-AC-02.log"
+    },
+    {
+      "id": "AC-03",
+      "title": "모델링할 수 없는 구문은 통과하지 않는다",
+      "verify": "PYTHONPATH=template/.claude/hooks/sdd python3 -m pytest -q template/.claude/hooks/sdd/tests/test_guards.py -k unmodellable",
+      "expect_exit": 0,
+      "class": "contract",
+      "must_pass": true,
+      "line": 131,
+      "status": "PASS",
+      "evidence": "/home/kwh1019/proj/claude-sdd-workflow/.sdd/run/r20260808-225124-225363/verify/ac-AC-03.log"
+    },
+    {
+      "id": "AC-04",
+      "title": "주석 안의 말미 백슬래시가 다음 줄을 삼키지 않는다",
+      "verify": "PYTHONPATH=template/.claude/hooks/sdd python3 -m pytest -q template/.claude/hooks/sdd/tests/test_guards.py -k comment_continuation",
+      "expect_exit": 0,
+      "class": "contract",
+      "must_pass": true,
+      "line": 140,
+      "status": "PASS",
+      "evidence": "/home/kwh1019/proj/claude-sdd-workflow/.sdd/run/r20260808-225124-225363/verify/ac-AC-04.log"
+    },
+    {
+      "id": "AC-05",
+      "title": "기존 가드 판정과 하네스 전체가 그대로다",
+      "verify": "bash tests/run-all.sh",
+      "expect_exit": 0,
+      "class": "regression",
+      "must_pass": true,
+      "line": 148,
+      "status": "PASS",
+      "evidence": "/home/kwh1019/proj/claude-sdd-workflow/.sdd/run/r20260808-225124-225363/verify/ac-AC-05.log"
+    }
+  ],
+  "verify": {
+    "last_run": {
+      "run_id": "r20260808-225124-225363",
+      "at": "2026-08-08T13:52:40Z",
+      "verdict": {
+        "verdict": "PASS",
+        "reason": "저지 패널 없이 AC 6건과 배치로만 판정했다 (must-pass 전부 통과)",
+        "step": "ac-only",
+        "score": null,
+        "threshold": 0.75,
+        "dimensions": {},
+        "judges": [],
+        "acs": [
+          {
+            "id": "AC-01",
+            "status": "PASS",
+            "must_pass": true,
+            "class": "contract",
+            "reason": "exit 0 == expect_exit"
+          },
+          {
+            "id": "AC-02",
+            "status": "PASS",
+            "must_pass": true,
+            "class": "contract",
+            "reason": "exit 0 == expect_exit"
+          },
+          {
+            "id": "AC-03",
+            "status": "PASS",
+            "must_pass": true,
+            "class": "contract",
+            "reason": "exit 0 == expect_exit"
+          },
+          {
+            "id": "AC-04",
+            "status": "PASS",
+            "must_pass": true,
+            "class": "contract",
+            "reason": "exit 0 == expect_exit"
+          },
+          {
+            "id": "AC-05",
+            "status": "PASS",
+            "must_pass": true,
+            "class": "regression",
+            "reason": "exit 0 == expect_exit"
+          },
+          {
+            "id": "BATCH:batch-00",
+            "status": "PASS",
+            "must_pass": true,
+            "class": "batch",
+            "reason": "exit 0 == expect_exit"
+          }
+        ],
+        "blocking_findings": [],
+        "optional_findings": [],
+        "critical_findings": [],
+        "must_pass_failures": [],
+        "must_pass_unresolved": [],
+        "conflicts": [],
+        "binding": false,
+        "judge_layer": "absent"
+      },
+      "report": "specs/003-shparse-fail-open/verify/r20260808-225124-225363.json",
+      "tree_key": null
+    }
+  },
+  "counters": {
+    "runs": 0,
+    "tasks_done": 4,
+    "tasks_failed": 0,
+    "tasks_skipped": 0,
+    "retries": 0,
+    "merges": 4,
+    "conflicts": 0,
+    "l3_escalations": 0,
+    "denied_writes": 2,
+    "denied_bash": 36
+  },
+  "residue": [],
+  "pr": null,
+  "exec_ac": {
+    "tool_calls_max": 140,
+    "edits_per_file_max": 8,
+    "forbidden_bash": [
+      "git push",
+      "rm -rf",
+      "uv add",
+      "uv remove",
+      "alembic upgrade"
+    ],
+    "required_verification": "bash tests/run-all.sh"
+  },
+  "snapshot_at": "2026-08-08T13:53:02Z"
+}

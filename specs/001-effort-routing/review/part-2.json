@@ -1,0 +1,19 @@
+{
+  "schema": 2,
+  "part": 2,
+  "feature": "001-effort-routing",
+  "verdict": "approved",
+  "backend": "native",
+  "recorded_by": "hook:post-exit-plan-mode",
+  "session_id": "7cd9ff97-da52-4589-a2c1-ff7826ef1032",
+  "at": "2026-08-08T02:40:41Z",
+  "content": "## Part 2: Technical Design\n\n### 영향 파일/모듈\n\n| 파일 | 변경 유형 | 설명 |\n|---|---|---|\n| template/.claude/hooks/sdd/lib/project.py | Modify | `DEFAULT_CONFIG` 에 `agents` 노드 |\n| template/.sdd/config.json.tmpl | Modify | 같은 경로로 미러 (파리티 테스트) |\n| template/.claude/hooks/sdd/lib/plan.py | Modify | `ALLOWED_TASK_KEYS` + `_apply_task_key` 명시 분기 + 초기 dict |\n| template/.claude/hooks/sdd/lib/spawn.py | Modify | `Proc` 에 model/effort 필드와 `record()` 반영 |\n| template/.claude/hooks/sdd/tests/test_spawn_routing.py | Create | argv·컴파일·기록 회귀 |\n| template/.claude/skills/sdd/plan-authoring/SKILL.md | Modify | §5.2 서브키 표에 2행 추가, 룰 개수 정정 |\n\n### 아키텍처 결정\n\n| 결정 | 근거 |\n|---|---|\n| 축은 **태스크와 config 둘뿐**. 티어는 쓰지 않는다 | 티어 계산이 존재하지 않아 항상 L1 이다. 상수로 라우팅하면 손잡이가 아니다 |\n| 닫힌 집합을 **컴파일 시점에** 검증한다 | 오타가 조용히 무시되면 사용자는 강도를 올렸다고 믿는다. 하드 룰 11 의 기존 규율과 같다 |\n| 모델 이름은 검증하지 않는다 | 목록을 우리가 들면 낡는다. 런타임이 거부하는 편이 정확하다 |\n| `_apply_task_key` 에 **명시 `elif`** 를 앞에 넣는다 | 현재 마지막 `else` 가 `isolation` 전용이라 새 키가 그리로 흘러 오파싱된다 |\n| `Proc` 에 필드로 넣는다 | `meta` 에만 넣으면 `record()` 계약이 흔들린다. 원장 추적이 목적이다 |\n\n### 검토한 대안\n\n| 대안 | 장점 | 단점 | 선택 |\n|---|---|---|---|\n| MoAI 식 `{agent × 프로파일}` 행렬 | 표현력 | 이 하네스의 에이전트는 1종이라 행렬이 1×N 으로 붕괴한다 | 기각 |\n| 티어(L0~L3)를 축으로 | 개념이 이미 있다 | 티어 계산 코드가 없다 — 전부 L1 | 기각 |\n| 커맨드 본문에 `ultrathink` | 무료 | 자식에는 `--effort` 가 명시적·5단계. F-35 | 기각(사람용으로는 유지) |\n",
+  "content_sha256": "e8b18b7a0215269c5cb60ae4d7cc3876dd2b80cf3bfaee2afceccade120ba398",
+  "plan_sha256": "90eee32bb00708e52af595fed0d2671c0fd8c0b1ae279a03e0ba83078bba8c73",
+  "approved_text_sha256": "e8b18b7a0215269c5cb60ae4d7cc3876dd2b80cf3bfaee2afceccade120ba398",
+  "edited_by_user": false,
+  "rounds": 1,
+  "identified_by": "ticket",
+  "annotations_open": 0,
+  "bypass_reason": "주석 리뷰가 실제로 있었는지 하네스가 확인할 수 없다 — 승인 자체는 사람이 한 것이 맞다(PostToolUse)"
+}

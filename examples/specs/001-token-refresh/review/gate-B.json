@@ -1,0 +1,32 @@
+{
+  "_synthetic": true,
+  "_note": "합성 예시다. session_id·at·rounds·annotations_open 은 지어낸 값이고 backend:\"plannotator\" 도 합성이다(참 경로는 미실증 — 이 머신에서는 backend:\"native\" 가 나온다). **단 해시 필드 전부는 실제 계산값이다** — lib/plan.sha256_normalized() 로 재계산해 일치를 확인했다. 고치지 마라. 재계산 방법은 examples/README.md.",
+  "schema": 2,
+  "gate": "B",
+  "parts": [
+    2,
+    3,
+    4
+  ],
+  "feature": "001-token-refresh",
+  "verdict": "approved",
+  "backend": "plannotator",
+  "recorded_by": "hook:post-exit-plan-mode",
+  "session_id": "b7c1e0a2-4f13-4a9d-9e2b-0c5f6d8a1b34",
+  "at": "2026-08-06T01:58:12Z",
+  "content": "## Part 2: Technical Design\n\n### 영향 파일/모듈\n\n| 파일 | 변경 유형 | 설명 |\n|------|----------|------|\n| `src/auth/refresh.py` | Create | 회전 로직. 발급·폐기·체인 무효화 |\n| `src/auth/store.py` | Create | 회전 이력 저장소. 재사용 감지 질의 |\n| `src/api/middleware/retry.py` | Create | 401 감지 → 1회 갱신 → 원 요청 재실행 |\n| `src/models/token.py` | Modify | `refresh_tokens` 모델에 `rotated_from` 추가 |\n| `alembic/` | Create | 회전 이력 테이블 마이그레이션 1개 |\n\n### 아키텍처 결정\n\n1. **재시도는 미들웨어에서 한 번만 한다.** 라우터마다 갱신을 넣으면 신규 라우터가 규율에서\n   빠진다. 미들웨어 1개가 강제 지점이 되고, 재시도 횟수는 요청당 1로 하드코딩한다\n   (무한 재시도 루프를 코드 구조로 불가능하게 만든다).\n2. **회전은 항상 새 토큰을 발급하고 이전 토큰을 즉시 폐기한다.** 폐기된 토큰의 재제시는\n   탈취 신호로 간주해 체인 전체를 무효화한다(AC-03).\n3. **회전 이력은 DB 에 남긴다.** 인메모리 캐시는 프로세스 재시작으로 사라져 재사용 감지가\n   조용히 무력화된다 — 감지 실패가 무증상이면 그 방어는 없는 것과 같다.\n\n### 검토한 대안\n\n| 대안 | 장점 | 단점 | 선택 여부 |\n|------|------|------|----------|\n| 클라이언트가 401 을 보고 갱신 | 서버 변경 최소 | 클라이언트 3종 동시 수정, 앱 배포 주기에 묶임 | 기각 |\n| 액세스 토큰 TTL 을 24시간으로 연장 | 구현 0줄 | 탈취 시 노출창이 96배로 늘어남 | 기각 |\n| 리프레시 토큰 회전 없이 재사용 허용 | 구현 단순 | 탈취 감지 수단이 사라짐 | 기각 |\n\n## Part 3: Tasks\n\n### Phase 1: 계약 확인 (읽기 전용)\n\n- [ ] [T001] 현행 인증 경로와 401 응답 계약 스캔\n  - verify: uv run pytest -q --collect-only\n  - isolation: L0\n  - ac: AC-02\n\n### Phase 2: 구현\n\n- [ ] [T002] || 리프레시 토큰 회전 구현\n  - writes: src/auth/refresh.py, tests/auth/test_refresh.py\n  - needs: T001\n  - verify: uv run pytest tests/auth/test_refresh.py -q\n  - ac: AC-01\n  - isolation: L1\n- [ ] [T003] || 401 재시도 미들웨어 추가\n  - writes: src/api/middleware/**, tests/api/test_retry.py\n  - needs: T001\n  - verify: uv run pytest tests/api/test_retry.py -q\n  - ac: AC-02\n\n### Phase 3: 저장소와 스키마\n\n- [ ] [T004] 회전 이력 저장소와 재사용 감지\n  - writes: src/auth/store.py, tests/auth/test_store.py\n  - needs: T002\n  - verify: uv run pytest tests/auth/test_store.py -q\n  - ac: AC-03\n  - isolation: L2\n- [ ] [T005] 회전 이력 테이블 마이그레이션\n  - writes: alembic/**, src/models/token.py\n  - needs: T004\n  - verify: uv run pytest tests/db -q\n  - ac: AC-03\n  - isolation: L3\n  - tdd: false\n\n### Phase 4: 회귀\n\n- [ ] [T006] || 기존 세션 회귀 스위트 보강\n  - writes: tests/regression/test_session.py\n  - needs: T003, T005\n  - verify: uv run pytest tests/regression -q\n  - ac: AC-04\n\n<!--\n  격리 티어 읽는 법 (D-27/D-28):\n    T001 = L0  쓰기 없음. 리스가 발급되지 않으므로 모든 Write 가 DENY 된다 — read-only 가\n               프롬프트가 아니라 리스 부재로 강제된다. 산출물은 태스크 결과 JSON 의 findings 뿐이다.\n               `writes:` 가 없으므로 컴파일러가 경고 1건을 낸다. 그것이 L0 의 정의다.\n               같은 이유로 L0 태스크에 `||` 를 달면 하드 룰 2 에러다\n               (\"선언되지 않은 write-set 에 병렬성은 부여되지 않는다\").\n    T002 = L1  전용 워크트리 슬롯. 구현 태스크의 기본값이다.\n    T004 = L2  postgres 픽스처를 끌어오므로 `_test.json` 배타 test-lease 뒤로 직렬화된다.\n    T005 = L3  `alembic/**` 가 config.isolation.shared_build_paths 에 걸린다 → 메인 체크아웃 단독 실행.\n               마이그레이션은 red 를 먼저 만들기 어려워 `tdd: false` 를 명시했다(기본값은 true).\n    T003 / T006 은 티어를 적지 않았다 — 컴파일 시 픽스처 스캔이 계산한다(isolation_source=computed).\n-->\n\n## Part 4: Risks & Verification\n\n### 위험\n\n| # | 위험 | 도메인 태그 | 영향 | 완화 |\n|---|------|------------|------|------|\n| R1 | 동시 요청 2건이 같은 리프레시 토큰으로 회전 | concurrency | 한쪽이 재사용으로 오탐되어 강제 로그아웃 | 회전을 단일 트랜잭션 + 행 잠금으로 처리, 동시성 테스트 추가 |\n| R2 | 마이그레이션이 운영 테이블에 잠금을 건다 | migration | 배포 중 쓰기 지연 | 신규 테이블만 추가, 기존 테이블 ALTER 는 nullable 컬럼 1개 |\n| R3 | 서버-클라이언트 시계 차로 만료 판정이 엇갈림 | time | 불필요한 갱신 또는 갱신 누락 | 만료 비교를 서버 시계로 단일화, 30초 유예 |\n| R4 | 회전 이력 테이블이 무한히 증가 | ops | 디스크·질의 성능 저하 | 90일 보존 배치, 인덱스 1개 |\n| R5 | 재사용 감지 테스트가 postgres 를 요구해 병렬 실행에서 흔들림 | test-infra | 위양성 실패로 신뢰 하락 | 해당 스위트를 L2 로 고정해 test-lease 뒤로 직렬화 |\n\n### 검증 기준\n\n| 검증 항목 | 방법 | 기대 결과 |\n|----------|------|----------|\n| 자동 갱신 | `uv run pytest tests/auth/test_refresh.py -q` | exit 0, AC-01 PASS |\n| 401 계약 | `uv run pytest tests/api/test_retry.py -q` | exit 0, 본문 스키마 불변 |\n| 재사용 거부 | `uv run pytest tests/auth/test_store.py -q -k reuse` | exit 0, 체인 무효화 확인 |\n| 회귀 | `uv run pytest tests/regression -q` | exit 0, 기존 응답 불변 |\n| 최종 판정 | `sdd verify --fresh` | verdict PASS (자기 증거 재사용 금지) |\n\n### 무효화 신호 (롤백 트리거)\n\n- 갱신 성공률이 99% 미만이거나 401 비율이 배포 전 대비 상승하면 미들웨어를 비활성화한다.\n- 재사용 감지가 하루 10건 이상 발화하면 오탐을 먼저 의심하고 회전을 중단한다.\n\n### 도메인 태그에 대한 주의\n\n이 기능은 **인증 경계를 바꾸지 않는다**(스코프·권한 모델·비밀 저장 위치 불변). 그래서 위험\n도메인에 `security` 를 달지 않았다. AC-03 의 `class: security` 와 모순이 아니다 — `class:` 는\n검증 프로브의 종류이고, 도메인 태그는 실패했을 때의 파급 범위다. 범위에 새 비밀 저장소나\n스코프 확대가 들어오는 순간 이 태그는 뒤집힌다.\n\nT005 가 L3 인 것도 여기에 영향을 주지 않는다 — 격리 티어는 write-set 이 결정하고(D-28 규칙 2),\n도메인 태그는 사람이 판단한다. 두 판정은 별개다.\n\n<!--\n  Part 4 에는 기계 소비가 없다 — 컴파일러는 이 파트를 파싱하지 않는다(`lib/plan.py` 에\n  위험 표를 읽는 함수가 없다). 위 표들은 게이트 B 의 승인 본문에 실려 사람이 읽는 것이\n  전부이고, 도메인 태그를 세어 무언가를 자동 판정하는 코드는 없다.\n-->\n",
+  "content_sha256": "927fa1c385b396b8784a03174f286122fe0a2d70bd50d70a17af5ad23a099f90",
+  "plan_gate_sha256": "927fa1c385b396b8784a03174f286122fe0a2d70bd50d70a17af5ad23a099f90",
+  "part_sha256": {
+    "2": "41ad6c4a11a27cd9be125f84ce77de03ca9c2c542a7ca1b92a42e7cc03a1cbbd",
+    "3": "f0c893f6187dcb20ee4f3428c65e285dccf2c5837faa3904c5ffd8cd95ea8f93",
+    "4": "50c391f394f1fb6f0c80ae4043a6f7c4c9a81c0eabc6e3a8fa36363403c6aa6d"
+  },
+  "plan_sha256": "e12ff32725ffe3be5612501f0dd1271a480d8249b3c36eff05e460957729b388",
+  "approved_text_sha256": "927fa1c385b396b8784a03174f286122fe0a2d70bd50d70a17af5ad23a099f90",
+  "edited_by_user": false,
+  "rounds": 3,
+  "identified_by": "ticket",
+  "annotations_open": 0,
+  "bypass_reason": null
+}
